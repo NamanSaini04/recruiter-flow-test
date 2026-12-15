@@ -11,6 +11,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from invitations import routes
 from main import ORIGIN, app
 
 PASSCODE = os.environ["TESTER_PASSCODE"]
@@ -21,6 +22,8 @@ if min(len(PASSCODE), len(SIGNING_SECRET)) < 32 or not ORIGIN.startswith("https:
 
 SESSION_KEY = hmac.digest(SIGNING_SECRET.encode(), PASSCODE.encode(), "sha256")
 COOKIE = "__Host-recruiter-test"
+INVITE_UI = Path(__file__).with_name("tester_ui")
+INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login"}
 WEB = Path(__file__).with_name("web")
 PAGES = {"/": "index.html", "/login": "login.html", "/signup": "signup.html"}
 
@@ -36,7 +39,7 @@ button{{background:#14534e;color:white;border:0;border-radius:.3rem}}</style>
 <form action="/tester-access" method="post"><label>Staging passcode<input type="password"
 name="passcode" required autocomplete="off"></label>
 <input type="hidden" name="destination" value="{destination}">
-<button>Open test app</button></form><p role="status">{error}</p></main></html>""", status_code=401)
+<button>Open test app</button></form><p><a href="/invitation?login=1">Invited recruiter? Sign in</a></p><p role="status">{error}</p></main></html>""", status_code=401)
 
 
 def valid_session(token):
@@ -55,10 +58,21 @@ async def tester_gate(request: Request, call_next):
         return await call_next(request)
     if time.time() >= EXPIRES:
         response = HTMLResponse("This tester pass has expired.", status_code=403)
+    elif path == "/invitation" and request.method == "GET":
+        response = FileResponse(INVITE_UI / "review.html")
+    elif path == "/invitation/app.js" and request.method == "GET":
+        response = FileResponse(INVITE_UI / "review.js", media_type="application/javascript")
+    elif path in INVITE_POSTS and request.method == "POST":
+        if request.headers.get("origin") != ORIGIN:
+            response = JSONResponse({"detail": "Use the staging invitation page."}, status_code=403)
+        else:
+            response = await call_next(request)
     elif path == "/tester-access" and request.method == "POST":
         response = await unlock(request)
     elif valid_session(request.cookies.get(COOKIE, "")):
         response = await call_next(request)
+    elif request.method == "GET" and path == "/login":
+        response = RedirectResponse("/invitation?login=1", status_code=303)
     elif request.method == "GET" and path in PAGES:
         response = gate_page(path)
     else:
@@ -89,13 +103,21 @@ async def unlock(request):
     supplied = form.get("passcode", [""])[0]
     if not secrets.compare_digest(supplied.encode(), PASSCODE.encode()):
         return gate_page(destination, "Incorrect passcode. Try again.")
+    response = RedirectResponse(destination, status_code=303)
+    set_gate_cookie(response)
+    return response
+
+
+def set_gate_cookie(response):
     now = int(time.time())
     until = min(EXPIRES, now + 8 * 3600)
     token = jwt.encode({"aud": "recruiter-staging", "exp": until}, SESSION_KEY, algorithm="HS256")
-    response = RedirectResponse(destination, status_code=303)
     response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="lax",
                         path="/", max_age=until-now)
     return response
+
+
+app.include_router(routes(set_gate_cookie))
 
 
 @app.get("/login", include_in_schema=False)

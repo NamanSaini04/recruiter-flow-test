@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Recruiter access | AI by AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f6f1;color:#162638;font:17px/1.5 system-ui}header{background:#15273a;color:white;padding:1.1rem max(6vw,1.4rem)}header strong{font:700 1.4rem Georgia;margin-right:.85rem}main{max-width:33rem;margin:9vh auto;padding:0 1.4rem}h1{font:normal clamp(2.1rem,6vw,3.2rem)/1.05 Georgia;margin:.4rem 0 1.4rem}form{background:white;border:1px solid #d5d9d5;border-radius:.7rem;padding:1.4rem}input,button{display:block;width:100%;font:inherit;padding:.75rem;border:1px solid #85918e;border-radius:.35rem}label{display:block;font-weight:600;margin-bottom:1rem}button{color:white;background:#14534e;cursor:pointer;border:0}button:disabled{opacity:.65}a{color:#14534e}p[role=status]:empty{display:none}[hidden]{display:none}
+</style></head><body><header><strong>AI by AI</strong>Talent Platform</header><main>
+<h1 id="title">Recruiter sign-in</h1>
+<p id="intro">Sign in with your invited email and password.</p>
+<form id="access"><label id="email-label">Email<input id="email" name="email" type="email" autocomplete="username" required></label>
+<label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+<button id="submit">Sign in</button><p role="status" id="message"></p></form>
+<p id="return" hidden><a href="/invitation?login=1">Already set a password? Sign in</a></p>
+<p><a href="/">Use a staging passcode</a></p>
+<noscript>Please enable JavaScript to open your recruiter workspace.</noscript>
+</main><script src="/invitation/app.js" defer></script></body></html>
