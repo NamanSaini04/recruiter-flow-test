@@ -1,0 +1,33 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.npmrc
+.netlify/
+.railway/
+.vercel/
+supabase/.temp/
+supabase/.branches/
+
+# Databases and exports
+*.sqlite*
+*.db
+*.db-*
+*.zip
+*.log
+
+# Dependencies and generated files
+node_modules/
+.next/
+out/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editor and macOS files
+.idea/
+.DS_Store
