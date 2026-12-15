@@ -1,0 +1,104 @@
+"""Private tester entry point for the Railway staging service."""
+import hmac
+import os
+import secrets
+import time
+from pathlib import Path
+from urllib.parse import parse_qs
+
+import jwt
+from fastapi import Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from main import ORIGIN, app
+
+PASSCODE = os.environ["TESTER_PASSCODE"]
+EXPIRES = int(os.environ["TESTER_EXPIRES_AT"])
+SIGNING_SECRET = os.environ["TESTER_SIGNING_SECRET"]
+if min(len(PASSCODE), len(SIGNING_SECRET)) < 32 or not ORIGIN.startswith("https://"):
+    raise RuntimeError("Staging requires a random tester passcode and an HTTPS origin.")
+
+SESSION_KEY = hmac.digest(SIGNING_SECRET.encode(), PASSCODE.encode(), "sha256")
+COOKIE = "__Host-recruiter-test"
+WEB = Path(__file__).with_name("web")
+PAGES = {"/": "index.html", "/login": "login.html", "/signup": "signup.html"}
+
+
+def gate_page(destination="/", error=""):
+    return HTMLResponse(f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Tester access</title>
+<style>body{{background:#f8f7f3;color:#172638;font:1.05rem system-ui;margin:0}}
+main{{max-width:25rem;margin:12vh auto;padding:2rem}}h1{{font:2.5rem Georgia}}
+input,button{{box-sizing:border-box;width:100%;padding:.8rem;font:inherit;margin:.5rem 0}}
+button{{background:#14534e;color:white;border:0;border-radius:.3rem}}</style>
+<main><h1>Tester access</h1><p>Enter the staging passcode to open the recruiter workspace.</p>
+<form action="/tester-access" method="post"><label>Staging passcode<input type="password"
+name="passcode" required autocomplete="off"></label>
+<input type="hidden" name="destination" value="{destination}">
+<button>Open test app</button></form><p role="status">{error}</p></main></html>""", status_code=401)
+
+
+def valid_session(token):
+    try:
+        jwt.decode(token, SESSION_KEY, algorithms=["HS256"], audience="recruiter-staging",
+                   options={"require": ["exp", "aud"]})
+        return True
+    except jwt.InvalidTokenError:
+        return False
+
+
+@app.middleware("http")
+async def tester_gate(request: Request, call_next):
+    path = request.url.path
+    if path == "/health" and request.method == "GET":
+        return await call_next(request)
+    if time.time() >= EXPIRES:
+        response = HTMLResponse("This tester pass has expired.", status_code=403)
+    elif path == "/tester-access" and request.method == "POST":
+        response = await unlock(request)
+    elif valid_session(request.cookies.get(COOKIE, "")):
+        response = await call_next(request)
+    elif request.method == "GET" and path in PAGES:
+        response = gate_page(path)
+    else:
+        response = JSONResponse({"detail": "Tester access required."}, status_code=401)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+async def unlock(request):
+    if request.headers.get("origin", ORIGIN) != ORIGIN:
+        return HTMLResponse("Open the test link and try again.", status_code=403)
+    if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+        return HTMLResponse("Use the tester access form.", status_code=415)
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 2048:
+            return HTMLResponse("Form too large.", status_code=413)
+        data.extend(chunk)
+    form = parse_qs(data.decode("utf-8", errors="replace"))
+    destination = form.get("destination", ["/"])[0]
+    if destination not in PAGES:
+        destination = "/"
+    supplied = form.get("passcode", [""])[0]
+    if not secrets.compare_digest(supplied.encode(), PASSCODE.encode()):
+        return gate_page(destination, "Incorrect passcode. Try again.")
+    now = int(time.time())
+    until = min(EXPIRES, now + 8 * 3600)
+    token = jwt.encode({"aud": "recruiter-staging", "exp": until}, SESSION_KEY, algorithm="HS256")
+    response = RedirectResponse(destination, status_code=303)
+    response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="lax",
+                        path="/", max_age=until-now)
+    return response
+
+
+@app.get("/login", include_in_schema=False)
+@app.get("/signup", include_in_schema=False)
+async def recruiter_page(request: Request):
+    return FileResponse(WEB / PAGES[request.url.path])
+
+
+app.mount("/", StaticFiles(directory=WEB, html=True), name="tester-frontend")

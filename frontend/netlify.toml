@@ -3,3 +3,9 @@ command = "npm run build"
 publish = "out"
 [build.environment]
 NODE_VERSION = "22"
+
+[[redirects]]
+from = "https://recruiter-flow-test-naman.netlify.app/*"
+to = "https://recruiter-test-api-staging.up.railway.app/:splat"
+status = 302
+force = true
