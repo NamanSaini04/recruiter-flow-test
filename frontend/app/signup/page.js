@@ -3,6 +3,8 @@
 import Link from 'next/link'
 import { useState } from 'react'
 
+const api = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8001'
+
 export default function SignupPage() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -14,7 +16,7 @@ export default function SignupPage() {
     setMessage('')
 
     try {
-      const response = await fetch('http://localhost:8001/signup', {
+      const response = await fetch(`${api}/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -31,7 +33,7 @@ export default function SignupPage() {
         setMessage('Signup could not be completed. Please try again.')
       }
     } catch {
-      setMessage('Could not reach the local signup service.')
+      setMessage('Could not reach the signup service. Please try again.')
     } finally {
       setBusy(false)
     }
@@ -43,7 +45,8 @@ export default function SignupPage() {
       <form className="login" onSubmit={signup}>
         <label>Email
           <input name="email" type="email" autoComplete="email" required />
-                                                   8 characters)
+        </label>
+        <label>Password (at least 8 characters)
           <input name="password" type="password" autoComplete="new-password" minLength={8} required />
         </label>
         <button type="submit" disabled={busy}>
