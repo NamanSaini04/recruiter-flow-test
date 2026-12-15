@@ -65,12 +65,15 @@ async def tester_gate(request: Request, call_next):
         response = JSONResponse({"detail": "Tester access required."}, status_code=401)
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
-    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Referrer-Policy"] = "same-origin"
     return response
 
 
 async def unlock(request):
-    if request.headers.get("origin", ORIGIN) != ORIGIN:
+    origin = request.headers.get("origin")
+    fetch_site = request.headers.get("sec-fetch-site")
+    same_site_form = origin == ORIGIN or (origin in (None, "null") and fetch_site == "same-origin")
+    if not same_site_form:
         return HTMLResponse("Open the test link and try again.", status_code=403)
     if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
         return HTMLResponse("Use the tester access form.", status_code=415)
