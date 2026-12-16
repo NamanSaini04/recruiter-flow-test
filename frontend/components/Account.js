@@ -1,0 +1,252 @@
+"use client";
+import { useEffect, useState } from "react";
+import { Brand } from "./Brand";
+import { invitedStaging, request } from "./api";
+
+const setupKey = "recruiter-invite-setup";
+
+function readInvite(value) {
+  try {
+    const link = new URL(value);
+    if (
+      link.origin !== window.location.origin ||
+      !["/invitation", "/signup"].includes(link.pathname)
+    )
+      return "";
+    const proof = new URLSearchParams(link.hash.slice(1)).get("invite") || "";
+    return /^[a-zA-Z0-9_-]{24,256}$/.test(proof) ? proof : "";
+  } catch {
+    return "";
+  }
+}
+
+export default function Account({ signup = false }) {
+  const [ready, setReady] = useState(false);
+  const [legacy, setLegacy] = useState(false);
+  const [proof, setProof] = useState("");
+  const [setup, setSetup] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [sent, setSent] = useState(false);
+  const inviteSignup = signup && invitedStaging && !legacy;
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    setLegacy(url.searchParams.get("access") === "passcode");
+    if (signup && url.hash) {
+      const incoming = readInvite(url.href);
+      history.replaceState(null, "", url.pathname + url.search);
+      sessionStorage.removeItem(setupKey);
+      if (incoming) setProof(incoming);
+      else
+        setMessage(
+          "This invitation link is incomplete. Paste the full link below.",
+        );
+    } else if (signup) {
+      try {
+        setSetup(JSON.parse(sessionStorage.getItem(setupKey)));
+      } catch {
+        sessionStorage.removeItem(setupKey);
+      }
+    } else if (url.searchParams.has("expired")) {
+      sessionStorage.removeItem("session");
+      setMessage("Your session ended. Log in again to continue.");
+    } else if (sessionStorage.getItem("session")) {
+      window.location.replace("/workspace");
+      return;
+    }
+    setReady(true);
+  }, [signup]);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const fields = new FormData(event.currentTarget);
+    const password = fields.get("password");
+    const email = String(fields.get("email") || "").trim();
+    setBusy(true);
+    setMessage("");
+    try {
+      if (inviteSignup) {
+        let account = setup;
+        if (!account) {
+          const tokenHash =
+            proof || readInvite(String(fields.get("invitation") || "").trim());
+          if (!tokenHash)
+            throw new Error(
+              "Paste the full staging invitation link you received.",
+            );
+          account = await request("/invitation/accept", {
+            body: { token_hash: tokenHash },
+          });
+          sessionStorage.setItem(setupKey, JSON.stringify(account));
+          setSetup(account);
+          setProof("");
+        }
+        await request("/invitation/password", {
+          token: account.setup_token,
+          body: { password },
+        });
+        sessionStorage.removeItem(setupKey);
+        setSetup(null);
+        // Password setup has succeeded even if the following login is interrupted.
+        try {
+          const result = await request("/invitation/login", {
+            body: { email: account.email, password },
+          });
+          sessionStorage.setItem("session", result.access_token);
+          window.location.replace("/workspace");
+        } catch {
+          window.location.replace("/login?created=1");
+        }
+      } else if (signup) {
+        await request("/signup", { body: { email, password } });
+        setSent(true);
+      } else {
+        const result = await request(
+          invitedStaging && !legacy ? "/invitation/login" : "/session",
+          { body: { email, password } },
+        );
+        sessionStorage.setItem("session", result.access_token);
+        window.location.replace("/workspace");
+      }
+    } catch (error) {
+      if (inviteSignup && [401, 410].includes(error.status)) {
+        sessionStorage.removeItem(setupKey);
+        setSetup(null);
+        setProof("");
+      }
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const altUrl =
+    (signup ? "/login" : "/signup") + (legacy ? "?access=passcode" : "");
+  return (
+    <>
+      <Brand>
+        <a className="nav-login" href={altUrl}>
+          {signup ? "Log in" : "Sign up"} <span aria-hidden="true">↗</span>
+        </a>
+      </Brand>
+      <main className="frame account-layout">
+        <div className="account-intro">
+          <a className="back" href="/">
+            ← Back to home
+          </a>
+          <span className="overline accent">Recruiter access</span>
+          <h1>
+            {signup ? (
+              <>
+                Set up your
+                <br />
+                <em>workspace.</em>
+              </>
+            ) : (
+              <>
+                Welcome
+                <br />
+                <em>back.</em>
+              </>
+            )}
+          </h1>
+          <p>
+            {signup
+              ? "Create a recruiter account to organise clients and save your first job brief."
+              : "Open your client list and pick up the draft you last worked on."}
+          </p>
+        </div>
+        <section className="panel auth-panel">
+          <h2>{signup ? "Sign up" : "Log in"}</h2>
+          <p className="muted">
+            {signup
+              ? inviteSignup
+                ? proof || setup
+                  ? "Your invitation is ready. Choose a password for your account."
+                  : "Use the personal invitation link from your staging coordinator."
+                : "Use an email address where you can confirm your account."
+              : "Enter your recruiter email and password."}
+          </p>
+          {ready &&
+            !signup &&
+            new URLSearchParams(window.location.search).has("created") && (
+              <p role="status">Password saved. Log in to continue.</p>
+            )}
+          {sent ? (
+            <p className="notice" role="status">
+              Check your email for the confirmation link, then log in.
+            </p>
+          ) : (
+            <form onSubmit={submit}>
+              {inviteSignup ? (
+                !proof &&
+                !setup && (
+                  <label>
+                    Invitation link
+                    <input
+                      name="invitation"
+                      type="url"
+                      required
+                      autoComplete="off"
+                      placeholder="Paste your personal invite link"
+                    />
+                  </label>
+                )
+              ) : (
+                <label>
+                  Email
+                  <input
+                    type="email"
+                    name="email"
+                    autoComplete="email"
+                    required
+                    maxLength={320}
+                  />
+                </label>
+              )}
+              <label>
+                {signup ? "Create password" : "Password"}
+                <input
+                  type="password"
+                  name="password"
+                  autoComplete={signup ? "new-password" : "current-password"}
+                  minLength={signup ? 8 : 1}
+                  maxLength={inviteSignup ? 128 : 1024}
+                  required
+                  aria-describedby={signup ? "password-help" : undefined}
+                />
+              </label>
+              {signup && (
+                <small id="password-help">Use at least 8 characters.</small>
+              )}
+              {message && (
+                <p className="notice" role="alert">
+                  {message}
+                </p>
+              )}
+              <button className="btn" disabled={!ready || busy}>
+                {busy ? "Please wait…" : signup ? "Create account" : "Log in"}{" "}
+                <span aria-hidden="true">→</span>
+              </button>
+            </form>
+          )}
+          <div className="auth-footer">
+            {signup ? "Already have an account?" : "New to the workspace?"}{" "}
+            <a href={altUrl}>{signup ? "Log in" : "Sign up"}</a>
+          </div>
+          {invitedStaging && !legacy && (
+            <a
+              className="passcode-link"
+              href={
+                "/tester-access?destination=" + (signup ? "signup" : "login")
+              }
+            >
+              Have a staging passcode?
+            </a>
+          )}
+        </section>
+      </main>
+    </>
+  );
+}

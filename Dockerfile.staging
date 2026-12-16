@@ -4,6 +4,7 @@ COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 ENV NEXT_PUBLIC_API_URL=https://recruiter-test-api-staging.up.railway.app
+ENV NEXT_PUBLIC_INVITE_ONLY=true
 RUN npm run build
 
 FROM python:3.12-slim

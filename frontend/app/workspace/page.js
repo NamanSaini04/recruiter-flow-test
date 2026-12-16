@@ -1,0 +1,242 @@
+"use client";
+import { useState, useEffect } from "react";
+import { Brand } from "../../components/Brand";
+import { invitedStaging, request } from "../../components/api";
+
+export default function Workspace() {
+  const [token, setToken] = useState("");
+  const [clients, setClients] = useState(null);
+  const [selected, select] = useState("");
+  const [jobs, setJobs] = useState(null);
+  const [message, say] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+
+  function report(err) {
+    if (err.status === 401) {
+      sessionStorage.removeItem("session");
+      window.location.replace("/login?expired=1");
+      return;
+    }
+    setError(true);
+    say(err.message);
+  }
+  useEffect(() => {
+    function checkSession() {
+      const current = sessionStorage.getItem("session");
+      if (!current) window.location.replace("/login");
+      else setToken(current);
+    }
+    checkSession();
+    window.addEventListener("pageshow", checkSession);
+    return () => window.removeEventListener("pageshow", checkSession);
+  }, []);
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    request("/clients", { token })
+      .then((list) => {
+        if (active) {
+          setClients(list);
+          select(list[0]?.id || "");
+        }
+      })
+      .catch((err) => {
+        if (active) report(err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+  useEffect(() => {
+    if (!selected || !token) return;
+    let active = true;
+    request("/clients/" + selected + "/jobs", { token })
+      .then((list) => {
+        if (active) setJobs(list);
+      })
+      .catch((err) => {
+        if (active) report(err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selected, token]);
+
+  async function submit(event, action) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const body = Object.fromEntries(new FormData(form));
+    setBusy(true);
+    say("");
+    setError(false);
+    try {
+      if (action === "client") {
+        const item = await request("/clients", { token, body });
+        setClients((list) => [...list, item]);
+        setJobs(null);
+        select(item.id);
+        say(
+          "Client added. Enter a role title and location to save the first draft.",
+        );
+      } else {
+        const item = await request("/clients/" + selected + "/jobs", {
+          token,
+          body,
+        });
+        setJobs((list) =>
+          [...list, item].sort((a, b) => a.title.localeCompare(b.title)),
+        );
+        say("Draft saved for " + client.name + ".");
+      }
+      form.reset();
+    } catch (err) {
+      report(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function signOut() {
+    setBusy(true);
+    try {
+      if (invitedStaging) await request("/invitation/logout", { body: {} });
+      sessionStorage.removeItem("session");
+      sessionStorage.removeItem("recruiter-invite-setup");
+      window.location.replace("/login");
+    } catch (err) {
+      report(err);
+      setBusy(false);
+    }
+  }
+
+  const client = clients?.find((item) => item.id === selected);
+  return (
+    <>
+      <Brand>
+        <button className="nav-login" onClick={signOut} disabled={busy}>
+          Sign out
+        </button>
+      </Brand>
+      <main className="frame work">
+        <span className="overline accent">Recruiter workspace</span>
+        <h1>
+          Client <em>workspace.</em>
+        </h1>
+        <p className="work-sub">
+          Manage your clients and the roles you are preparing for them.
+        </p>
+        <div
+          role="status"
+          aria-live="polite"
+          className={message ? "notice" : ""}
+        >
+          {message}{" "}
+          {error && (
+            <button
+              className="link-button"
+              onClick={() => window.location.reload()}
+            >
+              Reload workspace
+            </button>
+          )}
+        </div>
+        <div className="work-grid">
+          <aside className="panel">
+            <h2>Clients</h2>
+            {clients === null ? (
+              <p>Loading clients…</p>
+            ) : clients.length === 0 ? (
+              <p className="muted">Add your first client below.</p>
+            ) : (
+              <div className="client-list">
+                {clients.map((item) => (
+                  <button
+                    key={item.id}
+                    aria-pressed={selected === item.id}
+                    disabled={busy}
+                    onClick={() => {
+                      if (selected !== item.id) {
+                        setJobs(null);
+                        select(item.id);
+                        say("");
+                        setError(false);
+                      }
+                    }}
+                  >
+                    {item.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            <form onSubmit={(event) => submit(event, "client")}>
+              <label>
+                New client name
+                <input name="name" maxLength={160} required />
+              </label>
+              <button className="btn" disabled={busy || clients === null}>
+                Add client
+              </button>
+            </form>
+          </aside>
+          <section className="panel jobs-panel">
+            {client ? (
+              <>
+                <span className="overline accent">Client brief</span>
+                <h2>{client.name}</h2>
+                <h3>Jobs</h3>
+                {jobs === null ? (
+                  <p>Loading jobs…</p>
+                ) : !jobs.length ? (
+                  <p className="muted">Your first draft will appear here.</p>
+                ) : (
+                  <ul className="job-list">
+                    {jobs.map((job) => (
+                      <li key={job.id}>
+                        <div>
+                          <strong>{job.title}</strong>
+                          <small>{job.location}</small>
+                        </div>
+                        <span className="draft">
+                          <i />
+                          {job.status}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <form
+                  key={client.id}
+                  onSubmit={(event) => submit(event, "job")}
+                >
+                  <h3>Create a draft job</h3>
+                  <div className="field-row">
+                    <label>
+                      Role title
+                      <input name="title" maxLength={160} required />
+                    </label>
+                    <label>
+                      Location
+                      <input name="location" maxLength={160} required />
+                    </label>
+                  </div>
+                  <button className="btn" disabled={busy || jobs === null}>
+                    Save draft
+                  </button>
+                </form>
+              </>
+            ) : (
+              <>
+                <span className="overline accent">Job drafts</span>
+                <h2>Your client briefs</h2>
+                <p className="muted">
+                  Select a client to view its jobs or create a draft.
+                </p>
+              </>
+            )}
+          </section>
+        </div>
+      </main>
+    </>
+  );
+}

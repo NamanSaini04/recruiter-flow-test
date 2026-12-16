@@ -23,12 +23,13 @@ if min(len(PASSCODE), len(SIGNING_SECRET)) < 32 or not ORIGIN.startswith("https:
 SESSION_KEY = hmac.digest(SIGNING_SECRET.encode(), PASSCODE.encode(), "sha256")
 COOKIE = "__Host-recruiter-test"
 INVITE_UI = Path(__file__).with_name("tester_ui")
-INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login"}
+INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login", "/invitation/logout"}
 WEB = Path(__file__).with_name("web")
-PAGES = {"/": "index.html", "/login": "login.html", "/signup": "signup.html"}
+PUBLIC_PAGES = {"/": "index.html", "/login": "login.html", "/signup": "signup.html", "/invitation": "invitation.html"}
+PASSCODE_DESTINATIONS = {"login": "/login?access=passcode", "signup": "/signup?access=passcode"}
 
 
-def gate_page(destination="/", error=""):
+def gate_page(destination="login", error=""):
     return HTMLResponse(f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Tester access</title>
 <style>body{{background:#f8f7f3;color:#172638;font:1.05rem system-ui;margin:0}}
@@ -58,8 +59,13 @@ async def tester_gate(request: Request, call_next):
         return await call_next(request)
     if time.time() >= EXPIRES:
         response = HTMLResponse("This tester pass has expired.", status_code=403)
-    elif path == "/invitation" and request.method == "GET":
-        response = FileResponse(INVITE_UI / "review.html")
+    elif request.method in {"GET", "HEAD"} and path in PUBLIC_PAGES:
+        response = FileResponse(WEB / PUBLIC_PAGES[path])
+    elif request.method in {"GET", "HEAD"} and path.startswith("/_next/static/"):
+        response = await call_next(request)
+    elif path == "/tester-access" and request.method == "GET":
+        destination = request.query_params.get("destination", "login")
+        response = gate_page(destination if destination in PASSCODE_DESTINATIONS else "login")
     elif path == "/invitation/app.js" and request.method == "GET":
         response = FileResponse(INVITE_UI / "review.js", media_type="application/javascript")
     elif path in INVITE_POSTS and request.method == "POST":
@@ -71,10 +77,8 @@ async def tester_gate(request: Request, call_next):
         response = await unlock(request)
     elif valid_session(request.cookies.get(COOKIE, "")):
         response = await call_next(request)
-    elif request.method == "GET" and path == "/login":
-        response = RedirectResponse("/invitation?login=1", status_code=303)
-    elif request.method == "GET" and path in PAGES:
-        response = gate_page(path)
+    elif request.method == "GET" and path == "/workspace":
+        response = RedirectResponse("/login?expired=1", status_code=303)
     else:
         response = JSONResponse({"detail": "Tester access required."}, status_code=401)
     response.headers["Cache-Control"] = "private, no-store"
@@ -97,13 +101,15 @@ async def unlock(request):
             return HTMLResponse("Form too large.", status_code=413)
         data.extend(chunk)
     form = parse_qs(data.decode("utf-8", errors="replace"))
-    destination = form.get("destination", ["/"])[0]
-    if destination not in PAGES:
-        destination = "/"
+    destination = form.get("destination", ["login"])[0]
+    # Existing passcode forms may contain one of the original page paths.
+    destination = destination.strip("/")
+    if destination not in PASSCODE_DESTINATIONS:
+        destination = "login"
     supplied = form.get("passcode", [""])[0]
     if not secrets.compare_digest(supplied.encode(), PASSCODE.encode()):
         return gate_page(destination, "Incorrect passcode. Try again.")
-    response = RedirectResponse(destination, status_code=303)
+    response = RedirectResponse(PASSCODE_DESTINATIONS[destination], status_code=303)
     set_gate_cookie(response)
     return response
 
@@ -120,10 +126,16 @@ def set_gate_cookie(response):
 app.include_router(routes(set_gate_cookie))
 
 
-@app.get("/login", include_in_schema=False)
-@app.get("/signup", include_in_schema=False)
-async def recruiter_page(request: Request):
-    return FileResponse(WEB / PAGES[request.url.path])
+@app.post("/invitation/logout", include_in_schema=False)
+async def logout():
+    response = JSONResponse({"signed_out": True})
+    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    return response
+
+
+@app.get("/workspace", include_in_schema=False)
+async def workspace():
+    return FileResponse(WEB / "workspace.html")
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="tester-frontend")
