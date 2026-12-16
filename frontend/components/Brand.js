@@ -1,14 +1,11 @@
+import logo from "./assets/ai-by-ai.png";
+
 export function Brand({ children }) {
   return (
     <header className="mast">
       <div className="mast-inner">
         <a className="brand" href="/" aria-label="AI by AI home">
-          <span className="brand-mark" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          AI by AI
+          <img src={logo.src} alt="AI by AI" width="66" height="66" />
         </a>
         <span className="brand-product">Talent Platform</span>
         <nav aria-label="Account">{children}</nav>

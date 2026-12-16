@@ -30,17 +30,20 @@ PASSCODE_DESTINATIONS = {"login": "/login?access=passcode", "signup": "/signup?a
 
 
 def gate_page(destination="login", error=""):
-    return HTMLResponse(f"""<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Tester access</title>
-<style>body{{background:#f8f7f3;color:#172638;font:1.05rem system-ui;margin:0}}
-main{{max-width:25rem;margin:12vh auto;padding:2rem}}h1{{font:2.5rem Georgia}}
-input,button{{box-sizing:border-box;width:100%;padding:.8rem;font:inherit;margin:.5rem 0}}
-button{{background:#14534e;color:white;border:0;border-radius:.3rem}}</style>
-<main><h1>Tester access</h1><p>Enter the staging passcode to open the recruiter workspace.</p>
+    styles = "".join(
+        f'<link rel="stylesheet" href="/{asset.relative_to(WEB).as_posix()}">'
+        for asset in sorted((WEB / "_next/static/css").glob("*.css"))
+    )
+    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Tester access</title>{styles}</head>
+<body><main class="panel auth-panel passcode-panel"><h1>Tester access</h1>
+<p>Enter the staging passcode to open the recruiter workspace.</p>
 <form action="/tester-access" method="post"><label>Staging passcode<input type="password"
 name="passcode" required autocomplete="off"></label>
 <input type="hidden" name="destination" value="{destination}">
-<button>Open test app</button></form><p><a href="/invitation?login=1">Invited recruiter? Sign in</a></p><p role="status">{error}</p></main></html>""", status_code=401)
+<button class="btn">Open test app</button></form>
+<p><a href="/invitation?login=1">Invited recruiter? Log in</a></p>
+<p role="status">{error}</p></main></body></html>""", status_code=401)
 
 
 def valid_session(token):

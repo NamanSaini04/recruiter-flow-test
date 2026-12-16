@@ -1,24 +1,28 @@
+/* AI by AI Project Scope, section 7. Recruiter screens use the navy theme. */
 :root {
-  --ink: #162c32;
-  --muted: #526664;
-  --green: #155d50;
-  --cream: #faf9f4;
-  --line: #d8ded5;
-  --serif: Georgia, "Times New Roman", serif;
-  --sans: "Helvetica Neue", Arial, sans-serif;
+  color-scheme: dark;
+  --navy: #0e1428;
+  --coral: #f96167;
+  --cream: #f5ebd9;
+  --tan: #c6b19c;
+  --ink: var(--cream);
+  --muted: var(--tan);
+  --surface: color-mix(in srgb, var(--navy) 95%, var(--cream));
+  --line: color-mix(in srgb, var(--navy) 62%, var(--tan));
+  --sans: "Space Grotesk Variable", "Space Grotesk", sans-serif;
 }
 * {
   box-sizing: border-box;
 }
 body {
   margin: 0;
-  background: var(--cream);
+  background: var(--navy);
   color: var(--ink);
   font: 16px/1.55 var(--sans);
   -webkit-font-smoothing: antialiased;
 }
 a {
-  color: var(--green);
+  color: var(--coral);
   text-underline-offset: 4px;
 }
 button,
@@ -39,7 +43,7 @@ button:disabled {
 a:focus-visible,
 button:focus-visible,
 input:focus-visible {
-  outline: 3px solid #b25d25;
+  outline: 3px solid var(--cream);
   outline-offset: 3px;
 }
 h1,
@@ -58,12 +62,13 @@ h3 {
 }
 h1,
 h2 {
-  font-family: var(--serif);
-  font-weight: normal;
+  font-family: var(--sans);
+  font-weight: 600;
 }
 em {
-  color: var(--green);
-  font-weight: normal;
+  color: var(--coral);
+  font-weight: inherit;
+  font-style: normal;
 }
 .frame,
 .mast-inner {
@@ -72,7 +77,7 @@ em {
 }
 .mast {
   border-bottom: 1px solid var(--line);
-  background: var(--cream);
+  background: var(--navy);
 }
 .mast-inner {
   height: 83px;
@@ -83,32 +88,15 @@ em {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  text-decoration: none;
-  color: var(--ink);
-  font: bold 26px/1 var(--serif);
-  letter-spacing: -1.3px;
 }
-.brand-mark {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  height: 28px;
-  transform: skewX(-13deg);
-}
-.brand-mark i {
-  width: 5px;
-  background: var(--green);
-  height: 16px;
-}
-.brand-mark i:nth-child(2) {
-  height: 27px;
-}
-.brand-mark i:nth-child(3) {
-  height: 21px;
+.brand img {
+  display: block;
+  width: 66px;
+  height: 66px;
+  object-fit: contain;
 }
 .brand-product {
-  border-left: 1px solid #a9b7ae;
+  border-left: 1px solid var(--line);
   padding-left: 19px;
   color: var(--muted);
   font-size: 13px;
@@ -125,11 +113,11 @@ em {
   text-decoration: none;
   font: 600 14px var(--sans);
   padding: 10px 17px;
-  border: 1px solid #acb9b0;
+  border: 1px solid var(--tan);
   border-radius: 22px;
 }
 .nav-login:hover {
-  background: #e7ede6;
+  background: var(--surface);
 }
 .overline,
 .stage-label {
@@ -138,7 +126,7 @@ em {
   text-transform: uppercase;
 }
 .accent {
-  color: var(--green);
+  color: var(--coral);
 }
 .hero {
   display: grid;
@@ -172,9 +160,9 @@ em {
   padding: 12px 22px;
   font-size: 15px;
   font-weight: 600;
-  background: var(--green);
-  color: white;
-  border: 1px solid var(--green);
+  background: var(--coral);
+  color: var(--navy);
+  border: 1px solid var(--coral);
   border-radius: 7px;
   display: inline-flex;
   justify-content: center;
@@ -184,7 +172,7 @@ em {
   min-height: 46px;
 }
 .btn:hover {
-  background: #104b40;
+  background: color-mix(in srgb, var(--coral) 76%, var(--cream));
 }
 .text-link,
 .auth-footer a,
@@ -211,16 +199,16 @@ small,
   position: relative;
   overflow: hidden;
   border-radius: 14px;
-  background-color: #dce8df;
-  background-image: radial-gradient(#adbfb2 0.8px, transparent 0.8px);
+  background-color: var(--tan);
+  background-image: radial-gradient(color-mix(in srgb, var(--tan) 67%, var(--navy)) 0.8px, transparent 0.8px);
   background-size: 14px 14px;
-  border: 1px solid #cbd9cf;
+  border: 1px solid var(--tan);
 }
 .stage-label {
   position: absolute;
   top: 22px;
   left: 23px;
-  color: #36584e;
+  color: var(--navy);
   font-size: 10px;
   display: flex;
   align-items: center;
@@ -232,15 +220,19 @@ small,
   background: currentColor;
 }
 .brief-paper {
+  --ink: var(--navy);
+  --muted: var(--navy);
+  --line: var(--tan);
+  color: var(--ink);
   position: relative;
   z-index: 1;
   width: 70%;
   max-width: 375px;
   margin-top: 24px;
-  background: #fffdf6;
-  border: 1px solid #c1cfc1;
+  background: var(--cream);
+  border: 1px solid var(--tan);
   border-radius: 3px;
-  box-shadow: 0 10px 23px #213b3021;
+  box-shadow: 0 10px 23px rgb(14 20 40 / 16%);
   padding: 24px 28px;
   transform: rotate(-3deg);
 }
@@ -251,10 +243,10 @@ small,
   top: -10px;
   width: 14px;
   height: 37px;
-  border: 2px solid #638074;
+  border: 2px solid var(--navy);
   border-radius: 8px 8px 6px 6px;
   transform: rotate(9deg);
-  box-shadow: inset 2px 0 #dfe7dc;
+  box-shadow: inset 2px 0 var(--tan);
 }
 .paper-top,
 .brief-paper dl > div,
@@ -266,22 +258,22 @@ small,
 }
 .paper-top .overline {
   font-size: 9px;
-  color: #506b60;
+  color: var(--navy);
 }
 .draft {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font: 600 11px/1.4 var(--sans);
-  color: #285b46;
-  background: #e2efe2;
+  color: var(--navy);
+  background: var(--tan);
   border-radius: 20px;
   padding: 4px 10px;
 }
 .draft i {
   width: 6px;
   height: 6px;
-  background: #3d805b;
+  background: var(--navy);
   border-radius: 100%;
 }
 .brief-paper h2 {
@@ -308,9 +300,9 @@ small,
   width: 72%;
   height: 62%;
   border-radius: 5px;
-  background: #547f71;
+  background: var(--coral);
   transform: rotate(7deg) translate(10px, 7px);
-  box-shadow: 0 8px 18px #263e321f;
+  box-shadow: 0 8px 18px rgb(14 20 40 / 15%);
 }
 .folder i {
   position: absolute;
@@ -322,7 +314,7 @@ small,
   background: inherit;
 }
 .journey {
-  border-top: 1px solid #bccbc0;
+  border-top: 1px solid var(--line);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 44px;
@@ -336,7 +328,7 @@ small,
 .step-no {
   font: 12px/1.6 var(--sans);
   letter-spacing: 0.08em;
-  color: var(--green);
+  color: var(--coral);
   padding-top: 4px;
 }
 .journey h2 {
@@ -368,7 +360,7 @@ small,
   margin-bottom: 47px;
 }
 .panel {
-  background: #fffefa;
+  background: var(--surface);
   border: 1px solid var(--line);
   padding: 32px;
   border-radius: 12px;
@@ -381,6 +373,10 @@ small,
   max-width: 465px;
   width: 100%;
   justify-self: end;
+}
+.passcode-panel {
+  width: min(465px, calc(100% - 36px));
+  margin: 10vh auto;
 }
 .auth-panel > p {
   margin: 12px 0 21px;
@@ -404,10 +400,10 @@ label {
   font-size: 14px;
 }
 input {
-  background: white;
+  background: var(--navy);
   width: 100%;
   min-width: 0;
-  border: 1px solid #9eaca0;
+  border: 1px solid var(--tan);
   border-radius: 6px;
   font-weight: normal;
   color: var(--ink);
@@ -423,9 +419,9 @@ input {
   margin-top: 9px;
 }
 .notice {
-  border-left: 3px solid var(--green);
+  border-left: 3px solid var(--coral);
   padding: 10px 14px;
-  background: #e9f1e9;
+  background: var(--surface);
   font-size: 14px;
 }
 .work {
@@ -460,7 +456,7 @@ input {
   margin-top: 16px;
 }
 .client-list button {
-  background: #f3f5ef;
+  background: var(--navy);
   color: var(--ink);
   border: 1px solid transparent;
   border-radius: 5px;
@@ -468,9 +464,10 @@ input {
   text-align: left;
 }
 .client-list button[aria-pressed="true"] {
-  background: #deece1;
-  color: #124b3a;
-  border-color: #c5d9ca;
+  background: var(--cream);
+  color: var(--navy);
+  border-color: var(--coral);
+  box-shadow: inset 4px 0 var(--coral);
 }
 .jobs-panel h2 {
   margin: 9px 0 22px;
@@ -501,7 +498,7 @@ input {
 .link-button {
   border: 0;
   background: transparent;
-  color: var(--green);
+  color: var(--coral);
   text-decoration: underline;
 }
 @media (max-width: 850px) {
@@ -539,9 +536,9 @@ input {
     height: 65px;
     gap: 12px;
   }
-  .brand {
-    font-size: 22px;
-    gap: 9px;
+  .brand img {
+    width: 51px;
+    height: 51px;
   }
   .brand-product {
     font-size: 11px;
