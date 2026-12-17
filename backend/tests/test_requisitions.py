@@ -52,6 +52,10 @@ def test_client_job_persist_after_relogin(client, local_app, auth_headers):
                       json={"title": "Events Coordinator", "location": "Dubai"})
     assert job.status_code == 201
     record = job.json()
+
+    assert record["job_description"] is None
+    assert record["hiring_manager_notes"] is None
+
     assert record["status"] == "Draft"
     assert record["client_id"] == parent["id"]
     assert record["owner_id"] == local_app.DEMO_ID
@@ -61,7 +65,15 @@ def test_client_job_persist_after_relogin(client, local_app, auth_headers):
     headers = {"Authorization": "Bearer " + fresh.json()["access_token"]}
     assert client.get("/clients", headers=headers).json() == [{"id": parent["id"], "name": parent["name"]}]
     assert client.get(path, headers=headers).json() == [
-        {key: record[key] for key in ("id", "client_id", "title", "location", "status")}
+        {key: record[key] for key in (
+    "id",
+    "client_id",
+    "title",
+    "location",
+    "status",
+    "job_description",
+    "hiring_manager_notes",
+)}
     ]
 
 
@@ -118,3 +130,48 @@ def test_unknown_client(client, auth_headers):
 def test_local_signup_is_unavailable(client):
     r = client.post("/signup", json={"email": "person@example.test", "password": "test-password"})
     assert r.status_code == 503
+
+
+def test_requistion_details_persist_after_relogin(client, local_app, auth_headers):
+    parent = create_client(client, auth_headers)
+    assert parent["owner_id"] == local_app.DEMO_ID
+    path = f"/clients/{parent['id']}/jobs"
+    assert client.get(path, headers=auth_headers).json() == []
+    job = client.post(path, headers=auth_headers,
+                      json={
+                          "title": "Events Coordinator",
+                          "location": "Dubai",
+                          "job_description": "Coordinate corporate events.\nManage vendors.",
+                          "hiring_manager_notes": "Minimum three years of experience."
+                      }
+                      )
+    assert job.status_code == 201
+    record = job.json()
+
+    assert record["job_description"] == (
+        "Coordinate corporate events.\nManage vendors."
+    )
+
+    assert record["hiring_manager_notes"] == (
+        "Minimum three years of experience."
+    )
+
+    assert record["status"] == "Draft"
+    assert record["client_id"] == parent["id"]
+    assert record["owner_id"] == local_app.DEMO_ID
+    # A fresh sign-in and fresh DB connections retrieve the saved rows.
+    fresh = client.post("/session", json={"email": "demo@example.test", "password": PASSWORD})
+    assert fresh.status_code == 200
+    headers = {"Authorization": "Bearer " + fresh.json()["access_token"]}
+    assert client.get("/clients", headers=headers).json() == [{"id": parent["id"], "name": parent["name"]}]
+    assert client.get(path, headers=headers).json() == [
+        {key: record[key] for key in (
+            "id",
+            "client_id",
+            "title",
+            "location",
+            "status",
+            "job_description",
+            "hiring_manager_notes",
+        )}
+    ]

@@ -193,10 +193,31 @@ export default function Workspace() {
                   <ul className="job-list">
                     {jobs.map((job) => (
                       <li key={job.id}>
-                        <div>
-                          <strong>{job.title}</strong>
-                          <small>{job.location}</small>
-                        </div>
+                      <div>
+  <strong>{job.title}</strong>
+  <small>{job.location}</small>
+
+  {(job.job_description || job.hiring_manager_notes) && (
+    <details className="job-details">
+      <summary>View requisition details</summary>
+
+      {job.job_description && (
+        <div>
+          <h4>Job description</h4>
+          <p>{job.job_description}</p>
+        </div>
+      )}
+
+      {job.hiring_manager_notes && (
+        <div>
+          <h4>Hiring manager notes</h4>
+          <p>{job.hiring_manager_notes}</p>
+        </div>
+      )}
+    </details>
+  )}
+</div>
+
                         <span className="draft">
                           <i />
                           {job.status}
@@ -220,6 +241,23 @@ export default function Workspace() {
                       <input name="location" maxLength={160} required />
                     </label>
                   </div>
+                  <label>
+                      Job description
+                      <textarea
+                        name="job_description"
+                        rows={6}
+                        maxLength={10000}
+                      />
+                    </label>
+
+                    <label>
+                      Hiring manager notes
+                      <textarea
+                        name="hiring_manager_notes"
+                        rows={4}
+                        maxLength={5000}
+                      />
+                    </label>
                   <button className="btn" disabled={busy || jobs === null}>
                     Save draft
                   </button>

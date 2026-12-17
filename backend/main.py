@@ -50,6 +50,12 @@ class Client(BaseModel):
 class Role(BaseModel):
     title: Label
     location: Label
+    job_description: str | None = Field(
+        default=None, max_length=10000
+    )
+    hiring_manager_notes: str | None = Field(
+        default=None, max_length=5000
+    )
 
 
 def cloud(method, path, token=None, **kwargs):
@@ -166,7 +172,7 @@ def create_client(data: Client, user=Depends(identity)):
 @app.get("/clients/{client_id}/jobs")
 def jobs(client_id: UUID, user=Depends(identity)):
     client_access(client_id, user)
-    return rows("talent_roles", user, {"client_id":str(client_id)}, "id,client_id,title,location,status", "title")
+    return rows("talent_roles", user, {"client_id":str(client_id)}, "id,client_id,title,location,status,job_description,hiring_manager_notes", "title")
 
 
 @app.post("/clients/{client_id}/jobs", status_code=201)

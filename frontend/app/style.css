@@ -399,7 +399,7 @@ label {
   font-weight: 600;
   font-size: 14px;
 }
-input {
+input, textarea {
   background: var(--navy);
   width: 100%;
   min-width: 0;
@@ -408,7 +408,13 @@ input {
   font-weight: normal;
   color: var(--ink);
   padding: 10px 12px;
+  font-family: inherit;
 }
+
+textarea {
+  resize: vertical;
+}
+
 .auth-footer {
   border-top: 1px solid var(--line);
   margin-top: 24px;
@@ -616,4 +622,32 @@ input {
   .work-grid {
     gap: 14px;
   }
+}
+
+.job-list li > div {
+  min-width: 0;
+}
+
+.job-list .draft {
+  flex-shrink: 0;
+  align-self: flex-start;
+}
+
+.job-details {
+  margin-top: 10px;
+}
+
+.job-details summary {
+  cursor: pointer;
+  color: var(--coral);
+}
+
+.job-details h4 {
+  margin: 12px 0 4px;
+}
+
+.job-details p {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

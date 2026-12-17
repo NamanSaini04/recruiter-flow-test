@@ -22,6 +22,8 @@ def test_invalid_client_label(local_app, value):
     {"title": "Engineer", "location": " "},
     {"title": "Engineer"},
     {"title": "x" * 161, "location": "Dubai"},
+    {"title": "Engineer","location": "Dubai","job_description": "x" * 10001,},
+    {"title": "Engineer","location": "Dubai","hiring_manager_notes": "x" * 5001,}
 ])
 def test_invalid_job_rejected_at_api(client, auth_headers, payload):
     parent = client.post("/clients", headers=auth_headers, json={"name": "Test Client"}).json()

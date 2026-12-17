@@ -48,7 +48,8 @@ test("GET uses same-origin endpoint, Bearer token and no request body", async ()
 
 test("POST serializes request body and returns inserted record", async () => {
   const { request } = await api();
-  const expected = { title: "Data Analyst", location: "Dubai" };
+  const expected = { title: "Data Analyst", location: "Dubai", job_description: "Analyse business data.",
+  hiring_manager_notes: "Strong SQL skills preferred." };
   const fetch = fakeFetch(json({ id: "test-job", ...expected }, 201));
   const result = await request("/clients/test-client/jobs", { token: "fake-token", body: expected });
   assert.equal(result.id, "test-job");
