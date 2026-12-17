@@ -20,15 +20,20 @@ export async function request(path, { token, body } = {}) {
       "Could not reach the workspace. Check your connection and try again.",
     );
   }
-  const result = await response.json().catch(() => ({}));
+  const result = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(
-      typeof result.detail === "string"
+      typeof result?.detail === "string"
         ? result.detail
         : "The request could not be completed. Please try again.",
     );
     error.status = response.status;
     throw error;
+  }
+  if (result === null || typeof result !== "object") {
+    throw new Error(
+      "The workspace returned an unexpected response. Please try again.",
+    );
   }
   return result;
 }

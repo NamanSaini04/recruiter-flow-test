@@ -63,7 +63,10 @@ def cloud(method, path, token=None, **kwargs):
     except httpx.RequestError:
         raise HTTPException(503, "Database or identity service unavailable.")
     if response.is_success:
-        return response.json()
+        try:
+            return response.json()
+        except ValueError:
+            raise HTTPException(502, "Upstream response was not valid JSON.")
     if response.status_code in (400,401,403) and path.startswith("/auth/"):
         raise HTTPException(401, "Sign in again or check your credentials.")
     if response.status_code == 409:
@@ -132,7 +135,10 @@ def insert(table, user, fields):
     owner, token = user
     record = {"id":str(uuid4()), "owner_id":owner, **fields}
     if not LOCAL:
-        return cloud("POST", "/rest/v1/"+table, token, json=record)[0]
+        created = cloud("POST", "/rest/v1/"+table, token, json=record)
+        if not isinstance(created, list) or not created or not isinstance(created[0], dict):
+            raise HTTPException(502, "Upstream did not return the created record.")
+        return created[0]
     with closing(connect()) as db:
         try:
             with db:

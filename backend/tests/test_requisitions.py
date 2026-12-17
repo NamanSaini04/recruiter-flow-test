@@ -1,0 +1,120 @@
+"""API plus temporary SQLite integration, not PostgreSQL/RLS verification."""
+import time
+from uuid import uuid4
+
+import jwt
+import pytest
+from conftest import PASSWORD
+
+
+def create_client(client, headers, name="Juniper Test Studio"):
+    response = client.post("/clients", headers=headers, json={"name": name})
+    assert response.status_code == 201
+    return response.json()
+
+
+@pytest.mark.parametrize(("email", "password"), [
+    ("wrong@example.test", PASSWORD),
+    ("demo@example.test", "wrong"),
+])
+def test_wrong_login(client, email, password):
+    r = client.post("/session", json={"email": email, "password": password})
+    assert r.status_code == 401
+    assert "access_token" not in r.json()
+
+
+def test_missing_token(client):
+    assert client.get("/clients").status_code == 401
+
+
+def test_invalid_token(client):
+    assert client.get("/clients", headers={"Authorization": "Bearer invalid"}).status_code == 401
+
+
+def test_expired_token(client, local_app):
+    token = jwt.encode({"sub": local_app.DEMO_ID, "aud": "local-demo", "exp": int(time.time()) - 1},
+                       local_app.SECRET, algorithm="HS256")
+    assert client.get("/clients", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_empty_list(client, auth_headers):
+    r = client.get("/clients", headers=auth_headers)
+    assert r.status_code == 200
+    assert r.json() == []
+
+
+def test_client_job_persist_after_relogin(client, local_app, auth_headers):
+    parent = create_client(client, auth_headers)
+    assert parent["owner_id"] == local_app.DEMO_ID
+    path = f"/clients/{parent['id']}/jobs"
+    assert client.get(path, headers=auth_headers).json() == []
+    job = client.post(path, headers=auth_headers,
+                      json={"title": "Events Coordinator", "location": "Dubai"})
+    assert job.status_code == 201
+    record = job.json()
+    assert record["status"] == "Draft"
+    assert record["client_id"] == parent["id"]
+    assert record["owner_id"] == local_app.DEMO_ID
+    # A fresh sign-in and fresh DB connections retrieve the saved rows.
+    fresh = client.post("/session", json={"email": "demo@example.test", "password": PASSWORD})
+    assert fresh.status_code == 200
+    headers = {"Authorization": "Bearer " + fresh.json()["access_token"]}
+    assert client.get("/clients", headers=headers).json() == [{"id": parent["id"], "name": parent["name"]}]
+    assert client.get(path, headers=headers).json() == [
+        {key: record[key] for key in ("id", "client_id", "title", "location", "status")}
+    ]
+
+
+def test_duplicate_client_is_409(client, auth_headers):
+    create_client(client, auth_headers, "Emirates Test")
+    r = client.post("/clients", headers=auth_headers, json={"name": "  EMIRATES TEST  "})
+    assert r.status_code == 409
+    assert len(client.get("/clients", headers=auth_headers).json()) == 1
+
+
+def test_job_is_scoped_to_selected_client(client, auth_headers):
+    a = create_client(client, auth_headers, "Client A")
+    b = create_client(client, auth_headers, "Client B")
+    for parent, title in [(a, "Analyst"), (b, "Engineer")]:
+        r = client.post(f"/clients/{parent['id']}/jobs", headers=auth_headers,
+                        json={"title": title, "location": "Dubai"})
+        assert r.status_code == 201
+    assert [j["title"] for j in client.get(f"/clients/{a['id']}/jobs", headers=auth_headers).json()] == ["Analyst"]
+    assert [j["title"] for j in client.get(f"/clients/{b['id']}/jobs", headers=auth_headers).json()] == ["Engineer"]
+
+
+def test_job_list_order_and_default_status(client, auth_headers):
+    a = create_client(client, auth_headers)
+    path = f"/clients/{a['id']}/jobs"
+    for title in ("Zeta", "Alpha"):
+        r = client.post(path, headers=auth_headers, json={"title": title, "location": "Dubai", "status": "Active"})
+        assert r.status_code == 201
+        assert r.json()["status"] == "Draft"
+    assert [j["title"] for j in client.get(path, headers=auth_headers).json()] == ["Alpha", "Zeta"]
+
+
+def test_owner_isolation(client, local_app, auth_headers):
+    # Synthetic second identity: verifies backend scoping, not real Supabase Auth/RLS.
+    other_owner = str(uuid4())
+    token = jwt.encode({"sub": other_owner, "aud": "local-demo", "exp": int(time.time()) + 600},
+                       local_app.SECRET, algorithm="HS256")
+    other = {"Authorization": "Bearer " + token}
+    a = create_client(client, auth_headers, "Shared Name")
+    b = create_client(client, other, "Shared Name")
+    assert b["owner_id"] == other_owner
+    assert a["id"] != b["id"]
+    assert [c["id"] for c in client.get("/clients", headers=auth_headers).json()] == [a["id"]]
+    assert [c["id"] for c in client.get("/clients", headers=other).json()] == [b["id"]]
+    path = f"/clients/{a['id']}/jobs"
+    assert client.get(path, headers=other).status_code == 404
+    assert client.post(path, headers=other, json={"title": "Engineer", "location": "Dubai"}).status_code == 404
+    assert client.get(path, headers=auth_headers).json() == []
+
+
+def test_unknown_client(client, auth_headers):
+    assert client.get(f"/clients/{uuid4()}/jobs", headers=auth_headers).status_code == 404
+
+
+def test_local_signup_is_unavailable(client):
+    r = client.post("/signup", json={"email": "person@example.test", "password": "test-password"})
+    assert r.status_code == 503

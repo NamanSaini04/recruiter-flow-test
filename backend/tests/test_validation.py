@@ -1,0 +1,34 @@
+import pytest
+from pydantic import ValidationError
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    ("AI Engineer", "AI Engineer"),
+    ("  Data Analyst  ", "Data Analyst"),
+    ("x" * 160, "x" * 160),
+])
+def test_client_label_normalizes(local_app, value, expected):
+    assert local_app.Client(name=value).name == expected
+
+
+@pytest.mark.parametrize("value", ["", "   ", "x" * 161, None, 12])
+def test_invalid_client_label(local_app, value):
+    with pytest.raises(ValidationError):
+        local_app.Client(name=value)
+
+
+@pytest.mark.parametrize("payload", [
+    {"title": "", "location": "Dubai"},
+    {"title": "Engineer", "location": " "},
+    {"title": "Engineer"},
+    {"title": "x" * 161, "location": "Dubai"},
+])
+def test_invalid_job_rejected_at_api(client, auth_headers, payload):
+    parent = client.post("/clients", headers=auth_headers, json={"name": "Test Client"}).json()
+    path = f"/clients/{parent['id']}/jobs"
+    assert client.post(path, headers=auth_headers, json=payload).status_code == 422
+    assert client.get(path, headers=auth_headers).json() == []
+
+
+def test_bad_uuid(client, auth_headers):
+    assert client.get("/clients/not-a-uuid/jobs", headers=auth_headers).status_code == 422
