@@ -197,9 +197,33 @@ export default function Workspace() {
   <strong>{job.title}</strong>
   <small>{job.location}</small>
 
-  {(job.job_description || job.hiring_manager_notes) && (
+  {(job.department ||
+  job.hiring_manager_name ||
+  job.hiring_manager_email ||
+  job.job_description ||
+  job.hiring_manager_notes) && (
     <details className="job-details">
       <summary>View requisition details</summary>
+      {job.department && (
+  <div>
+    <h4>Department</h4>
+    <p>{job.department}</p>
+  </div>
+)}
+
+{job.hiring_manager_name && (
+  <div>
+    <h4>Hiring manager name</h4>
+    <p>{job.hiring_manager_name}</p>
+  </div>
+)}
+
+{job.hiring_manager_email && (
+  <div>
+    <h4>Hiring manager email</h4>
+    <p>{job.hiring_manager_email}</p>
+  </div>
+)}
 
       {job.job_description && (
         <div>
@@ -241,6 +265,32 @@ export default function Workspace() {
                       <input name="location" maxLength={160} required />
                     </label>
                   </div>
+                  <label>
+                      Department
+                      <input
+                        name="department"
+                        type="text"
+                        maxLength={160}
+                      />
+                    </label>
+
+                    <label>
+                      Hiring manager name
+                      <input
+                        name="hiring_manager_name"
+                        type="text"
+                        maxLength={160}
+                      />
+                    </label>
+
+                    <label>
+                      Hiring manager email
+                      <input
+                        name="hiring_manager_email"
+                        type="email"
+                        maxLength={254}
+                      />
+                    </label>
                   <label>
                       Job description
                       <textarea

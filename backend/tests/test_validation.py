@@ -23,13 +23,34 @@ def test_invalid_client_label(local_app, value):
     {"title": "Engineer"},
     {"title": "x" * 161, "location": "Dubai"},
     {"title": "Engineer","location": "Dubai","job_description": "x" * 10001,},
-    {"title": "Engineer","location": "Dubai","hiring_manager_notes": "x" * 5001,}
+    {"title": "Engineer","location": "Dubai","hiring_manager_notes": "x" * 5001,},
+{
+        "title": "Engineer",
+        "location": "Dubai",
+        "hiring_manager_email": "invalid-email",
+    },
+    {
+        "title": "Engineer",
+        "location": "Dubai",
+        "hiring_manager_email": "manager@",
+    },
+    {
+        "title": "Engineer",
+        "location": "Dubai",
+        "department": "x" * 161,
+    },
+    {
+        "title": "Engineer",
+        "location": "Dubai",
+        "hiring_manager_name": "x" * 161,
+    },
 ])
 def test_invalid_job_rejected_at_api(client, auth_headers, payload):
     parent = client.post("/clients", headers=auth_headers, json={"name": "Test Client"}).json()
     path = f"/clients/{parent['id']}/jobs"
     assert client.post(path, headers=auth_headers, json=payload).status_code == 422
     assert client.get(path, headers=auth_headers).json() == []
+
 
 
 def test_bad_uuid(client, auth_headers):

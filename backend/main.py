@@ -12,7 +12,13 @@ import jwt
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    EmailStr,
+    field_validator,
+)
 from typing import Annotated
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +62,21 @@ class Role(BaseModel):
     hiring_manager_notes: str | None = Field(
         default=None, max_length=5000
     )
+    department: Label | None = None
+    hiring_manager_name: Label | None = None
+    hiring_manager_email: EmailStr | None = None
+
+    @field_validator(
+        "department",
+        "hiring_manager_name",
+        "hiring_manager_email",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_fields(cls, value):
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
 
 def cloud(method, path, token=None, **kwargs):
@@ -172,7 +193,7 @@ def create_client(data: Client, user=Depends(identity)):
 @app.get("/clients/{client_id}/jobs")
 def jobs(client_id: UUID, user=Depends(identity)):
     client_access(client_id, user)
-    return rows("talent_roles", user, {"client_id":str(client_id)}, "id,client_id,title,location,status,job_description,hiring_manager_notes", "title")
+    return rows("talent_roles", user, {"client_id":str(client_id)}, "id,client_id,title,location,status,job_description,hiring_manager_notes,department,hiring_manager_name,hiring_manager_email", "title")
 
 
 @app.post("/clients/{client_id}/jobs", status_code=201)

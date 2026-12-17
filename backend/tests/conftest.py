@@ -35,7 +35,10 @@ CREATE TABLE talent_roles (
     title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 160),
     location TEXT NOT NULL CHECK (length(trim(location)) BETWEEN 1 AND 160),
     job_description TEXT,
-hiring_manager_notes TEXT,
+    hiring_manager_notes TEXT,
+    department TEXT,
+    hiring_manager_name TEXT,
+    hiring_manager_email TEXT,
     status TEXT NOT NULL DEFAULT 'Draft' CHECK (status = 'Draft'),
     FOREIGN KEY (client_id, owner_id)
         REFERENCES talent_clients(id, owner_id) ON DELETE CASCADE
