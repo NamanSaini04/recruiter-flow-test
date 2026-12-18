@@ -167,3 +167,157 @@ export function prepareJDRequirements(body, original = null) {
 
   return cleaned;
 }
+
+export function validateCompetencyFramework(value) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 1 ||
+    !Array.isArray(value.competencies)
+  ) {
+    throw new Error("Invalid competency framework.");
+  }
+
+  if (
+    value.competencies.length < 1 ||
+    value.competencies.length > 10
+  ) {
+    throw new Error("Provide between 1 and 10 competencies.");
+  }
+
+  const names = new Set();
+  let total = 0;
+
+  const competencies = value.competencies.map((item) => {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      Array.isArray(item) ||
+      Object.keys(item).length !== 3 ||
+      typeof item.name !== "string" ||
+      typeof item.description !== "string"
+    ) {
+      throw new Error("Invalid competency.");
+    }
+
+    const name = item.name.trim();
+    const description = item.description.trim();
+
+    if (!name || [...name].length > 120) {
+      throw new Error("Provide a valid competency name.");
+    }
+
+    if (!description || [...description].length > 500) {
+      throw new Error("Provide a valid competency description.");
+    }
+
+    if (
+      !Number.isInteger(item.weight) ||
+      item.weight < 1 ||
+      item.weight > 100
+    ) {
+      throw new Error(
+        "Competency weights must be whole numbers between 1 and 100."
+      );
+    }
+
+    const key = name.replace(/\s+/g, " ").toLowerCase();
+
+    if (names.has(key)) {
+      throw new Error("Competency names must be unique.");
+    }
+
+    names.add(key);
+    total += item.weight;
+
+    return {
+      name,
+      description,
+      weight: item.weight,
+    };
+  });
+
+  if (total !== 100) {
+    throw new Error("Total competency weight must equal 100%.");
+  }
+
+  return { competencies };
+}
+
+export async function generateCompetencies(
+  clientId,
+  data,
+  token
+) {
+  if (!clientId || !token) {
+    throw new Error("Select a client and sign in first.");
+  }
+
+  const title = data?.title?.trim() || "";
+  const description = data?.job_description?.trim() || "";
+
+  if (!title || !description) {
+    throw new Error(
+      "Enter a role title and job description first."
+    );
+  }
+
+  const body = {
+    title,
+    job_description: description,
+    hiring_manager_notes:
+      data.hiring_manager_notes?.trim() || null,
+  };
+
+  if (data.jd_requirements != null) {
+    body.jd_requirements = data.jd_requirements;
+  }
+
+  const result = await request(
+    "/clients/" + encodeURIComponent(clientId) + "/competencies",
+    {
+      token,
+      method: "POST",
+      body,
+    }
+  );
+
+  const framework = validateCompetencyFramework(result);
+
+  if (framework.competencies.length > 7) {
+    throw new Error("Unexpected AI competency response.");
+  }
+
+  return framework;
+}
+
+export function prepareCompetencyFramework(rows) {
+  if (!Array.isArray(rows)) {
+    throw new Error("Invalid competency list.");
+  }
+
+  if (rows.length === 0) {
+    return null;
+  }
+
+  return validateCompetencyFramework({
+    competencies: rows.map((item) => {
+      let weight = item.weight;
+
+      if (
+        typeof weight === "string" &&
+        /^\d+$/.test(weight.trim())
+      ) {
+        weight = Number(weight.trim());
+      }
+
+      return {
+        name: item.name,
+        description: item.description,
+        weight,
+      };
+    }),
+  });
+}
+

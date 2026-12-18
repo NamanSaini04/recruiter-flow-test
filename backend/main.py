@@ -14,6 +14,13 @@ from fastapi import File, UploadFile
 from jd_parser import JDParseError, MAX_FILE_SIZE, extract_jd
 from jd_requirements import JDRequirements, JDExtractionInput
 from jd_extractor import JDExtractionError, extract_requirements
+from competency_framework import CompetencyFramework
+
+from competency_generator import (
+    CompetencyGenerationInput,
+    CompetencyGenerationError,
+    generate_competencies,
+)
 from datetime import date
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -71,6 +78,7 @@ class Role(BaseModel):
         default=None, max_length=10000
     )
     jd_requirements: JDRequirements | None = None
+    competency_framework: CompetencyFramework | None = None
     hiring_manager_notes: str | None = Field(
         default=None, max_length=5000
     )
@@ -209,11 +217,15 @@ def identity(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
 def encode_sqlite_record(record):
     result = dict(record)
 
-    if result.get("jd_requirements") is not None:
-        result["jd_requirements"] = json.dumps(
-            result["jd_requirements"],
-            ensure_ascii=False,
-        )
+    for field in (
+        "jd_requirements",
+        "competency_framework",
+    ):
+        if result.get(field) is not None:
+            result[field] = json.dumps(
+                result[field],
+                ensure_ascii=False,
+            )
 
     return result
 
@@ -221,12 +233,17 @@ def encode_sqlite_record(record):
 def decode_sqlite_record(record):
     result = dict(record)
 
-    if result.get("jd_requirements") is not None:
-        result["jd_requirements"] = json.loads(
-            result["jd_requirements"]
-        )
+    for field in (
+        "jd_requirements",
+        "competency_framework",
+    ):
+        if result.get(field) is not None:
+            result[field] = json.loads(
+                result[field]
+            )
 
     return result
+
 
 def connect():
     db = sqlite3.connect(DB)
@@ -332,7 +349,7 @@ def jobs(client_id: UUID, user=Depends(identity)):
         user,
         {"client_id": str(client_id)},
         "id,client_id,title,location,status,"
-        "job_description,jd_requirements,hiring_manager_notes,"
+        "job_description,jd_requirements,competency_framework,hiring_manager_notes,"
         "department,hiring_manager_name,hiring_manager_email,"
         "seniority_tier,salary_min,salary_max,"
         "salary_currency,salary_period,"
@@ -357,6 +374,7 @@ def update_job(
         "location",
         "job_description",
         "jd_requirements",
+        "competency_framework",
         "hiring_manager_notes",
         "department",
         "hiring_manager_name",
@@ -521,6 +539,32 @@ def generate_jd_requirements(
         raise HTTPException(
             503,
             "AI extraction unavailable. Please try again later.",
+        ) from exc
+
+@app.post(
+    "/clients/{client_id}/competencies",
+    response_model=CompetencyFramework,
+)
+def generate_job_competencies(
+    client_id: UUID,
+    data: CompetencyGenerationInput,
+    user=Depends(identity),
+):
+    client_access(client_id, user)
+
+    if os.getenv("COMPETENCY_AI_ENABLED") != "true":
+        raise HTTPException(
+            503,
+            "AI competency generation is currently unavailable.",
+        )
+
+    try:
+        return generate_competencies(data)
+
+    except CompetencyGenerationError as exc:
+        raise HTTPException(
+            503,
+            "Unable to generate competencies. Please try again.",
         ) from exc
 
 class Signup(Login):

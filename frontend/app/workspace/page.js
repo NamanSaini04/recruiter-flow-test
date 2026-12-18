@@ -1,12 +1,17 @@
 "use client";
+
 import { useState, useEffect } from "react";
 import { Brand } from "../../components/Brand";
+import { CompetencyEditor } from "../../components/CompetencyEditor";
+
 import {
   invitedStaging,
   request,
   extractJDRequirements,
   JD_REQUIREMENT_FIELDS,
   prepareJDRequirements,
+  generateCompetencies,
+  prepareCompetencyFramework,
 } from "../../components/api";
 
 export default function Workspace() {
@@ -18,6 +23,26 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [editingJob, setEditingJob] = useState(null);
+  const [competencyDraft, setCompetencyDraft] = useState(null);
+
+const competencyKey =
+  selected + ":" + (editingJob?.id || "new");
+
+const competencyRows =
+  competencyDraft?.key === competencyKey
+    ? competencyDraft.rows
+    : (editingJob?.competency_framework?.competencies ?? [])
+        .map((item) => ({
+          ...item,
+          weight: String(item.weight),
+        }));
+
+function changeCompetencyRows(rows) {
+  setCompetencyDraft({
+    key: competencyKey,
+    rows,
+  });
+}
 
   function report(err) {
     if (err.status === 401) {
@@ -197,6 +222,86 @@ export default function Workspace() {
     }
   }
 
+async function generateJobCompetencies(event) {
+  const form = event.currentTarget.form;
+
+  if (busy || !selected || !form) return;
+
+  if (
+    competencyRows.length > 0 &&
+    !window.confirm("Replace the existing competency framework?")
+  ) {
+    return;
+  }
+
+  setBusy(true);
+  setError(false);
+  say("Generating competency framework...");
+
+  function snapshot() {
+    return JSON.stringify(
+      Array.from(form.elements)
+        .filter((control) => control.name)
+        .map((control) => [
+          control.name,
+          control.value,
+        ])
+    );
+  }
+
+  try {
+    const original = snapshot();
+
+    const raw = Object.fromEntries(
+      new FormData(form)
+    );
+
+    const prepared = prepareJDRequirements(
+      { ...raw },
+      editingJob?.jd_requirements ?? null
+    );
+
+    const requirements = Object.hasOwn(
+      prepared,
+      "jd_requirements"
+    )
+      ? prepared.jd_requirements
+      : editingJob?.jd_requirements ?? null;
+
+    const framework = await generateCompetencies(
+      selected,
+      {
+        title: raw.title,
+        job_description: raw.job_description,
+        hiring_manager_notes: raw.hiring_manager_notes,
+        jd_requirements: requirements,
+      },
+      token
+    );
+
+    if (!form.isConnected) return;
+
+    if (snapshot() !== original) {
+      say("Requisition changed. Generate competencies again.");
+      return;
+    }
+
+    changeCompetencyRows(
+      framework.competencies.map((item) => ({
+        ...item,
+        weight: String(item.weight),
+      }))
+    );
+
+    say("Competencies generated. Review and adjust them before saving.");
+
+  } catch (err) {
+    report(err);
+  } finally {
+    setBusy(false);
+  }
+}
+
   async function submit(event, action) {
     event.preventDefault();
     if (busy) return;
@@ -208,6 +313,20 @@ export default function Workspace() {
     try {
          if (action === "job") {
          body = prepareJDRequirements(body,editingJob?.jd_requirements ?? null);
+         const framework = prepareCompetencyFramework(
+  competencyRows
+);
+
+const previousFramework = prepareCompetencyFramework(
+  editingJob?.competency_framework?.competencies ?? []
+);
+
+if (
+  JSON.stringify(framework) !==
+  JSON.stringify(previousFramework)
+) {
+  body.competency_framework = framework;
+}
          }
 
 
@@ -250,6 +369,7 @@ export default function Workspace() {
   );
 
   setEditingJob(null);
+  setCompetencyDraft(null);
   say("Requisition updated successfully.");
 } else {
         const item = await request("/clients/" + selected + "/jobs", {
@@ -262,6 +382,7 @@ export default function Workspace() {
         say("Draft saved for " + client.name + ".");
       }
       form.reset();
+      setCompetencyDraft(null);
     } catch (err) {
       report(err);
     } finally {
@@ -330,6 +451,7 @@ export default function Workspace() {
                       if (selected !== item.id) {
                         setJobs(null);
                         setEditingJob(null);
+                        setCompetencyDraft(null);
                         select(item.id);
                         say("");
                         setError(false);
@@ -378,6 +500,7 @@ export default function Workspace() {
           disabled={busy || editingJob !== null}
           onClick={() => {
             setEditingJob(job);
+            setCompetencyDraft(null);
             say("");
             setError(false);
             document.getElementById("job-form")?.scrollIntoView();
@@ -401,8 +524,10 @@ export default function Workspace() {
   job.notice_period_days != null ||
   job.target_start_date ||
   job.number_of_openings != null ||
-  job.jd_requirements != null) && (
+  job.jd_requirements != null ||
+  job.competency_framework != null) && (
     <details className="job-details">
+
       <summary>View requisition details</summary>
 
       {job.jd_requirements && (
@@ -526,6 +651,34 @@ export default function Workspace() {
           <p>{job.hiring_manager_notes}</p>
         </div>
       )}
+      {job.competency_framework?.competencies?.length > 0 && (
+  <div className="competency-summary">
+    <h4>Competency framework</h4>
+
+    <ol>
+      {job.competency_framework.competencies.map(
+        (item) => (
+          <li key={item.name}>
+            <strong>
+              {item.name} — {item.weight}%
+            </strong>
+            <p>{item.description}</p>
+          </li>
+        )
+      )}
+    </ol>
+
+    <p>
+      <strong>
+        Total weight:{" "}
+        {job.competency_framework.competencies.reduce(
+          (total, item) => total + item.weight,
+          0
+        )}%
+      </strong>
+    </p>
+  </div>
+)}
     </details>
   )}
 </div>
@@ -743,6 +896,12 @@ export default function Workspace() {
                         rows={4}
                         maxLength={5000} defaultValue={editingJob?.hiring_manager_notes ?? ""} />
                     </label>
+                    <CompetencyEditor
+  rows={competencyRows}
+  onChange={changeCompetencyRows}
+  onGenerate={generateJobCompetencies}
+  busy={busy}
+/>
                   <button
   className="btn"
   disabled={busy || jobs === null}
@@ -757,6 +916,7 @@ export default function Workspace() {
     disabled={busy}
     onClick={() => {
       setEditingJob(null);
+      setCompetencyDraft(null);
       say("");
       setError(false);
     }}
