@@ -206,9 +206,44 @@ export default function Workspace() {
   job.salary_min != null ||
   job.salary_max != null ||
   job.salary_currency ||
-  job.salary_period) && (
+  job.salary_period ||
+  job.employment_type ||
+  job.notice_period_days != null ||
+  job.target_start_date ||
+  job.number_of_openings != null) && (
     <details className="job-details">
       <summary>View requisition details</summary>
+      {job.employment_type && (
+  <>
+    <strong>Employment type</strong>
+    <p>{job.employment_type}</p>
+  </>
+)}
+
+{job.notice_period_days != null && (
+  <>
+    <strong>Maximum notice period</strong>
+    <p>
+      {job.notice_period_days === 0
+        ? "Immediate (0 days)"
+        : `${job.notice_period_days} days`}
+    </p>
+  </>
+)}
+
+{job.target_start_date && (
+  <>
+    <strong>Target start date</strong>
+    <p>{job.target_start_date}</p>
+  </>
+)}
+
+{job.number_of_openings != null && (
+  <>
+    <strong>Number of openings</strong>
+    <p>{job.number_of_openings}</p>
+  </>
+)}
       {job.seniority_tier && (
   <div>
     <h4>Seniority tier</h4>
@@ -383,6 +418,51 @@ export default function Workspace() {
       <option value="monthly">Monthly</option>
       <option value="annual">Annual</option>
     </select>
+  </label>
+</div>
+<div className="field-row">
+  <label>
+    Employment type
+    <select name="employment_type" defaultValue="">
+      <option value="">Select employment type</option>
+      <option value="Full-time">Full-time</option>
+      <option value="Part-time">Part-time</option>
+      <option value="Contract">Contract</option>
+      <option value="Temporary">Temporary</option>
+      <option value="Internship">Internship</option>
+    </select>
+  </label>
+
+  <label>
+    Maximum notice period (days)
+    <input
+      name="notice_period_days"
+      type="number"
+      min={0}
+      max={2147483647}
+      step={1}
+    />
+  </label>
+</div>
+
+<div className="field-row">
+  <label>
+    Target start date
+    <input
+      name="target_start_date"
+      type="date"
+    />
+  </label>
+
+  <label>
+    Number of openings
+    <input
+      name="number_of_openings"
+      type="number"
+      min={1}
+      max={2147483647}
+      step={1}
+    />
   </label>
 </div>
                   <label>

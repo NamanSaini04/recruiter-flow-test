@@ -66,3 +66,41 @@ def test_invalid_job_rejected_at_api(client, auth_headers, payload):
 
 def test_bad_uuid(client, auth_headers):
     assert client.get("/clients/not-a-uuid/jobs", headers=auth_headers).status_code == 422
+
+
+@pytest.mark.parametrize("values", [
+    {"employment_type": "Unknown"},
+    {"notice_period_days": -1},
+    {"notice_period_days": 2147483648},
+    {"notice_period_days": 30.5},
+    {"target_start_date": "2027-02-30"},
+    {"number_of_openings": 0},
+    {"number_of_openings": -1},
+    {"number_of_openings": 2147483648},
+    {"number_of_openings": 2.5},
+])
+def test_invalid_employment_details_rejected(
+    client, auth_headers, values
+):
+    parent = client.post(
+        "/clients",
+        headers=auth_headers,
+        json={"name": "Test Client"},
+    ).json()
+
+    path = f"/clients/{parent['id']}/jobs"
+
+    payload = {
+        "title": "Engineer",
+        "location": "Dubai",
+        **values,
+    }
+
+    response = client.post(
+        path, headers=auth_headers, json=payload
+    )
+
+    assert response.status_code == 422
+    assert client.get(
+        path, headers=auth_headers
+    ).json() == []

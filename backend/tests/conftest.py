@@ -48,6 +48,19 @@ salary_max INTEGER
 salary_currency TEXT,
 salary_period TEXT
     CHECK (salary_period IN ('monthly', 'annual')),
+    employment_type TEXT CHECK (
+    employment_type IN (
+        'Full-time', 'Part-time', 'Contract',
+        'Temporary', 'Internship'
+    )
+),
+notice_period_days INTEGER CHECK (
+    notice_period_days BETWEEN 0 AND 2147483647
+),
+target_start_date TEXT,
+number_of_openings INTEGER CHECK (
+    number_of_openings BETWEEN 1 AND 2147483647
+),
     status TEXT NOT NULL DEFAULT 'Draft' CHECK (status = 'Draft'),
     CHECK (salary_max >= salary_min),
     FOREIGN KEY (client_id, owner_id)

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import jwt
+from datetime import date
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -89,6 +90,25 @@ class Role(BaseModel):
                        "monthly", "annual"
                    ] | None = None
 
+    employment_type: Literal[
+        "Full-time",
+        "Part-time",
+        "Contract",
+        "Temporary",
+        "Internship"
+    ] | None = None
+
+    notice_period_days: int | None = Field(
+        default=None, ge=0, le=2147483647
+    )
+
+    target_start_date: date | None = None
+
+    number_of_openings: int | None = Field(
+        default=None, ge=1, le=2147483647
+    )
+
+
     @field_validator(
         "department",
         "hiring_manager_name",
@@ -98,6 +118,11 @@ class Role(BaseModel):
         "salary_max",
         "salary_currency",
         "salary_period",
+        "employment_type",
+        "notice_period_days",
+        "target_start_date",
+        "number_of_openings",
+
         mode="before"
     )
 
@@ -235,13 +260,23 @@ def create_client(data: Client, user=Depends(identity)):
 @app.get("/clients/{client_id}/jobs")
 def jobs(client_id: UUID, user=Depends(identity)):
     client_access(client_id, user)
-    return rows("talent_roles", user, {"client_id":str(client_id)}, "id,client_id,title,location,status,job_description,hiring_manager_notes,department,hiring_manager_name,hiring_manager_email,seniority_tier,salary_min,salary_max,salary_currency,salary_period","title")
-
-
+    return rows(
+        "talent_roles",
+        user,
+        {"client_id": str(client_id)},
+        "id,client_id,title,location,status,"
+        "job_description,hiring_manager_notes,"
+        "department,hiring_manager_name,hiring_manager_email,"
+        "seniority_tier,salary_min,salary_max,"
+        "salary_currency,salary_period,"
+        "employment_type,notice_period_days,"
+        "target_start_date,number_of_openings",
+        "title"
+    )
 @app.post("/clients/{client_id}/jobs", status_code=201)
 def create_job(client_id: UUID, data: Role, user=Depends(identity)):
     client_access(client_id, user)
-    return insert("talent_roles", user, {"client_id":str(client_id),"status":"Draft", **data.model_dump()})
+    return insert("talent_roles", user, {"client_id":str(client_id),"status":"Draft", **data.model_dump(mode="json")})
 
 
 class Signup(Login):

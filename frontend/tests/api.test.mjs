@@ -60,7 +60,11 @@ test("POST serializes request body and returns inserted record", async () => {
   salary_min: "10000",
   salary_max: "20000",
   salary_currency: "AED",
-  salary_period: "monthly"
+  salary_period: "monthly",
+  employment_type: "Full-time",
+  notice_period_days: "30",
+  target_start_date: "2027-01-15",
+  number_of_openings: "3"
 };
   const fetch = fakeFetch(json({ id: "test-job", ...expected }, 201));
   const result = await request("/clients/test-client/jobs", { token: "fake-token", body: expected });

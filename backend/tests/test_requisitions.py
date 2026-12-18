@@ -89,6 +89,10 @@ def test_client_job_persist_after_relogin(client, local_app, auth_headers):
     "salary_max",
     "salary_currency",
     "salary_period",
+    "employment_type",
+    "notice_period_days",
+    "target_start_date",
+    "number_of_openings"
 
 )}
     ]
@@ -198,6 +202,10 @@ def test_requistion_details_persist_after_relogin(client, local_app, auth_header
             "salary_max",
             "salary_currency",
             "salary_period",
+            "employment_type",
+            "notice_period_days",
+            "target_start_date",
+            "number_of_openings"
         )}
     ]
 
@@ -328,3 +336,69 @@ def test_requisition_salary(client, auth_headers, values, expected):
 
     for field, value in zip(fields, expected):
         assert jobs[0][field] == value
+
+
+@pytest.mark.parametrize("values, expected", [
+    (
+        ("Full-time", 30, "2027-01-15", 3),
+        ("Full-time", 30, "2027-01-15", 3),
+    ),
+    (
+        ("Contract", "60", "2027-02-01", "2"),
+        ("Contract", 60, "2027-02-01", 2),
+    ),
+    (
+        ("Part-time", 0, "2027-03-01", 1),
+        ("Part-time", 0, "2027-03-01", 1),
+    ),
+    (
+        ("", "", "", ""),
+        (None, None, None, None),
+    ),
+    (
+        (None, None, None, None),
+        (None, None, None, None),
+    ),
+    (
+        ("Internship", None, None, 5),
+        ("Internship", None, None, 5),
+    ),
+])
+def test_requisition_employment(client, auth_headers, values, expected):
+    parent = create_client(client, auth_headers)
+    path = f"/clients/{parent['id']}/jobs"
+
+    fields = (
+        "employment_type",
+        "notice_period_days",
+        "target_start_date",
+        "number_of_openings",
+    )
+
+    payload = {
+        "title": "AI Engineer",
+        "location": "Dubai",
+        **dict(zip(fields, values)),
+    }
+
+    response = client.post(
+        path, headers=auth_headers, json=payload
+    )
+
+    assert response.status_code == 201
+
+    record = response.json()
+
+    for field, value in zip(fields, expected):
+        assert record[field] == value
+
+    response = client.get(path, headers=auth_headers)
+
+    assert response.status_code == 200
+
+    saved = response.json()[0]
+
+    assert saved["id"] == record["id"]
+
+    for field, value in zip(fields, expected):
+        assert saved[field] == value
