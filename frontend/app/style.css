@@ -399,7 +399,7 @@ label {
   font-weight: 600;
   font-size: 14px;
 }
-input, textarea {
+input, textarea, select {
   background: var(--navy);
   width: 100%;
   min-width: 0;

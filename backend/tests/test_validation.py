@@ -44,12 +44,23 @@ def test_invalid_client_label(local_app, value):
         "location": "Dubai",
         "hiring_manager_name": "x" * 161,
     },
-])
+            {"title": "Engineer", "location": "Dubai", "salary_min": 20000, "salary_max": 10000},
+            {"title": "Engineer", "location": "Dubai", "salary_min": -1000},
+            {"title": "Engineer", "location": "Dubai", "salary_max": -1000},
+            {"title": "Engineer", "location": "Dubai", "salary_min": 2147483648},
+            {"title": "Engineer", "location": "Dubai", "salary_max": 12500.50},
+            {"title": "Engineer", "location": "Dubai", "seniority_tier": "Junior"},
+            {"title": "Engineer", "location": "Dubai", "salary_currency": "AED1"},
+            {"title": "Engineer", "location": "Dubai", "salary_period": "weekly"},
+            ])
+
 def test_invalid_job_rejected_at_api(client, auth_headers, payload):
     parent = client.post("/clients", headers=auth_headers, json={"name": "Test Client"}).json()
     path = f"/clients/{parent['id']}/jobs"
     assert client.post(path, headers=auth_headers, json=payload).status_code == 422
     assert client.get(path, headers=auth_headers).json() == []
+
+
 
 
 

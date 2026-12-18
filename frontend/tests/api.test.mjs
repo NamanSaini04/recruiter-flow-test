@@ -55,7 +55,12 @@ test("POST serializes request body and returns inserted record", async () => {
   hiring_manager_notes: "Strong SQL skills preferred.",
   department: "Analytics",
   hiring_manager_name: "Alex Smith",
-  hiring_manager_email: "alex@example.com"
+  hiring_manager_email: "alex@example.com",
+  seniority_tier: "Mid-Senior",
+  salary_min: "10000",
+  salary_max: "20000",
+  salary_currency: "AED",
+  salary_period: "monthly"
 };
   const fetch = fakeFetch(json({ id: "test-job", ...expected }, 201));
   const result = await request("/clients/test-client/jobs", { token: "fake-token", body: expected });

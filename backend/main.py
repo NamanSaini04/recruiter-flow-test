@@ -12,6 +12,7 @@ import jwt
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import model_validator
 from pydantic import (
     BaseModel,
     Field,
@@ -19,7 +20,7 @@ from pydantic import (
     EmailStr,
     field_validator,
 )
-from typing import Annotated
+from typing import Annotated, Literal
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
@@ -53,6 +54,9 @@ class Client(BaseModel):
     name: Label
 
 
+
+
+
 class Role(BaseModel):
     title: Label
     location: Label
@@ -65,18 +69,56 @@ class Role(BaseModel):
     department: Label | None = None
     hiring_manager_name: Label | None = None
     hiring_manager_email: EmailStr | None = None
+    seniority_tier: Literal[
+                        "Entry", "Mid-Senior", "Executive"
+                    ] | None = None
+
+    salary_min: int | None = Field(
+        default=None, ge=0, le=2147483647
+    )
+
+    salary_max: int | None = Field(
+        default=None, ge=0, le=2147483647
+    )
+
+    salary_currency: str | None = Field(
+        default=None, pattern=r"^[A-Z]{3}$"
+    )
+
+    salary_period: Literal[
+                       "monthly", "annual"
+                   ] | None = None
 
     @field_validator(
         "department",
         "hiring_manager_name",
         "hiring_manager_email",
-        mode="before",
+        "seniority_tier",
+        "salary_min",
+        "salary_max",
+        "salary_currency",
+        "salary_period",
+        mode="before"
     )
+
     @classmethod
     def normalize_optional_fields(cls, value):
         if isinstance(value, str):
             return value.strip() or None
         return value
+
+    @model_validator(mode="after")
+    def validate_salary_range(self):
+        if (
+                self.salary_min is not None
+                and self.salary_max is not None
+                and self.salary_min > self.salary_max
+        ):
+            raise ValueError(
+                "Maximum salary must be greater than or equal to minimum salary."
+            )
+
+        return self
 
 
 def cloud(method, path, token=None, **kwargs):
@@ -193,7 +235,7 @@ def create_client(data: Client, user=Depends(identity)):
 @app.get("/clients/{client_id}/jobs")
 def jobs(client_id: UUID, user=Depends(identity)):
     client_access(client_id, user)
-    return rows("talent_roles", user, {"client_id":str(client_id)}, "id,client_id,title,location,status,job_description,hiring_manager_notes,department,hiring_manager_name,hiring_manager_email", "title")
+    return rows("talent_roles", user, {"client_id":str(client_id)}, "id,client_id,title,location,status,job_description,hiring_manager_notes,department,hiring_manager_name,hiring_manager_email,seniority_tier,salary_min,salary_max,salary_currency,salary_period","title")
 
 
 @app.post("/clients/{client_id}/jobs", status_code=201)

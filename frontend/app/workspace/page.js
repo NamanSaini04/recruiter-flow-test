@@ -201,9 +201,48 @@ export default function Workspace() {
   job.hiring_manager_name ||
   job.hiring_manager_email ||
   job.job_description ||
-  job.hiring_manager_notes) && (
+  job.hiring_manager_notes ||
+  job.seniority_tier ||
+  job.salary_min != null ||
+  job.salary_max != null ||
+  job.salary_currency ||
+  job.salary_period) && (
     <details className="job-details">
       <summary>View requisition details</summary>
+      {job.seniority_tier && (
+  <div>
+    <h4>Seniority tier</h4>
+    <p>{job.seniority_tier}</p>
+  </div>
+)}
+
+{job.salary_min != null && (
+  <div>
+    <h4>Minimum salary</h4>
+    <p>{job.salary_min.toLocaleString("en-US")}</p>
+  </div>
+)}
+
+{job.salary_max != null && (
+  <div>
+    <h4>Maximum salary</h4>
+    <p>{job.salary_max.toLocaleString("en-US")}</p>
+  </div>
+)}
+
+{job.salary_currency && (
+  <div>
+    <h4>Currency</h4>
+    <p>{job.salary_currency}</p>
+  </div>
+)}
+
+{job.salary_period && (
+  <div>
+    <h4>Salary period</h4>
+    <p>{job.salary_period}</p>
+  </div>
+)}
       {job.department && (
   <div>
     <h4>Department</h4>
@@ -291,6 +330,61 @@ export default function Workspace() {
                         maxLength={254}
                       />
                     </label>
+                    <label>
+  Seniority tier
+  <select name="seniority_tier" defaultValue="">
+    <option value="">Select seniority tier</option>
+    <option value="Entry">Entry</option>
+    <option value="Mid-Senior">Mid-Senior</option>
+    <option value="Executive">Executive</option>
+  </select>
+</label>
+
+<div className="field-row">
+  <label>
+    Minimum salary
+    <input
+      name="salary_min"
+      type="number"
+      min={0}
+      max={2147483647}
+      step={1}
+    />
+  </label>
+
+  <label>
+    Maximum salary
+    <input
+      name="salary_max"
+      type="number"
+      min={0}
+      max={2147483647}
+      step={1}
+    />
+  </label>
+</div>
+
+<div className="field-row">
+  <label>
+    Currency
+    <input
+      name="salary_currency"
+      type="text"
+      maxLength={3}
+      pattern="[A-Z]{3}"
+      placeholder="AED"
+    />
+  </label>
+
+  <label>
+    Salary period
+    <select name="salary_period" defaultValue="">
+      <option value="">Select period</option>
+      <option value="monthly">Monthly</option>
+      <option value="annual">Annual</option>
+    </select>
+  </label>
+</div>
                   <label>
                       Job description
                       <textarea

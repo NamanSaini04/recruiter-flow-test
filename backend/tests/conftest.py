@@ -39,7 +39,17 @@ CREATE TABLE talent_roles (
     department TEXT,
     hiring_manager_name TEXT,
     hiring_manager_email TEXT,
+    seniority_tier TEXT
+    CHECK (seniority_tier IN ('Entry', 'Mid-Senior', 'Executive')),
+salary_min INTEGER
+    CHECK (salary_min BETWEEN 0 AND 2147483647),
+salary_max INTEGER
+    CHECK (salary_max BETWEEN 0 AND 2147483647),
+salary_currency TEXT,
+salary_period TEXT
+    CHECK (salary_period IN ('monthly', 'annual')),
     status TEXT NOT NULL DEFAULT 'Draft' CHECK (status = 'Draft'),
+    CHECK (salary_max >= salary_min),
     FOREIGN KEY (client_id, owner_id)
         REFERENCES talent_clients(id, owner_id) ON DELETE CASCADE
 );

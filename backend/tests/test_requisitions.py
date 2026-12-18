@@ -58,6 +58,11 @@ def test_client_job_persist_after_relogin(client, local_app, auth_headers):
     assert record["department"] is None
     assert record["hiring_manager_name"] is None
     assert record["hiring_manager_email"] is None
+    assert record["seniority_tier"] is None
+    assert record["salary_min"] is None
+    assert record["salary_max"] is None
+    assert record["salary_currency"] is None
+    assert record["salary_period"] is None
 
     assert record["status"] == "Draft"
     assert record["client_id"] == parent["id"]
@@ -79,6 +84,12 @@ def test_client_job_persist_after_relogin(client, local_app, auth_headers):
     "department",
     "hiring_manager_name",
     "hiring_manager_email",
+    "seniority_tier",
+    "salary_min",
+    "salary_max",
+    "salary_currency",
+    "salary_period",
+
 )}
     ]
 
@@ -182,6 +193,11 @@ def test_requistion_details_persist_after_relogin(client, local_app, auth_header
             "department",
             "hiring_manager_name",
             "hiring_manager_email",
+            "seniority_tier",
+            "salary_min",
+            "salary_max",
+            "salary_currency",
+            "salary_period",
         )}
     ]
 
@@ -236,6 +252,79 @@ def test_requisition_contacts(client, auth_headers, values, expected):
     jobs = response.json()
 
     assert len(jobs) == 1
+
+    for field, value in zip(fields, expected):
+        assert jobs[0][field] == value
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        (
+            ("Mid-Senior", "10000", "20000", "AED", "monthly"),
+            ("Mid-Senior", 10000, 20000, "AED", "monthly"),
+        ),
+        (
+            ("Executive", 50000, 50000, "AED", "monthly"),
+            ("Executive", 50000, 50000, "AED", "monthly"),
+        ),
+        (
+            ("Entry", 0, 5000, "AED", "monthly"),
+            ("Entry", 0, 5000, "AED", "monthly"),
+        ),
+        (
+            ("Entry", 5000, None, "AED", "monthly"),
+            ("Entry", 5000, None, "AED", "monthly"),
+        ),
+        (
+            ("Entry", None, 10000, "AED", "monthly"),
+            ("Entry", None, 10000, "AED", "monthly"),
+        ),
+        (
+            ("", "", "", "", ""),
+            (None, None, None, None, None),
+        ),
+        (
+            (None, None, None, None, None),
+            (None, None, None, None, None),
+        ),
+    ],
+)
+def test_requisition_salary(client, auth_headers, values, expected):
+    parent = create_client(client, auth_headers)
+    path = f"/clients/{parent['id']}/jobs"
+
+    fields = (
+        "seniority_tier",
+        "salary_min",
+        "salary_max",
+        "salary_currency",
+        "salary_period",
+    )
+
+    payload = {
+        "title": "AI Engineer",
+        "location": "Dubai",
+        **dict(zip(fields, values)),
+    }
+
+    response = client.post(
+        path, headers=auth_headers, json=payload
+    )
+
+    assert response.status_code == 201
+    record = response.json()
+
+    for field, value in zip(fields, expected):
+        assert record[field] == value
+
+    response = client.get(path, headers=auth_headers)
+
+    assert response.status_code == 200
+
+    jobs = response.json()
+    assert len(jobs) == 1
+    assert jobs[0]["id"] == record["id"]
 
     for field, value in zip(fields, expected):
         assert jobs[0][field] == value
