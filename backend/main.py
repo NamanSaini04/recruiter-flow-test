@@ -3,6 +3,7 @@ import os
 import secrets
 import sqlite3
 import time
+import json
 from contextlib import closing
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -11,6 +12,8 @@ import httpx
 import jwt
 from fastapi import File, UploadFile
 from jd_parser import JDParseError, MAX_FILE_SIZE, extract_jd
+from jd_requirements import JDRequirements, JDExtractionInput
+from jd_extractor import JDExtractionError, extract_requirements
 from datetime import date
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -67,6 +70,7 @@ class Role(BaseModel):
     job_description: str | None = Field(
         default=None, max_length=10000
     )
+    jd_requirements: JDRequirements | None = None
     hiring_manager_notes: str | None = Field(
         default=None, max_length=5000
     )
@@ -202,6 +206,27 @@ def identity(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
         owner = cloud("GET", "/auth/v1/user", token)["id"]
     return owner, token
 
+def encode_sqlite_record(record):
+    result = dict(record)
+
+    if result.get("jd_requirements") is not None:
+        result["jd_requirements"] = json.dumps(
+            result["jd_requirements"],
+            ensure_ascii=False,
+        )
+
+    return result
+
+
+def decode_sqlite_record(record):
+    result = dict(record)
+
+    if result.get("jd_requirements") is not None:
+        result["jd_requirements"] = json.loads(
+            result["jd_requirements"]
+        )
+
+    return result
 
 def connect():
     db = sqlite3.connect(DB)
@@ -225,24 +250,63 @@ def rows(table, user, filters, columns, order=None):
     if order:
         query += " ORDER BY "+order
     with closing(connect()) as db:
-        return [dict(row) for row in db.execute(query, list(match.values()))]
+        return [
+            decode_sqlite_record(row)
+            for row in db.execute(
+                query, list(match.values())
+            )
+        ]
 
 
 def insert(table, user, fields):
     owner, token = user
-    record = {"id":str(uuid4()), "owner_id":owner, **fields}
+
+    record = {
+        "id": str(uuid4()),
+        "owner_id": owner,
+        **fields,
+    }
+
     if not LOCAL:
-        created = cloud("POST", "/rest/v1/"+table, token, json=record)
-        if not isinstance(created, list) or not created or not isinstance(created[0], dict):
-            raise HTTPException(502, "Upstream did not return the created record.")
+        created = cloud(
+            "POST",
+            "/rest/v1/" + table,
+            token,
+            json=record,
+        )
+
+        if (
+            not isinstance(created, list)
+            or not created
+            or not isinstance(created[0], dict)
+        ):
+            raise HTTPException(
+                502,
+                "Upstream did not return the created record.",
+            )
+
         return created[0]
+
+    stored_record = encode_sqlite_record(record)
+
     with closing(connect()) as db:
         try:
             with db:
-                db.execute(f"INSERT INTO {table} ({','.join(record)}) VALUES ({','.join('?' for _ in record)})", tuple(record.values()))
+                db.execute(
+                    f"INSERT INTO {table} "
+                    f"({','.join(stored_record)}) "
+                    f"VALUES ({','.join('?' for _ in stored_record)})",
+                    tuple(stored_record.values()),
+                )
+
         except sqlite3.IntegrityError:
-            raise HTTPException(409, "The record conflicts with an existing entry.")
+            raise HTTPException(
+                409,
+                "The record conflicts with an existing entry.",
+            )
+
     return record
+
 
 
 def client_access(client_id, user):
@@ -268,7 +332,7 @@ def jobs(client_id: UUID, user=Depends(identity)):
         user,
         {"client_id": str(client_id)},
         "id,client_id,title,location,status,"
-        "job_description,hiring_manager_notes,"
+        "job_description,jd_requirements,hiring_manager_notes,"
         "department,hiring_manager_name,hiring_manager_email,"
         "seniority_tier,salary_min,salary_max,"
         "salary_currency,salary_period,"
@@ -292,6 +356,7 @@ def update_job(
         "title",
         "location",
         "job_description",
+        "jd_requirements",
         "hiring_manager_notes",
         "department",
         "hiring_manager_name",
@@ -388,6 +453,7 @@ def update_job(
 
         return updated[0]
 
+    stored_changes = encode_sqlite_record(changes)
     assignments = ", ".join(
         f"{key}=?" for key in changes
     )
@@ -402,7 +468,7 @@ def update_job(
                 updated = db.execute(
                     f"UPDATE talent_roles SET {assignments} "
                     f"WHERE {where} RETURNING *",
-                    [*changes.values(), *match.values()],
+                    [*stored_changes.values(), *match.values()],
                 ).fetchall()
 
         except sqlite3.IntegrityError as exc:
@@ -413,7 +479,7 @@ def update_job(
     if not updated:
         raise HTTPException(404, "Draft requisition unavailable.")
 
-    return dict(updated[0])
+    return decode_sqlite_record(updated[0])
 
 @app.post("/clients/{client_id}/jd-text")
 def upload_jd(
@@ -430,6 +496,32 @@ def upload_jd(
         raise HTTPException(exc.status_code, str(exc)) from exc
     finally:
         file.file.close()
+
+@app.post(
+    "/clients/{client_id}/jd-requirements",
+    response_model=JDRequirements,
+)
+def generate_jd_requirements(
+    client_id: UUID,
+    data: JDExtractionInput,
+    user=Depends(identity),
+):
+    client_access(client_id, user)
+
+    if os.getenv("JD_AI_ENABLED") != "true":
+        raise HTTPException(
+            503,
+            "AI requirement extraction is not enabled.",
+        )
+
+    try:
+        return extract_requirements(data.job_description)
+
+    except JDExtractionError as exc:
+        raise HTTPException(
+            503,
+            "AI extraction unavailable. Please try again later.",
+        ) from exc
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")

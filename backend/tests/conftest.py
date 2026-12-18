@@ -35,6 +35,7 @@ CREATE TABLE talent_roles (
     title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 160),
     location TEXT NOT NULL CHECK (length(trim(location)) BETWEEN 1 AND 160),
     job_description TEXT,
+    jd_requirements TEXT,
     hiring_manager_notes TEXT,
     department TEXT,
     hiring_manager_name TEXT,
@@ -138,7 +139,7 @@ def staging_app(monkeypatch, tmp_path):
     """Real middleware/routes, dummy static build, fake upstream."""
     fixtures = tmp_path / "staging"
     fixtures.mkdir()
-    for name in ("main.py", "invitations.py", "staging.py", "jd_parser.py"):
+    for name in ("main.py", "invitations.py", "staging.py", "jd_parser.py","jd_requirements.py","jd_extractor.py",):
         shutil.copyfile(BACKEND / name, fixtures / name)
     web = fixtures / "web"
     web.mkdir()

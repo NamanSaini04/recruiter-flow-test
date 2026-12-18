@@ -1,7 +1,13 @@
 "use client";
 import { useState, useEffect } from "react";
 import { Brand } from "../../components/Brand";
-import { invitedStaging, request } from "../../components/api";
+import {
+  invitedStaging,
+  request,
+  extractJDRequirements,
+  JD_REQUIREMENT_FIELDS,
+  prepareJDRequirements,
+} from "../../components/api";
 
 export default function Workspace() {
   const [token, setToken] = useState("");
@@ -121,15 +127,90 @@ export default function Workspace() {
   }
 }
 
+  async function extractJd(event) {
+    const form = event.currentTarget.form;
+
+    if (!form || busy || !selected || !token) return;
+
+    const description = form.elements.namedItem(
+      "job_description"
+    );
+
+    const text = description?.value.trim() ?? "";
+
+    if (!text) {
+      setError(false);
+      say("Enter or upload a job description first.");
+      return;
+    }
+
+    const controls = JD_REQUIREMENT_FIELDS.map((field) =>
+      form.elements.namedItem("requirement_" + field)
+    );
+
+    if (controls.some((control) => !control)) {
+      say("Requirement fields are unavailable.");
+      return;
+    }
+
+    const before = controls.map((control) => control.value);
+
+    if (
+      before.some((value) => value.trim()) &&
+      !window.confirm("Replace the current requirement fields?")
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    setError(false);
+    say("AI is extracting job requirements...");
+
+    try {
+      const result = await extractJDRequirements(
+        selected,
+        text,
+        token
+      );
+
+      if (!form.isConnected) return;
+
+      if (
+        description.value.trim() !== text ||
+        controls.some(
+          (control, index) => control.value !== before[index]
+        )
+      ) {
+        say("Form changed during extraction. Please try again.");
+        return;
+      }
+
+      JD_REQUIREMENT_FIELDS.forEach((field, index) => {
+        controls[index].value = result[field].join("\n");
+      });
+
+      say("AI suggestions generated. Review before saving.");
+    } catch (err) {
+      report(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submit(event, action) {
     event.preventDefault();
     if (busy) return;
     const form = event.currentTarget;
-    const body = Object.fromEntries(new FormData(form));
+    let body = Object.fromEntries(new FormData(form));
     setBusy(true);
     say("");
     setError(false);
     try {
+         if (action === "job") {
+         body = prepareJDRequirements(body,editingJob?.jd_requirements ?? null);
+         }
+
+
       if (action === "client") {
         const item = await request("/clients", { token, body });
         setClients((list) => [...list, item]);
@@ -143,7 +224,8 @@ export default function Workspace() {
   const changes = Object.fromEntries(
     Object.entries(body).filter(
       ([key, value]) =>
-        value !== String(editingJob[key] ?? "")
+      key === "jd_requirements" ||
+      value !== String(editingJob[key] ?? "")
     )
   );
 
@@ -318,9 +400,33 @@ export default function Workspace() {
   job.employment_type ||
   job.notice_period_days != null ||
   job.target_start_date ||
-  job.number_of_openings != null) && (
+  job.number_of_openings != null ||
+  job.jd_requirements != null) && (
     <details className="job-details">
       <summary>View requisition details</summary>
+
+      {job.jd_requirements && (
+  <div className="saved-jd-requirements">
+    {[
+      ["must_have", "Must-have requirements"],
+      ["nice_to_have", "Nice-to-have requirements"],
+      ["years_of_experience", "Years of experience"],
+      ["industries", "Industries"],
+      ["certifications", "Certifications"],
+      ["languages", "Languages"],
+    ].map(([field, label]) => (
+      <div key={field}>
+        <h4>{label}</h4>
+
+        <p>
+          {job.jd_requirements[field]?.length
+            ? job.jd_requirements[field].join(" • ")
+            : "Not specified"}
+        </p>
+      </div>
+    ))}
+  </div>
+)}
       {job.employment_type && (
   <>
     <strong>Employment type</strong>
@@ -589,6 +695,46 @@ export default function Workspace() {
                         rows={6}
                         maxLength={10000} defaultValue={editingJob?.job_description ?? ""} />
                     </label>
+
+                    <button
+  type="button"
+  className="btn"
+  disabled={busy || !token || jobs === null}
+  onClick={extractJd}
+>
+  Extract requirements with AI
+</button>
+
+<div className="jd-requirements">
+  <h3>Job requirements</h3>
+
+  <p className="muted">
+    Review the AI suggestions or enter requirements manually.
+    Enter one requirement per line.
+  </p>
+
+  {[
+    ["must_have", "Must-have requirements"],
+    ["nice_to_have", "Nice-to-have requirements"],
+    ["years_of_experience", "Years of experience"],
+    ["industries", "Industries"],
+    ["certifications", "Certifications"],
+    ["languages", "Languages"],
+  ].map(([field, label]) => (
+    <label key={field}>
+      {label}
+
+      <textarea
+        name={"requirement_" + field}
+        rows={3}
+        defaultValue={
+          editingJob?.jd_requirements?.[field]?.join("\n") ?? ""
+        }
+        placeholder="One requirement per line"
+      />
+    </label>
+  ))}
+</div>
 
                     <label>
                       Hiring manager notes

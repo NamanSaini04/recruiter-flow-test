@@ -208,3 +208,221 @@ test("rejects oversized JD upload", async () => {
     (error) => error.status === 413
   );
 });
+
+test("AI extracts structured JD requirements", async () => {
+  const { extractJDRequirements } = await api();
+
+  const expected = {
+    must_have: ["Python", "SQL"],
+    nice_to_have: ["AWS"],
+    years_of_experience: ["3 years"],
+    industries: ["Technology"],
+    certifications: [],
+    languages: ["English"],
+  };
+
+  const fetch = fakeFetch(json(expected));
+
+  const result = await extractJDRequirements(
+    "test-client",
+    "Python and SQL required.",
+    "fake-token"
+  );
+
+  assert.deepEqual(result, expected);
+
+  const [url, options] = fetch.mock.calls[0].arguments;
+
+  assert.equal(url, "/clients/test-client/jd-requirements");
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers.Authorization, "Bearer fake-token");
+
+  assert.deepEqual(JSON.parse(options.body), {
+    job_description: "Python and SQL required.",
+  });
+});
+
+
+test("AI extraction rejects malformed requirements", async () => {
+  const { extractJDRequirements } = await api();
+
+  fakeFetch(json({
+    must_have: "Python",
+  }));
+
+  await assert.rejects(
+    () => extractJDRequirements(
+      "test-client",
+      "Python required.",
+      "fake-token"
+    ),
+    /invalid job requirements/
+  );
+});
+
+
+test("AI extraction preserves provider error status", async () => {
+  const { extractJDRequirements } = await api();
+
+  fakeFetch(json({
+    detail: "AI extraction unavailable.",
+  }, 503));
+
+  await assert.rejects(
+    () => extractJDRequirements(
+      "test-client",
+      "Python required.",
+      "fake-token"
+    ),
+    (error) => error.status === 503
+  );
+});
+
+function requirementForm(fields, values = {}) {
+  return Object.fromEntries(
+    fields.map((field) => [
+      "requirement_" + field,
+      values[field] ?? "",
+    ])
+  );
+}
+
+
+test("Requirement form converts lines into structured JSON", async () => {
+  const {
+    prepareJDRequirements,
+    JD_REQUIREMENT_FIELDS,
+  } = await api();
+
+  const result = prepareJDRequirements({
+    title: "AI Engineer",
+    ...requirementForm(JD_REQUIREMENT_FIELDS, {
+      must_have: " Python \nSQL\n\n",
+      nice_to_have: "AWS",
+    }),
+  });
+
+  assert.equal(result.title, "AI Engineer");
+
+  assert.deepEqual(result.jd_requirements, {
+    must_have: ["Python", "SQL"],
+    nice_to_have: ["AWS"],
+    years_of_experience: [],
+    industries: [],
+    certifications: [],
+    languages: [],
+  });
+
+  assert.equal(
+    Object.hasOwn(result, "requirement_must_have"),
+    false
+  );
+});
+
+
+test("Empty requirements are omitted", async () => {
+  const {
+    prepareJDRequirements,
+    JD_REQUIREMENT_FIELDS,
+  } = await api();
+
+  const result = prepareJDRequirements({
+    title: "AI Engineer",
+    ...requirementForm(JD_REQUIREMENT_FIELDS),
+  });
+
+  assert.deepEqual(result, {
+    title: "AI Engineer",
+  });
+});
+
+
+test("Unchanged requirements are not resubmitted", async () => {
+  const {
+    prepareJDRequirements,
+    JD_REQUIREMENT_FIELDS,
+  } = await api();
+
+  const original = {
+    must_have: ["Python"],
+    nice_to_have: [],
+    years_of_experience: [],
+    industries: [],
+    certifications: [],
+    languages: [],
+  };
+
+  const result = prepareJDRequirements(
+    {
+      title: "Senior AI Engineer",
+      ...requirementForm(JD_REQUIREMENT_FIELDS, {
+        must_have: "Python",
+      }),
+    },
+    original
+  );
+
+  assert.deepEqual(result, {
+    title: "Senior AI Engineer",
+  });
+});
+
+
+test("Clearing saved requirements sends null", async () => {
+  const {
+    prepareJDRequirements,
+    JD_REQUIREMENT_FIELDS,
+  } = await api();
+
+  const original = {
+    must_have: ["Python"],
+    nice_to_have: [],
+    years_of_experience: [],
+    industries: [],
+    certifications: [],
+    languages: [],
+  };
+
+  const result = prepareJDRequirements(
+    requirementForm(JD_REQUIREMENT_FIELDS),
+    original
+  );
+
+  assert.deepEqual(result, {
+    jd_requirements: null,
+  });
+});
+
+
+test("Oversized requirement entries are rejected", async () => {
+  const {
+    prepareJDRequirements,
+    JD_REQUIREMENT_FIELDS,
+  } = await api();
+
+  assert.throws(
+    () => prepareJDRequirements(
+      requirementForm(JD_REQUIREMENT_FIELDS, {
+        must_have: "x".repeat(301),
+      })
+    ),
+    /300 characters/
+  );
+});
+
+
+test("Excessive requirement counts are rejected", async () => {
+  const {
+    prepareJDRequirements,
+    JD_REQUIREMENT_FIELDS,
+  } = await api();
+
+  assert.throws(
+    () => prepareJDRequirements(
+      requirementForm(JD_REQUIREMENT_FIELDS, {
+        must_have: Array(31).fill("Python").join("\n"),
+      })
+    ),
+    /30 requirements/
+  );
+});
