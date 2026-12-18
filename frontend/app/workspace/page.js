@@ -64,6 +64,63 @@ export default function Workspace() {
     };
   }, [selected, token]);
 
+    async function uploadJd(event) {
+  const input = event.currentTarget;
+  const file = input.files?.[0];
+  const form = input.form;
+  input.value = "";
+
+  if (!file || busy || !selected || !form) return;
+
+  setBusy(true);
+  setError(false);
+  say("Extracting job description...");
+
+  try {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const result = await request(
+      "/clients/" + selected + "/jd-text",
+      {
+        token,
+        method: "POST",
+        formData,
+      }
+    );
+
+    if (typeof result.text !== "string") {
+      throw new Error("Invalid document response.");
+    }
+
+    if (!form.isConnected) return;
+
+    const description = form.elements.namedItem(
+      "job_description"
+    );
+
+    if (!description) {
+      throw new Error("Job description field not found.");
+    }
+
+    if (
+      description.value.trim() &&
+      !window.confirm("Replace the existing job description?")
+    ) {
+      say("Existing job description kept.");
+      return;
+    }
+
+    description.value = result.text;
+    say("Document extracted. Review before saving.");
+
+  } catch (err) {
+    report(err);
+  } finally {
+    setBusy(false);
+  }
+}
+
   async function submit(event, action) {
     event.preventDefault();
     if (busy) return;
@@ -515,6 +572,16 @@ export default function Workspace() {
       step={1} defaultValue={editingJob?.number_of_openings ?? ""} />
   </label>
 </div>
+<label>
+  Upload job description (PDF or DOCX)
+  <input
+    type="file"
+    accept=".pdf,.docx"
+    onChange={uploadJd}
+    disabled={busy}
+  />
+  <small>Maximum file size: 5 MB.</small>
+</label>
                   <label>
                       Job description
                       <textarea

@@ -9,6 +9,8 @@ from uuid import UUID, uuid4
 
 import httpx
 import jwt
+from fastapi import File, UploadFile
+from jd_parser import JDParseError, MAX_FILE_SIZE, extract_jd
 from datetime import date
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -413,6 +415,21 @@ def update_job(
 
     return dict(updated[0])
 
+@app.post("/clients/{client_id}/jd-text")
+def upload_jd(
+    client_id: UUID,
+    file: UploadFile = File(...),
+    user=Depends(identity),
+):
+    try:
+        client_access(client_id, user)
+        data = file.file.read(MAX_FILE_SIZE + 1)
+        text = extract_jd(file.filename or "", data)
+        return {"text": text}
+    except JDParseError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    finally:
+        file.file.close()
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")

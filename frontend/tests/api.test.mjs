@@ -157,3 +157,54 @@ test("PATCH updates an existing requisition", async () => {
   assert.deepEqual(JSON.parse(options.body), changes);
   assert.equal(result.title, "Lead AI Engineer");
 });
+
+test("uploads a JD using multipart form data", async () => {
+  const { request } = await api();
+
+  const fetch = fakeFetch(
+    json({ text: "Python experience required." })
+  );
+
+  const formData = new FormData();
+
+  formData.append(
+    "file",
+    new Blob(["test document"]),
+    "job.docx"
+  );
+
+  const result = await request(
+    "/clients/test-client/jd-text",
+    {
+      token: "fake-token",
+      method: "POST",
+      formData,
+    }
+  );
+
+  const [url, options] = fetch.mock.calls[0].arguments;
+
+  assert.equal(url, "/clients/test-client/jd-text");
+  assert.equal(options.method, "POST");
+  assert.equal(options.body, formData);
+  assert.equal(options.headers.Authorization, "Bearer fake-token");
+  assert.equal(Object.hasOwn(options.headers, "Content-Type"), false);
+  assert.equal(result.text, "Python experience required.");
+});
+
+test("rejects oversized JD upload", async () => {
+  const { request } = await api();
+
+  fakeFetch(
+    json({ detail: "File must not exceed 5 MB." }, 413)
+  );
+
+  await assert.rejects(
+    () => request("/clients/test-client/jd-text", {
+      token: "fake-token",
+      method: "POST",
+      formData: new FormData(),
+    }),
+    (error) => error.status === 413
+  );
+});

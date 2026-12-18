@@ -86,6 +86,7 @@ def block_live_upstream(monkeypatch):
 
 
 def load_module(monkeypatch, name, path):
+    monkeypatch.syspath_prepend(str(path.parent))
     """Load new module state per test; restore sys.modules at teardown."""
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -137,7 +138,7 @@ def staging_app(monkeypatch, tmp_path):
     """Real middleware/routes, dummy static build, fake upstream."""
     fixtures = tmp_path / "staging"
     fixtures.mkdir()
-    for name in ("main.py", "invitations.py", "staging.py"):
+    for name in ("main.py", "invitations.py", "staging.py", "jd_parser.py"):
         shutil.copyfile(BACKEND / name, fixtures / name)
     web = fixtures / "web"
     web.mkdir()
