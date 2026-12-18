@@ -68,3 +68,61 @@ def test_empty_insert_is_controlled(cloud_app, monkeypatch):
     with TestClient(cloud_app.app, raise_server_exceptions=False) as client:
         response = client.post("/clients", headers={"Authorization": "Bearer test-token"}, json={"name": "Test"})
     assert response.status_code == 502
+
+
+def test_cloud_updates_requisition(cloud_app, monkeypatch):
+    owner = "0a9c9000-0000-4000-8000-000000000001"
+    client_id = "0a9c9000-0000-4000-8000-000000000002"
+    job_id = "0a9c9000-0000-4000-8000-000000000003"
+
+    current = {
+        "id": job_id,
+        "owner_id": owner,
+        "client_id": client_id,
+        "title": "AI Engineer",
+        "location": "Dubai",
+        "status": "Draft",
+    }
+
+    updated = {
+        **current,
+        "title": "Lead AI Engineer",
+    }
+
+    mocked = Mock(side_effect=[
+        httpx.Response(200, json={"id": owner}),
+        httpx.Response(200, json=[{"id": client_id}]),
+        httpx.Response(200, json=[current]),
+        httpx.Response(200, json=[updated]),
+    ])
+
+    monkeypatch.setattr(cloud_app.httpx, "request", mocked)
+
+    with TestClient(cloud_app.app) as client:
+        response = client.patch(
+            f"/clients/{client_id}/jobs/{job_id}",
+            headers={"Authorization": "Bearer test-token"},
+            json={"title": "Lead AI Engineer"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == updated
+
+    call = mocked.call_args
+
+    assert call.args[0] == "PATCH"
+    assert call.args[1].endswith("/rest/v1/talent_roles")
+
+    assert call.kwargs["headers"]["Prefer"] == "return=representation"
+    assert call.kwargs["headers"]["Authorization"] == "Bearer test-token"
+
+    assert call.kwargs["params"] == {
+        "owner_id": "eq." + owner,
+        "client_id": "eq." + client_id,
+        "id": "eq." + job_id,
+        "status": "eq.Draft",
+    }
+
+    assert call.kwargs["json"] == {
+        "title": "Lead AI Engineer"
+    }

@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import model_validator
+from pydantic import ValidationError
 from pydantic import (
     BaseModel,
     Field,
@@ -40,7 +41,7 @@ else:
 
 app = FastAPI(title="AI by AI | Requisitions")
 app.add_middleware(CORSMiddleware, allow_origins=[ORIGIN], allow_headers=["Authorization","Content-Type"],
-                   allow_methods=["GET","POST"])
+                   allow_methods=["GET","POST","PATCH"])
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 bearer = HTTPBearer(auto_error=False)
 DEMO_ID = "4a96ad91-eeaf-4bbb-b438-aae2e6fdbb56"
@@ -150,7 +151,7 @@ def cloud(method, path, token=None, **kwargs):
     headers = {"apikey": KEY}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    if method == "POST" and path.startswith("/rest/"):
+    if method in ("POST","PATCH") and path.startswith("/rest/"):
         headers["Prefer"] = "return=representation"
     try:
         response = httpx.request(method, BASE + path, headers=headers, timeout=10, **kwargs)
@@ -277,6 +278,140 @@ def jobs(client_id: UUID, user=Depends(identity)):
 def create_job(client_id: UUID, data: Role, user=Depends(identity)):
     client_access(client_id, user)
     return insert("talent_roles", user, {"client_id":str(client_id),"status":"Draft", **data.model_dump(mode="json")})
+
+@app.patch("/clients/{client_id}/jobs/{job_id}")
+def update_job(
+    client_id: UUID,
+    job_id: UUID,
+    data: dict,
+    user=Depends(identity),
+):
+    allowed = {
+        "title",
+        "location",
+        "job_description",
+        "hiring_manager_notes",
+        "department",
+        "hiring_manager_name",
+        "hiring_manager_email",
+        "seniority_tier",
+        "salary_min",
+        "salary_max",
+        "salary_currency",
+        "salary_period",
+        "employment_type",
+        "notice_period_days",
+        "target_start_date",
+        "number_of_openings",
+    }
+
+    if not data or set(data) - allowed:
+        raise HTTPException(
+            422, "Provide valid editable requisition fields."
+        )
+
+    client_access(client_id, user)
+
+    owner, token = user
+
+    filters = {
+        "id": str(job_id),
+        "client_id": str(client_id),
+    }
+
+    found = rows("talent_roles", user, filters, "*")
+
+    if not isinstance(found, list):
+        raise HTTPException(502, "Invalid requisition response.")
+
+    if not found:
+        raise HTTPException(404, "Requisition unavailable.")
+
+    current = found[0]
+
+    if not isinstance(current, dict):
+        raise HTTPException(502, "Invalid requisition response.")
+
+    if current.get("status") != "Draft":
+        raise HTTPException(
+            409, "Only draft requisitions can be edited."
+        )
+
+    merged = {
+        key: current.get(key) for key in allowed
+    }
+    merged.update(data)
+
+    try:
+        validated = Role.model_validate(merged).model_dump(
+            mode="json"
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            422, exc.errors()[0]["msg"]
+        ) from exc
+
+    changes = {
+        key: validated[key] for key in data
+    }
+
+    match = {
+        "owner_id": owner,
+        **filters,
+        "status": "Draft",
+    }
+
+    if not LOCAL:
+        params = {
+            key: "eq." + value
+            for key, value in match.items()
+        }
+
+        updated = cloud(
+            "PATCH",
+            "/rest/v1/talent_roles",
+            token,
+            params=params,
+            json=changes,
+        )
+
+        if not isinstance(updated, list):
+            raise HTTPException(502, "Invalid update response.")
+
+        if not updated:
+            raise HTTPException(404, "Draft requisition unavailable.")
+
+        if not isinstance(updated[0], dict):
+            raise HTTPException(502, "Invalid update response.")
+
+        return updated[0]
+
+    assignments = ", ".join(
+        f"{key}=?" for key in changes
+    )
+
+    where = " AND ".join(
+        f"{key}=?" for key in match
+    )
+
+    with closing(connect()) as db:
+        try:
+            with db:
+                updated = db.execute(
+                    f"UPDATE talent_roles SET {assignments} "
+                    f"WHERE {where} RETURNING *",
+                    [*changes.values(), *match.values()],
+                ).fetchall()
+
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(
+                409, "The update conflicts with an existing record."
+            ) from exc
+
+    if not updated:
+        raise HTTPException(404, "Draft requisition unavailable.")
+
+    return dict(updated[0])
 
 
 class Signup(Login):

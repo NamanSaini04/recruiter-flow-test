@@ -3,11 +3,11 @@ const base = invitedStaging
   ? ""
   : process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-export async function request(path, { token, body } = {}) {
+export async function request(path, { token, body, method } = {}) {
   let response;
   try {
     response = await fetch(base + path, {
-      method: body === undefined ? "GET" : "POST",
+      method: method ?? (body === undefined ? "GET" : "POST"),
       cache: "no-store",
       headers: {
         ...(body !== undefined && { "Content-Type": "application/json" }),

@@ -11,6 +11,7 @@ export default function Workspace() {
   const [message, say] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [editingJob, setEditingJob] = useState(null);
 
   function report(err) {
     if (err.status === 401) {
@@ -80,7 +81,38 @@ export default function Workspace() {
         say(
           "Client added. Enter a role title and location to save the first draft.",
         );
-      } else {
+
+      } else if (editingJob) {
+  const changes = Object.fromEntries(
+    Object.entries(body).filter(
+      ([key, value]) =>
+        value !== String(editingJob[key] ?? "")
+    )
+  );
+
+  if (Object.keys(changes).length === 0) {
+    say("No changes to save.");
+    return;
+  }
+
+  const item = await request(
+    "/clients/" + selected + "/jobs/" + editingJob.id,
+    {
+      token,
+      body: changes,
+      method: "PATCH",
+    }
+  );
+
+  setJobs((list) =>
+    list
+      .map((job) => job.id === item.id ? item : job)
+      .sort((a, b) => a.title.localeCompare(b.title))
+  );
+
+  setEditingJob(null);
+  say("Requisition updated successfully.");
+} else {
         const item = await request("/clients/" + selected + "/jobs", {
           token,
           body,
@@ -158,6 +190,7 @@ export default function Workspace() {
                     onClick={() => {
                       if (selected !== item.id) {
                         setJobs(null);
+                        setEditingJob(null);
                         select(item.id);
                         say("");
                         setError(false);
@@ -192,10 +225,28 @@ export default function Workspace() {
                 ) : (
                   <ul className="job-list">
                     {jobs.map((job) => (
-                      <li key={job.id}>
-                      <div>
-  <strong>{job.title}</strong>
-  <small>{job.location}</small>
+  <li key={job.id}>
+    <div>
+      <strong>{job.title}</strong>
+      <small>{job.location}</small>
+
+      {/* Existing requisition details */}
+
+      {job.status === "Draft" && (
+        <button
+          type="button"
+          className="link-button"
+          disabled={busy || editingJob !== null}
+          onClick={() => {
+            setEditingJob(job);
+            say("");
+            setError(false);
+            document.getElementById("job-form")?.scrollIntoView();
+          }}
+        >
+          Edit requisition
+        </button>
+      )}
 
   {(job.department ||
   job.hiring_manager_name ||
@@ -325,18 +376,26 @@ export default function Workspace() {
                   </ul>
                 )}
                 <form
-                  key={client.id}
+
+                  id="job-form"
+                  key={client.id+":"+(editingJob?.id||"new")}
                   onSubmit={(event) => submit(event, "job")}
                 >
-                  <h3>Create a draft job</h3>
+                  <h3>{editingJob ? "Edit requistion":"Create a draft job"}</h3>
                   <div className="field-row">
                     <label>
                       Role title
-                      <input name="title" maxLength={160} required />
+                      <input
+  name="title"
+  maxLength={160}
+  required defaultValue={editingJob?.title ?? ""} />
                     </label>
                     <label>
                       Location
-                      <input name="location" maxLength={160} required />
+                      <input
+  name="location"
+  maxLength={160}
+  required defaultValue={editingJob?.location ?? ""} />
                     </label>
                   </div>
                   <label>
@@ -344,8 +403,7 @@ export default function Workspace() {
                       <input
                         name="department"
                         type="text"
-                        maxLength={160}
-                      />
+                        maxLength={160} defaultValue={editingJob?.department ?? ""} />
                     </label>
 
                     <label>
@@ -353,8 +411,7 @@ export default function Workspace() {
                       <input
                         name="hiring_manager_name"
                         type="text"
-                        maxLength={160}
-                      />
+                        maxLength={160} defaultValue={editingJob?.hiring_manager_name ?? ""} />
                     </label>
 
                     <label>
@@ -362,12 +419,11 @@ export default function Workspace() {
                       <input
                         name="hiring_manager_email"
                         type="email"
-                        maxLength={254}
-                      />
+                        maxLength={254} defaultValue={editingJob?.hiring_manager_email ?? ""} />
                     </label>
                     <label>
   Seniority tier
-  <select name="seniority_tier" defaultValue="">
+  <select name="seniority_tier" defaultValue={editingJob?.seniority_tier ?? ""} >
     <option value="">Select seniority tier</option>
     <option value="Entry">Entry</option>
     <option value="Mid-Senior">Mid-Senior</option>
@@ -383,8 +439,7 @@ export default function Workspace() {
       type="number"
       min={0}
       max={2147483647}
-      step={1}
-    />
+      step={1} defaultValue={editingJob?.salary_min ?? ""} />
   </label>
 
   <label>
@@ -394,8 +449,7 @@ export default function Workspace() {
       type="number"
       min={0}
       max={2147483647}
-      step={1}
-    />
+      step={1} defaultValue={editingJob?.salary_max ?? ""} />
   </label>
 </div>
 
@@ -407,13 +461,12 @@ export default function Workspace() {
       type="text"
       maxLength={3}
       pattern="[A-Z]{3}"
-      placeholder="AED"
-    />
+      placeholder="AED" defaultValue={editingJob?.salary_currency ?? ""} />
   </label>
 
   <label>
     Salary period
-    <select name="salary_period" defaultValue="">
+    <select name="salary_period" defaultValue={editingJob?.salary_period ?? ""} >
       <option value="">Select period</option>
       <option value="monthly">Monthly</option>
       <option value="annual">Annual</option>
@@ -423,7 +476,7 @@ export default function Workspace() {
 <div className="field-row">
   <label>
     Employment type
-    <select name="employment_type" defaultValue="">
+    <select name="employment_type" defaultValue={editingJob?.employment_type ?? ""} >
       <option value="">Select employment type</option>
       <option value="Full-time">Full-time</option>
       <option value="Part-time">Part-time</option>
@@ -440,8 +493,7 @@ export default function Workspace() {
       type="number"
       min={0}
       max={2147483647}
-      step={1}
-    />
+      step={1} defaultValue={editingJob?.notice_period_days ?? ""} />
   </label>
 </div>
 
@@ -450,8 +502,7 @@ export default function Workspace() {
     Target start date
     <input
       name="target_start_date"
-      type="date"
-    />
+      type="date" defaultValue={editingJob?.target_start_date ?? ""} />
   </label>
 
   <label>
@@ -461,8 +512,7 @@ export default function Workspace() {
       type="number"
       min={1}
       max={2147483647}
-      step={1}
-    />
+      step={1} defaultValue={editingJob?.number_of_openings ?? ""} />
   </label>
 </div>
                   <label>
@@ -470,8 +520,7 @@ export default function Workspace() {
                       <textarea
                         name="job_description"
                         rows={6}
-                        maxLength={10000}
-                      />
+                        maxLength={10000} defaultValue={editingJob?.job_description ?? ""} />
                     </label>
 
                     <label>
@@ -479,12 +528,29 @@ export default function Workspace() {
                       <textarea
                         name="hiring_manager_notes"
                         rows={4}
-                        maxLength={5000}
-                      />
+                        maxLength={5000} defaultValue={editingJob?.hiring_manager_notes ?? ""} />
                     </label>
-                  <button className="btn" disabled={busy || jobs === null}>
-                    Save draft
-                  </button>
+                  <button
+  className="btn"
+  disabled={busy || jobs === null}
+>
+  {editingJob ? "Save changes" : "Save draft"}
+</button>
+
+{editingJob && (
+  <button
+    type="button"
+    className="link-button"
+    disabled={busy}
+    onClick={() => {
+      setEditingJob(null);
+      say("");
+      setError(false);
+    }}
+  >
+    Cancel
+  </button>
+)}
                 </form>
               </>
             ) : (
@@ -497,6 +563,7 @@ export default function Workspace() {
               </>
             )}
           </section>
+
         </div>
       </main>
     </>

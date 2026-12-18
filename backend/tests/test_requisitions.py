@@ -402,3 +402,176 @@ def test_requisition_employment(client, auth_headers, values, expected):
 
     for field, value in zip(fields, expected):
         assert saved[field] == value
+
+@pytest.fixture
+def draft_for_edit(client, auth_headers):
+    parent = create_client(client, auth_headers)
+    path = f"/clients/{parent['id']}/jobs"
+
+    response = client.post(
+        path,
+        headers=auth_headers,
+        json={
+            "title": "AI Engineer",
+            "location": "Dubai",
+            "department": "Engineering",
+            "salary_min": 10000,
+            "salary_max": 20000,
+            "salary_currency": "AED",
+            "salary_period": "monthly",
+        },
+    )
+
+    assert response.status_code == 201
+
+    job = response.json()
+    return path, job
+
+def test_edit_requisition(client, auth_headers, draft_for_edit):
+    path, job = draft_for_edit
+
+    response = client.patch(
+        f"{path}/{job['id']}",
+        headers=auth_headers,
+        json={
+            "title": "Senior AI Engineer",
+            "salary_max": 25000,
+        },
+    )
+
+    assert response.status_code == 200
+
+    updated = response.json()
+
+    assert updated["title"] == "Senior AI Engineer"
+    assert updated["salary_max"] == 25000
+    assert updated["salary_min"] == 10000
+    assert updated["department"] == "Engineering"
+    assert updated["status"] == "Draft"
+
+    saved = client.get(path, headers=auth_headers).json()[0]
+
+    assert saved["title"] == "Senior AI Engineer"
+    assert saved["salary_max"] == 25000
+
+def test_edit_requisition_optional_fields(
+    client, auth_headers, draft_for_edit
+):
+    path, job = draft_for_edit
+
+    response = client.patch(
+        f"{path}/{job['id']}",
+        headers=auth_headers,
+        json={
+            "department": None,
+            "salary_min": 0,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["department"] is None
+    assert response.json()["salary_min"] == 0
+
+def test_edit_requisition_invalid_salary(
+    client, auth_headers, draft_for_edit
+):
+    path, job = draft_for_edit
+
+    response = client.patch(
+        f"{path}/{job['id']}",
+        headers=auth_headers,
+        json={"salary_min": 30000},
+    )
+
+    assert response.status_code == 422
+
+    saved = client.get(path, headers=auth_headers).json()[0]
+
+    assert saved["salary_min"] == 10000
+    assert saved["salary_max"] == 20000
+
+@pytest.mark.parametrize("payload", [
+    {"id": "changed"},
+    {"owner_id": "changed"},
+    {"client_id": "changed"},
+    {"status": "Active"},
+    {"unknown_field": "value"},
+    {},
+])
+def test_edit_requisition_protected_fields(
+    client, auth_headers, draft_for_edit, payload
+):
+    path, job = draft_for_edit
+
+    response = client.patch(
+        f"{path}/{job['id']}",
+        headers=auth_headers,
+        json=payload,
+    )
+
+    assert response.status_code == 422
+
+def test_edit_requisition_wrong_client(
+    client, auth_headers, draft_for_edit
+):
+    path, job = draft_for_edit
+
+    other = create_client(
+        client, auth_headers, "Another Company"
+    )
+
+    response = client.patch(
+        f"/clients/{other['id']}/jobs/{job['id']}",
+        headers=auth_headers,
+        json={"title": "Changed"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_edit_requisition_other_owner(
+    client, local_app, draft_for_edit
+):
+    path, job = draft_for_edit
+
+    token = jwt.encode(
+        {
+            "sub": str(uuid4()),
+            "aud": "local-demo",
+            "exp": int(time.time()) + 3600,
+        },
+        local_app.SECRET,
+        algorithm="HS256",
+    )
+
+    response = client.patch(
+        f"{path}/{job['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"title": "Changed"},
+    )
+
+    assert response.status_code == 404
+
+def test_edit_requisition_missing_token(client, draft_for_edit):
+    path, job = draft_for_edit
+
+    response = client.patch(
+        f"{path}/{job['id']}",
+        json={"title": "Changed"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_edit_requisition_invalid_uuid(
+    client, auth_headers, draft_for_edit
+):
+    path, job = draft_for_edit
+
+    response = client.patch(
+        f"{path}/not-a-uuid",
+        headers=auth_headers,
+        json={"title": "Changed"},
+    )
+
+    assert response.status_code == 422

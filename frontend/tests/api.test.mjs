@@ -127,3 +127,33 @@ test("JSON null on a successful response must not look like a valid record", asy
   fakeFetch(json(null));
   await assert.rejects(() => request("/clients"), /unexpected response/);
 });
+
+test("PATCH updates an existing requisition", async () => {
+  const { request } = await api();
+
+  const changes = {
+    title: "Lead AI Engineer",
+    salary_max: 25000,
+  };
+
+  const fetch = fakeFetch(
+    json({ id: "test-job", ...changes })
+  );
+
+  const result = await request(
+    "/clients/test-client/jobs/test-job",
+    {
+      token: "fake-token",
+      body: changes,
+      method: "PATCH",
+    }
+  );
+
+  const [url, options] = fetch.mock.calls[0].arguments;
+
+  assert.equal(url, "/clients/test-client/jobs/test-job");
+  assert.equal(options.method, "PATCH");
+  assert.equal(options.headers.Authorization, "Bearer fake-token");
+  assert.deepEqual(JSON.parse(options.body), changes);
+  assert.equal(result.title, "Lead AI Engineer");
+});
