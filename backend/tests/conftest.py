@@ -41,6 +41,13 @@ CREATE TABLE talent_roles (
     competency_approved_by TEXT,
     competency_revision INTEGER NOT NULL DEFAULT 0
         CHECK (competency_revision >= 0),
+        screening_questionnaire TEXT,
+screening_competency_revision INTEGER
+    CHECK (screening_competency_revision >= 0),
+screening_revision INTEGER NOT NULL DEFAULT 0
+    CHECK (screening_revision >= 0),
+screening_approved_at TEXT,
+screening_approved_by TEXT,
     hiring_manager_notes TEXT,
     department TEXT,
     hiring_manager_name TEXT,

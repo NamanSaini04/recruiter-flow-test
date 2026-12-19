@@ -16,6 +16,17 @@ from jd_parser import JDParseError, MAX_FILE_SIZE, extract_jd
 from jd_requirements import JDRequirements, JDExtractionInput
 from jd_extractor import JDExtractionError, extract_requirements
 from competency_framework import CompetencyFramework
+from pydantic import ConfigDict
+from screening_questionnaire import (
+    ScreeningQuestionnaire,
+    validate_questionnaire_for_framework,
+)
+
+from screening_generator import (
+    ScreeningGenerationInput,
+    ScreeningGenerationError,
+    generate_screening_questionnaire,
+)
 
 from competency_generator import (
     CompetencyGenerationInput,
@@ -217,6 +228,31 @@ def cloud(method, path, token=None, **kwargs):
                 response.status_code,
                 detail,
             )
+    if (
+            path == "/rest/v1/rpc/save_screening_questionnaire"
+            and response.status_code in (401, 404, 409, 422)
+    ):
+        try:
+            error_body = response.json()
+        except ValueError:
+            error_body = None
+
+        if (
+                isinstance(error_body, dict)
+                and error_body.get("code")
+                == f"PT{response.status_code}"
+        ):
+            messages = {
+                401: "Authentication required.",
+                404: "Requisition unavailable.",
+                409: "Requisition or questionnaire changed. Review it again.",
+                422: "Invalid screening questionnaire or revision.",
+            }
+
+            raise HTTPException(
+                response.status_code,
+                messages[response.status_code],
+            )
     if response.status_code == 409:
         raise HTTPException(409, "The record conflicts with an existing entry.")
     if response.status_code in (401,403,429):
@@ -259,6 +295,7 @@ def encode_sqlite_record(record):
     for field in (
         "jd_requirements",
         "competency_framework",
+        "screening_questionnaire",
     ):
         if result.get(field) is not None:
             result[field] = json.dumps(
@@ -275,6 +312,7 @@ def decode_sqlite_record(record):
     for field in (
         "jd_requirements",
         "competency_framework",
+        "screening_questionnaire",
     ):
         if result.get(field) is not None:
             result[field] = json.loads(
@@ -365,6 +403,11 @@ def insert(table, user, fields):
             "competency_approved_at": None,
             "competency_approved_by": None,
             "competency_revision": 0,
+            "screening_questionnaire": None,
+            "screening_competency_revision": None,
+            "screening_revision": 0,
+            "screening_approved_at": None,
+            "screening_approved_by": None,
         })
 
     return record
@@ -397,6 +440,8 @@ def jobs(client_id: UUID, user=Depends(identity)):
         "job_description,jd_requirements,competency_framework,hiring_manager_notes,"
         "competency_approved_at,competency_approved_by,"
         "competency_revision,"
+        "screening_questionnaire,screening_competency_revision,"
+"screening_revision,screening_approved_at,screening_approved_by,"
         "department,hiring_manager_name,hiring_manager_email,"
         "seniority_tier,salary_min,salary_max,"
         "salary_currency,salary_period,"
@@ -586,6 +631,8 @@ def update_job(
                             locked_current["competency_revision"] + 1,
                         "competency_approved_at": None,
                         "competency_approved_by": None,
+                        "screening_approved_at": None,
+                        "screening_approved_by": None,
                     })
 
                 stored_changes = encode_sqlite_record(
@@ -678,7 +725,9 @@ def approve_local_competency_framework(
                 """
                 UPDATE talent_roles
                 SET competency_approved_at = ?,
-                    competency_approved_by = ?
+                    competency_approved_by = ?,
+                    screening_approved_at = NULL,
+                    screening_approved_by = NULL
                 WHERE id = ?
                 AND client_id = ?
                 AND owner_id = ?
@@ -845,6 +894,461 @@ def generate_job_competencies(
             503,
             "Unable to generate competencies. Please try again.",
         ) from exc
+
+class ScreeningGenerationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )
+
+
+class ScreeningGenerationResponse(BaseModel):
+    competency_revision: int
+    questionnaire: ScreeningQuestionnaire
+
+def screening_generation_snapshot(
+    client_id: UUID,
+    job_id: UUID,
+    user,
+    expected_revision: int,
+):
+    owner, _ = user
+
+    records = rows(
+        "talent_roles",
+        user,
+        {
+            "client_id": str(client_id),
+            "id": str(job_id),
+        },
+        "id,client_id,owner_id,status,title,"
+        "job_description,hiring_manager_notes,"
+        "jd_requirements,competency_framework,"
+        "competency_approved_at,"
+        "competency_approved_by,"
+        "competency_revision",
+    )
+
+    if not isinstance(records, list):
+        raise HTTPException(
+            502,
+            "Invalid requisition response.",
+        )
+
+    if not records:
+        raise HTTPException(
+            404,
+            "Requisition unavailable.",
+        )
+
+    if len(records) != 1 or not isinstance(records[0], dict):
+        raise HTTPException(
+            502,
+            "Invalid requisition response.",
+        )
+
+    record = records[0]
+
+    if (
+        record.get("id") != str(job_id)
+        or record.get("client_id") != str(client_id)
+        or record.get("owner_id") != owner
+    ):
+        raise HTTPException(
+            404,
+            "Requisition unavailable.",
+        )
+
+    if record.get("status") != "Draft":
+        raise HTTPException(
+            409,
+            "Only draft requisitions can generate screening questions.",
+        )
+
+    revision = record.get("competency_revision")
+
+    if (
+        type(revision) is not int
+        or revision != expected_revision
+    ):
+        raise HTTPException(
+            409,
+            "Framework changed. Review it again.",
+        )
+
+    approved_at = record.get("competency_approved_at")
+
+    if (
+        not isinstance(approved_at, str)
+        or not approved_at.strip()
+        or record.get("competency_approved_by") != owner
+    ):
+        raise HTTPException(
+            409,
+            "Approve the competency framework first.",
+        )
+
+    try:
+        generation_data = ScreeningGenerationInput(
+            title=record.get("title"),
+            job_description=record.get("job_description"),
+            hiring_manager_notes=record.get("hiring_manager_notes"),
+            jd_requirements=record.get("jd_requirements"),
+            competency_framework=record.get("competency_framework"),
+        )
+
+    except ValidationError as exc:
+        raise HTTPException(
+            409,
+            "A valid saved job description and competency framework are required.",
+        ) from exc
+
+    return generation_data, approved_at
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}/screening-questionnaire/generate",
+    response_model=ScreeningGenerationResponse,
+)
+def generate_job_screening_questionnaire(
+    client_id: UUID,
+    job_id: UUID,
+    data: ScreeningGenerationRequest,
+    user=Depends(identity),
+):
+    client_access(client_id, user)
+
+    generation_data, approved_at = (
+        screening_generation_snapshot(
+            client_id,
+            job_id,
+            user,
+            data.expected_revision,
+        )
+    )
+
+    if os.getenv("SCREENING_AI_ENABLED") != "true":
+        raise HTTPException(
+            503,
+            "AI screening generation is currently unavailable.",
+        )
+
+    try:
+        questionnaire = generate_screening_questionnaire(
+            generation_data
+        )
+
+    except ScreeningGenerationError as exc:
+        raise HTTPException(
+            503,
+            "Unable to generate screening questions. Please try again.",
+        ) from exc
+
+    current_data, current_approved_at = (
+        screening_generation_snapshot(
+            client_id,
+            job_id,
+            user,
+            data.expected_revision,
+        )
+    )
+
+    if (
+        current_data != generation_data
+        or current_approved_at != approved_at
+    ):
+        raise HTTPException(
+            409,
+            "Requisition changed during generation. Review it again.",
+        )
+
+    return ScreeningGenerationResponse(
+        competency_revision=data.expected_revision,
+        questionnaire=questionnaire,
+    )
+
+class ScreeningSaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_competency_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )
+
+    expected_screening_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )
+
+    questionnaire: ScreeningQuestionnaire
+def save_local_screening_questionnaire(
+    client_id: UUID,
+    job_id: UUID,
+    owner: str,
+    data: ScreeningSaveRequest,
+):
+    with closing(connect()) as db:
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+
+                row = db.execute(
+                    """
+                    SELECT *
+                    FROM talent_roles
+                    WHERE id = ?
+                    AND client_id = ?
+                    AND owner_id = ?
+                    """,
+                    (str(job_id), str(client_id), owner),
+                ).fetchone()
+
+                if row is None:
+                    raise HTTPException(
+                        404,
+                        "Requisition unavailable.",
+                    )
+
+                record = decode_sqlite_record(row)
+
+                if record["status"] != "Draft":
+                    raise HTTPException(
+                        409,
+                        "Only draft requisitions can be edited.",
+                    )
+
+                if (
+                    record["competency_revision"]
+                    != data.expected_competency_revision
+                ):
+                    raise HTTPException(
+                        409,
+                        "Competency framework changed.",
+                    )
+
+                if (
+                    record["screening_revision"]
+                    != data.expected_screening_revision
+                ):
+                    raise HTTPException(
+                        409,
+                        "Screening questionnaire changed.",
+                    )
+
+                if (
+                    not record.get("competency_approved_at")
+                    or record.get("competency_approved_by") != owner
+                ):
+                    raise HTTPException(
+                        409,
+                        "Approve the competency framework first.",
+                    )
+
+                try:
+                    framework = CompetencyFramework.model_validate(
+                        record.get("competency_framework")
+                    )
+
+                except ValidationError as exc:
+                    raise HTTPException(
+                        409,
+                        "A valid competency framework is required.",
+                    ) from exc
+
+                try:
+                    validate_questionnaire_for_framework(
+                        data.questionnaire,
+                        framework,
+                    )
+
+                except ValueError as exc:
+                    raise HTTPException(
+                        422,
+                        "Questions must match all approved competencies.",
+                    ) from exc
+
+                questionnaire = data.questionnaire.model_dump(
+                    mode="json"
+                )
+
+                if (
+                    record.get("screening_questionnaire")
+                    == questionnaire
+
+                    and record.get("screening_competency_revision")
+                    == data.expected_competency_revision
+                ):
+                    return record
+
+                if record["screening_revision"] >= 2147483647:
+                    raise HTTPException(
+                        409,
+                        "Screening revision limit reached.",
+                    )
+
+                updated = db.execute(
+                    """
+                    UPDATE talent_roles
+                    SET screening_questionnaire = ?,
+                        screening_competency_revision = ?,
+                        screening_revision = screening_revision + 1,
+                        screening_approved_at = NULL,
+                        screening_approved_by = NULL
+                    WHERE id = ?
+                    AND client_id = ?
+                    AND owner_id = ?
+                    AND status = 'Draft'
+                    AND competency_revision = ?
+                    AND screening_revision = ?
+                    RETURNING *
+                    """,
+                    (
+                        json.dumps(
+                            questionnaire,
+                            ensure_ascii=False,
+                        ),
+                        data.expected_competency_revision,
+                        str(job_id),
+                        str(client_id),
+                        owner,
+                        data.expected_competency_revision,
+                        data.expected_screening_revision,
+                    ),
+                ).fetchone()
+
+                if updated is None:
+                    raise HTTPException(
+                        409,
+                        "Screening questionnaire changed.",
+                    )
+
+                return decode_sqlite_record(updated)
+
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(
+                409,
+                "The questionnaire could not be saved.",
+            ) from exc
+
+        except sqlite3.OperationalError as exc:
+            raise HTTPException(
+                503,
+                "Local database unavailable.",
+            ) from exc
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}/screening-questionnaire/save"
+)
+def save_job_screening_questionnaire(
+    client_id: UUID,
+    job_id: UUID,
+    data: ScreeningSaveRequest,
+    user=Depends(identity),
+):
+    client_access(client_id, user)
+
+    owner, token = user
+
+    if LOCAL:
+        return save_local_screening_questionnaire(
+            client_id,
+            job_id,
+            owner,
+            data,
+        )
+
+    questionnaire = data.questionnaire.model_dump(
+        mode="json"
+    )
+
+    saved = cloud(
+        "POST",
+        "/rest/v1/rpc/save_screening_questionnaire",
+        token,
+        json={
+            "p_client_id": str(client_id),
+            "p_job_id": str(job_id),
+            "p_expected_competency_revision":
+                data.expected_competency_revision,
+            "p_expected_screening_revision":
+                data.expected_screening_revision,
+            "p_questionnaire": questionnaire,
+        },
+    )
+
+    if (
+        not isinstance(saved, list)
+        or len(saved) != 1
+        or not isinstance(saved[0], dict)
+    ):
+        raise HTTPException(
+            502,
+            "Upstream did not return the saved questionnaire.",
+        )
+
+    record = saved[0]
+
+    revision = record.get("screening_revision")
+
+    if (
+        record.get("id") != str(job_id)
+        or record.get("client_id") != str(client_id)
+        or record.get("owner_id") != owner
+        or record.get("status") != "Draft"
+        or type(record.get("competency_revision")) is not int
+        or record["competency_revision"]
+            != data.expected_competency_revision
+        or type(record.get("screening_competency_revision")) is not int
+        or record["screening_competency_revision"]
+            != data.expected_competency_revision
+        or type(revision) is not int
+        or revision <= 0
+        or revision not in (
+            data.expected_screening_revision,
+            data.expected_screening_revision + 1,
+        )
+        or record.get("screening_questionnaire") != questionnaire
+        or record.get("competency_approved_by") != owner
+        or not isinstance(
+            record.get("competency_approved_at"), str
+        )
+        or not record["competency_approved_at"]
+        or "screening_approved_at" not in record
+        or "screening_approved_by" not in record
+    ):
+        raise HTTPException(
+            502,
+            "Upstream returned invalid screening metadata.",
+        )
+
+    approved_at = record["screening_approved_at"]
+    approved_by = record["screening_approved_by"]
+
+    if (
+        (approved_at is None and approved_by is not None)
+        or (
+            approved_at is not None
+            and (
+                not isinstance(approved_at, str)
+                or not approved_at
+                or approved_by != owner
+            )
+        )
+        or (
+            revision > data.expected_screening_revision
+            and approved_at is not None
+        )
+    ):
+        raise HTTPException(
+            502,
+            "Upstream returned invalid screening approval.",
+        )
+
+    return record
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
