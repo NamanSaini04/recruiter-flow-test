@@ -1031,3 +1031,249 @@ for (const [index, invalid] of invalidActivationMetadata.entries()) {
     );
   });
 }
+
+const applicationLinkTestToken =
+  "11111111-1111-4111-8111-111111111111";
+
+const applicationLinkTestRecord = {
+  token: applicationLinkTestToken,
+  issued_at: "2026-12-20T00:00:00+00:00",
+};
+
+const publicApplicationTestRecord = {
+  title: "Data Analyst",
+  location: "Dubai",
+  department: "Analytics",
+  employment_type: "Full-time",
+  job_description: "Analyse business data.",
+  questions: [
+    {
+      question_id: 1,
+      question: "Describe your Python experience.",
+    },
+    {
+      question_id: 2,
+      question: "Describe your SQL experience.",
+    },
+  ],
+};
+
+for (const [name, method, suffix, result] of [
+  [
+    "getApplicationLink",
+    "GET",
+    "",
+    applicationLinkTestRecord,
+  ],
+  [
+    "issueApplicationLink",
+    "POST",
+    "",
+    applicationLinkTestRecord,
+  ],
+  [
+    "revokeApplicationLink",
+    "POST",
+    "/revoke",
+    { revoked: true },
+  ],
+]) {
+  test(`${name} sends correct request`, async () => {
+    const module = await api();
+
+    fakeFetch(json(result));
+
+    const response = await module[name](
+      "client-id",
+      "job-id",
+      "test-token"
+    );
+
+    assert.deepEqual(response, result);
+
+    const [url, options] =
+      globalThis.fetch.mock.calls[0].arguments;
+
+    assert.ok(
+      String(url).endsWith(
+        "/clients/client-id/jobs/job-id/application-link" +
+          suffix
+      )
+    );
+
+    assert.equal(options.method, method);
+
+    assert.equal(
+      new Headers(options.headers).get("Authorization"),
+      "Bearer test-token"
+    );
+  });
+}
+
+test("getApplicationLink accepts no saved link", async () => {
+  const module = await api();
+
+  const record = {
+    token: null,
+    issued_at: null,
+  };
+
+  fakeFetch(json(record));
+
+  assert.deepEqual(
+    await module.getApplicationLink(
+      "client-id",
+      "job-id",
+      "test-token"
+    ),
+    record
+  );
+});
+
+for (const record of [
+  { token: "invalid", issued_at: null },
+  { token: null, issued_at: null },
+  {
+    token: applicationLinkTestToken,
+    issued_at: "invalid-date",
+  },
+]) {
+  test("issueApplicationLink rejects invalid metadata", async () => {
+    const module = await api();
+
+    fakeFetch(json(record));
+
+    await assert.rejects(() =>
+      module.issueApplicationLink(
+        "client-id",
+        "job-id",
+        "test-token"
+      )
+    );
+  });
+}
+
+test("getPublicRequisition requires no recruiter token", async () => {
+  const module = await api();
+
+  fakeFetch(json(publicApplicationTestRecord));
+
+  const result = await module.getPublicRequisition(
+    applicationLinkTestToken
+  );
+
+  assert.deepEqual(
+    result,
+    publicApplicationTestRecord
+  );
+
+  const [url, options] =
+    globalThis.fetch.mock.calls[0].arguments;
+
+  assert.ok(
+    String(url).endsWith(
+      "/public/requisitions/" +
+        applicationLinkTestToken
+    )
+  );
+
+  assert.equal(
+    new Headers(options.headers).has("Authorization"),
+    false
+  );
+});
+
+test("getPublicRequisition rejects invalid token", async () => {
+  const module = await api();
+
+  await assert.rejects(() =>
+    module.getPublicRequisition("invalid-token")
+  );
+});
+
+for (const field of [
+  "owner_id",
+  "hiring_manager_email",
+  "hiring_manager_notes",
+  "competency_framework",
+]) {
+  test(`public requisition rejects ${field}`, async () => {
+    const module = await api();
+
+    fakeFetch(
+      json({
+        ...publicApplicationTestRecord,
+        [field]: "Private information",
+      })
+    );
+
+    await assert.rejects(() =>
+      module.getPublicRequisition(
+        applicationLinkTestToken
+      )
+    );
+  });
+}
+
+test("public requisition rejects evaluation guidance", async () => {
+  const module = await api();
+
+  fakeFetch(
+    json({
+      ...publicApplicationTestRecord,
+      questions: [
+        {
+          question_id: 1,
+          question: "Describe your experience.",
+          evaluation_guidance: "Recruiter-only information.",
+        },
+      ],
+    })
+  );
+
+  await assert.rejects(() =>
+    module.getPublicRequisition(
+      applicationLinkTestToken
+    )
+  );
+});
+
+test("public requisition rejects invalid question identifiers", async () => {
+  const module = await api();
+
+  fakeFetch(
+    json({
+      ...publicApplicationTestRecord,
+      questions: [
+        {
+          question_id: 2,
+          question: "Describe your experience.",
+        },
+      ],
+    })
+  );
+
+  await assert.rejects(() =>
+    module.getPublicRequisition(
+      applicationLinkTestToken
+    )
+  );
+});
+
+test("public requisition preserves HTTP 404", async () => {
+  const module = await api();
+
+  fakeFetch(
+    json(
+      { detail: "Application link unavailable." },
+      404
+    )
+  );
+
+  await assert.rejects(
+    () => module.getPublicRequisition(
+      applicationLinkTestToken
+    ),
+    (err) => err.status === 404
+  );
+});

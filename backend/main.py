@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
+from fastapi import Response
 from competency_framework import CompetencyApprovalInput
 import httpx
 import jwt
@@ -300,6 +301,32 @@ def cloud(method, path, token=None, **kwargs):
                 response.status_code,
                 detail,
             )
+
+    if (
+            path in ("/rest/v1/rpc/get_application_link", "/rest/v1/rpc/issue_application_link", "/rest/v1/rpc/revoke_application_link")
+            and response.status_code in (401, 404, 409)
+    ):
+        try:
+            error_body = response.json()
+        except ValueError:
+            error_body = None
+
+        if (
+                isinstance(error_body, dict)
+                and error_body.get("code")
+                == f"PT{response.status_code}"
+        ):
+            messages = {
+                401: "Authentication required.",
+                404: "Requisition unavailable.",
+                409: "Activate the requisition first.",
+            }
+
+            raise HTTPException(
+                response.status_code,
+                messages[response.status_code],
+            )
+
 
     if response.status_code == 409:
         raise HTTPException(409, "The record conflicts with an existing entry.")
@@ -1762,6 +1789,267 @@ def activate_job_requisition(
         user,
         activate=True,
     )
+
+
+class ApplicationLinkResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: UUID | None
+    issued_at: str | None
+
+
+class PublicScreeningQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: int = Field(
+        strict=True,
+        ge=1,
+        le=20,
+    )
+
+    question: str = Field(
+        min_length=1,
+        max_length=500,
+    )
+
+
+class PublicRequisitionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(
+        min_length=1,
+        max_length=160,
+    )
+
+    location: str = Field(
+        min_length=1,
+        max_length=160,
+    )
+
+    department: str | None = None
+    employment_type: str | None = None
+
+    job_description: str | None = Field(
+        default=None,
+        max_length=10000,
+    )
+
+    questions: list[PublicScreeningQuestion] = Field(
+        min_length=1,
+        max_length=20,
+    )
+
+
+def require_application_link_mode():
+    if LOCAL:
+        raise HTTPException(
+            503,
+            "Application links require Supabase mode.",
+        )
+
+
+def validate_application_link_result(
+    result,
+    required=False,
+):
+    if not isinstance(result, list):
+        raise HTTPException(
+            502,
+            "Invalid application link response.",
+        )
+
+    if not result and not required:
+        return ApplicationLinkResponse(
+            token=None,
+            issued_at=None,
+        )
+
+    if len(result) != 1:
+        raise HTTPException(
+            502,
+            "Invalid application link response.",
+        )
+
+    try:
+        link = ApplicationLinkResponse.model_validate(
+            result[0]
+        )
+
+    except ValidationError as exc:
+        raise HTTPException(
+            502,
+            "Invalid application link metadata.",
+        ) from exc
+
+    if (
+        link.token is None
+        or not valid_approval_timestamp(link.issued_at)
+    ):
+        raise HTTPException(
+            502,
+            "Invalid application link metadata.",
+        )
+
+    return link
+
+
+def application_link_action(
+    client_id: UUID,
+    job_id: UUID,
+    user,
+    action: str,
+):
+    require_application_link_mode()
+
+    client_access(client_id, user)
+
+    rpc_names = {
+        "get": "get_application_link",
+        "issue": "issue_application_link",
+        "revoke": "revoke_application_link",
+    }
+
+    result = cloud(
+        "POST",
+        "/rest/v1/rpc/" + rpc_names[action],
+        user[1],
+        json={
+            "p_client_id": str(client_id),
+            "p_job_id": str(job_id),
+        },
+    )
+
+    if action == "revoke":
+        if result is not True:
+            raise HTTPException(
+                502,
+                "Application link revocation failed.",
+            )
+
+        return {"revoked": True}
+
+    return validate_application_link_result(
+        result,
+        required=(action == "issue"),
+    )
+
+
+@app.get(
+    "/clients/{client_id}/jobs/{job_id}/application-link",
+    response_model=ApplicationLinkResponse,
+)
+def read_application_link(
+    client_id: UUID,
+    job_id: UUID,
+    user=Depends(identity),
+):
+    return application_link_action(
+        client_id,
+        job_id,
+        user,
+        "get",
+    )
+
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}/application-link",
+    response_model=ApplicationLinkResponse,
+)
+def create_application_link(
+    client_id: UUID,
+    job_id: UUID,
+    user=Depends(identity),
+):
+    return application_link_action(
+        client_id,
+        job_id,
+        user,
+        "issue",
+    )
+
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}/application-link/revoke"
+)
+def revoke_job_application_link(
+    client_id: UUID,
+    job_id: UUID,
+    user=Depends(identity),
+):
+    return application_link_action(
+        client_id,
+        job_id,
+        user,
+        "revoke",
+    )
+
+
+@app.get(
+    "/public/requisitions/{token}",
+    response_model=PublicRequisitionResponse,
+)
+def public_requisition(
+    token: UUID,
+    response: Response,
+):
+    require_application_link_mode()
+
+    result = cloud(
+        "POST",
+        "/rest/v1/rpc/get_public_requisition",
+        json={
+            "p_token": str(token),
+        },
+    )
+
+    if not isinstance(result, list):
+        raise HTTPException(
+            502,
+            "Invalid public requisition response.",
+        )
+
+    if not result:
+        raise HTTPException(
+            404,
+            "Application link unavailable.",
+        )
+
+    if len(result) != 1:
+        raise HTTPException(
+            502,
+            "Invalid public requisition response.",
+        )
+
+    try:
+        requisition = PublicRequisitionResponse.model_validate(
+            result[0]
+        )
+
+    except ValidationError as exc:
+        raise HTTPException(
+            502,
+            "Invalid public requisition response.",
+        ) from exc
+
+    actual_ids = [
+        item.question_id
+        for item in requisition.questions
+    ]
+
+    expected_ids = list(
+        range(1, len(requisition.questions) + 1)
+    )
+
+    if actual_ids != expected_ids:
+        raise HTTPException(
+            502,
+            "Invalid screening question identifiers.",
+        )
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return requisition
+
 
 
 

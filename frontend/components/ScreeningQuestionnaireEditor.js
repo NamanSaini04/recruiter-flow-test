@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
-
+import { ApplicationLinkControls } from "./ApplicationLinkControls";
 import {
   request,
   prepareScreeningQuestionnaire,
@@ -449,6 +449,12 @@ export function ScreeningQuestionnaireEditor({
             <p>{item.evaluation_guidance}</p>
           </fieldset>
         ))}
+        <ApplicationLinkControls
+  job={job}
+  token={token}
+  disabled={disabled}
+  onAuthError={onAuthError}
+/>
       </section>
     );
   }

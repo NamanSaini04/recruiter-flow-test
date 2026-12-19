@@ -781,3 +781,161 @@ export async function activateRequisition(
     true
   );
 }
+
+function validApplicationToken(value) {
+  return (
+    typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+  );
+}
+
+async function manageApplicationLink(
+  clientId,
+  jobId,
+  token,
+  action
+) {
+  if (!clientId || !jobId || !token) {
+    throw new Error(
+      "Select a requisition and sign in."
+    );
+  }
+
+  const path =
+    "/clients/" +
+    encodeURIComponent(clientId) +
+    "/jobs/" +
+    encodeURIComponent(jobId) +
+    "/application-link";
+
+  const result = await request(
+    action === "revoke" ? path + "/revoke" : path,
+    {
+      token,
+      method: action === "get" ? "GET" : "POST",
+    }
+  );
+
+  if (action === "revoke") {
+    if (result?.revoked !== true) {
+      throw new Error(
+        "Application link revocation failed."
+      );
+    }
+
+    return result;
+  }
+
+  if (
+    action === "get" &&
+    result?.token === null &&
+    result?.issued_at === null
+  ) {
+    return result;
+  }
+
+  if (
+    !validApplicationToken(result?.token) ||
+    typeof result.issued_at !== "string" ||
+    !Number.isFinite(Date.parse(result.issued_at))
+  ) {
+    throw new Error(
+      "Invalid application link response."
+    );
+  }
+
+  return result;
+}
+
+export function getApplicationLink(
+  clientId,
+  jobId,
+  token
+) {
+  return manageApplicationLink(
+    clientId,
+    jobId,
+    token,
+    "get"
+  );
+}
+
+export function issueApplicationLink(
+  clientId,
+  jobId,
+  token
+) {
+  return manageApplicationLink(
+    clientId,
+    jobId,
+    token,
+    "issue"
+  );
+}
+
+export function revokeApplicationLink(
+  clientId,
+  jobId,
+  token
+) {
+  return manageApplicationLink(
+    clientId,
+    jobId,
+    token,
+    "revoke"
+  );
+}
+
+export async function getPublicRequisition(
+  applicationToken
+) {
+  if (!validApplicationToken(applicationToken)) {
+    throw new Error("Invalid application link.");
+  }
+
+  const result = await request(
+    "/public/requisitions/" +
+      encodeURIComponent(applicationToken)
+  );
+
+  const allowedFields = [
+    "title",
+    "location",
+    "department",
+    "employment_type",
+    "job_description",
+    "questions",
+  ];
+
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    Object.keys(result).some(
+      (key) => !allowedFields.includes(key)
+    ) ||
+    typeof result.title !== "string" ||
+    typeof result.location !== "string" ||
+    !Array.isArray(result.questions) ||
+    result.questions.length === 0 ||
+    result.questions.length > 20 ||
+    result.questions.some(
+      (item, index) =>
+        !item ||
+        typeof item !== "object" ||
+        Object.keys(item).some(
+          (key) =>
+            !["question_id", "question"].includes(key)
+        ) ||
+        item.question_id !== index + 1 ||
+        typeof item.question !== "string" ||
+        !item.question.trim()
+    )
+  ) {
+    throw new Error(
+      "Invalid public requisition response."
+    );
+  }
+
+  return result;
+}
