@@ -837,7 +837,7 @@ if (
   </div>
 </div>
 )}
-{job.status === "Draft" && (
+{(job.status === "Draft" || job.status === "Active") && (
   <ScreeningQuestionnaireEditor
     key={job.id}
     job={job}

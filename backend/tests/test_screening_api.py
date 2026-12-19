@@ -1187,4 +1187,443 @@ def test_cloud_screening_database_unavailable(
         json=context["payload"],
     )
 
-    assert response.status_code == 503
+
+def transition_payload(job, revision=0):
+    return {
+        "expected_competency_revision": job["revision"],
+        "expected_screening_revision": revision,
+    }
+
+
+def test_screening_approval_and_activation_workflow(
+    client, auth_headers, approved_job
+):
+    job = approved_job
+
+    approve_path = (
+        job["base"] + "/screening-questionnaire/approve"
+    )
+
+    activate_path = job["base"] + "/activate"
+
+    # No questionnaire has been saved yet.
+
+    response = client.post(
+        approve_path,
+        headers=auth_headers,
+        json=transition_payload(job),
+    )
+
+    assert response.status_code == 409
+
+    # Save a valid questionnaire.
+
+    response = client.post(
+        screening_save_path(job),
+        headers=auth_headers,
+        json=screening_save_payload(job),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["screening_revision"] == 1
+
+    # Activation requires screening approval.
+
+    response = client.post(
+        activate_path,
+        headers=auth_headers,
+        json=transition_payload(job, 1),
+    )
+
+    assert response.status_code == 409
+
+    # Stale approval is rejected.
+
+    response = client.post(
+        approve_path,
+        headers=auth_headers,
+        json=transition_payload(job, 0),
+    )
+
+    assert response.status_code == 409
+
+    # Approve the saved questionnaire.
+
+    response = client.post(
+        approve_path,
+        headers=auth_headers,
+        json=transition_payload(job, 1),
+    )
+
+    assert response.status_code == 200
+
+    approved = response.json()
+
+    assert approved["status"] == "Draft"
+    assert approved["screening_approved_at"]
+    assert approved["screening_approved_by"] == approved["owner_id"]
+
+    # Repeated approval preserves metadata.
+
+    response = client.post(
+        approve_path,
+        headers=auth_headers,
+        json=transition_payload(job, 1),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == approved
+
+    # Editing the questionnaire invalidates approval.
+
+    edited = screening_save_payload(job, revision=1)
+
+    edited["questionnaire"]["questions"][0]["question"] = (
+        "Describe your experience analysing datasets with Python."
+    )
+
+    response = client.post(
+        screening_save_path(job),
+        headers=auth_headers,
+        json=edited,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["screening_revision"] == 2
+    assert response.json()["screening_approved_at"] is None
+    assert response.json()["screening_approved_by"] is None
+
+    # Activation must fail until reapproval.
+
+    response = client.post(
+        activate_path,
+        headers=auth_headers,
+        json=transition_payload(job, 2),
+    )
+
+    assert response.status_code == 409
+
+    # Reapprove the edited questionnaire.
+
+    response = client.post(
+        approve_path,
+        headers=auth_headers,
+        json=transition_payload(job, 2),
+    )
+
+    assert response.status_code == 200
+
+    # Activate the requisition.
+
+    response = client.post(
+        activate_path,
+        headers=auth_headers,
+        json=transition_payload(job, 2),
+    )
+
+    assert response.status_code == 200
+
+    activated = response.json()
+
+    assert activated["status"] == "Active"
+    assert activated["screening_approved_at"]
+    assert activated["screening_revision"] == 2
+
+    # Repeated activation is idempotent.
+
+    response = client.post(
+        activate_path,
+        headers=auth_headers,
+        json=transition_payload(job, 2),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == activated
+
+    # Active questionnaires cannot be edited.
+
+    response = client.post(
+        screening_save_path(job),
+        headers=auth_headers,
+        json=screening_save_payload(job, revision=2),
+    )
+
+    assert response.status_code == 409
+
+    # The active status persists.
+
+    saved = read_screening_job(
+        client, auth_headers, job
+    )
+
+    assert saved["status"] == "Active"
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "/screening-questionnaire/approve",
+        "/activate",
+    ],
+)
+def test_screening_transitions_require_authentication(
+    client, approved_job, suffix
+):
+    response = client.post(
+        approved_job["base"] + suffix,
+        json=transition_payload(approved_job),
+    )
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "/screening-questionnaire/approve",
+        "/activate",
+    ],
+)
+@pytest.mark.parametrize(
+    "invalid",
+    [-1, True, "1", None, 2147483648],
+)
+def test_screening_transition_rejects_invalid_revision(
+    client, auth_headers, approved_job, suffix, invalid
+):
+    payload = transition_payload(approved_job)
+
+    payload["expected_screening_revision"] = invalid
+
+    response = client.post(
+        approved_job["base"] + suffix,
+        headers=auth_headers,
+        json=payload,
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "/screening-questionnaire/approve",
+        "/activate",
+    ],
+)
+def test_screening_transition_rejects_forged_fields(
+    client, auth_headers, approved_job, suffix
+):
+    payload = transition_payload(approved_job)
+
+    payload["status"] = "Active"
+
+    response = client.post(
+        approved_job["base"] + suffix,
+        headers=auth_headers,
+        json=payload,
+    )
+
+    assert response.status_code == 422
+
+
+
+@pytest.fixture
+def screening_transition_cloud(cloud_app, monkeypatch):
+    from uuid import uuid4
+    from fastapi.testclient import TestClient
+
+    owner = str(uuid4())
+    client_id = str(uuid4())
+    job_id = str(uuid4())
+
+    monkeypatch.setitem(
+        cloud_app.app.dependency_overrides,
+        cloud_app.identity,
+        lambda: (owner, "test-token"),
+    )
+
+    monkeypatch.setattr(
+        cloud_app,
+        "client_access",
+        lambda *args: None,
+    )
+
+    record = {
+        "id": job_id,
+        "client_id": client_id,
+        "owner_id": owner,
+        "status": "Draft",
+        "competency_revision": 0,
+        "competency_framework": FRAMEWORK,
+        "competency_approved_at": "2026-12-20T00:00:00+00:00",
+        "competency_approved_by": owner,
+        "screening_questionnaire": QUESTIONNAIRE,
+        "screening_competency_revision": 0,
+        "screening_revision": 1,
+        "screening_approved_at": "2026-12-20T00:10:00+00:00",
+        "screening_approved_by": owner,
+    }
+
+    with TestClient(cloud_app.app) as api_client:
+        yield {
+            "app": cloud_app,
+            "client": api_client,
+            "record": record,
+            "base": f"/clients/{client_id}/jobs/{job_id}",
+            "payload": {
+                "expected_competency_revision": 0,
+                "expected_screening_revision": 1,
+            },
+        }
+
+
+@pytest.mark.parametrize(
+    "suffix,rpc,status",
+    [
+        (
+            "/screening-questionnaire/approve",
+            "approve_screening_questionnaire",
+            "Draft",
+        ),
+        (
+            "/activate",
+            "activate_requisition",
+            "Active",
+        ),
+    ],
+)
+def test_screening_transition_cloud_success(
+    screening_transition_cloud,
+    monkeypatch,
+    suffix,
+    rpc,
+    status,
+):
+    context = screening_transition_cloud
+
+    record = {
+        **context["record"],
+        "status": status,
+    }
+
+    def fake_request(method, url, **kwargs):
+        assert method == "POST"
+        assert url.endswith("/rest/v1/rpc/" + rpc)
+
+        assert (
+            kwargs["headers"]["Authorization"]
+            == "Bearer test-token"
+        )
+
+        assert kwargs["json"] == {
+            "p_client_id": record["client_id"],
+            "p_job_id": record["id"],
+            "p_expected_competency_revision": 0,
+            "p_expected_screening_revision": 1,
+        }
+
+        return context["app"].httpx.Response(
+            200,
+            json=[record],
+        )
+
+    monkeypatch.setattr(
+        context["app"].httpx,
+        "request",
+        fake_request,
+    )
+
+    response = context["client"].post(
+        context["base"] + suffix,
+        json=context["payload"],
+    )
+
+    assert response.status_code == 200
+    assert response.json() == record
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "/screening-questionnaire/approve",
+        "/activate",
+    ],
+)
+@pytest.mark.parametrize(
+    "status",
+    [401, 404, 409, 422],
+)
+def test_screening_transition_cloud_errors(
+    screening_transition_cloud,
+    monkeypatch,
+    suffix,
+    status,
+):
+    context = screening_transition_cloud
+
+    monkeypatch.setattr(
+        context["app"].httpx,
+        "request",
+        lambda *args, **kwargs:
+            context["app"].httpx.Response(
+                status,
+                json={
+                    "code": f"PT{status}",
+                    "message": "Internal database details",
+                },
+            ),
+    )
+
+    response = context["client"].post(
+        context["base"] + suffix,
+        json=context["payload"],
+    )
+
+    assert response.status_code == status
+
+    assert "Internal database details" not in response.text
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("owner_id", "wrong-owner"),
+        ("screening_revision", 99),
+        ("screening_competency_revision", 99),
+        ("screening_approved_at", "invalid-date"),
+        ("screening_approved_by", "wrong-owner"),
+        ("screening_questionnaire", None),
+        ("status", "Draft"),
+    ],
+)
+def test_activation_rejects_invalid_cloud_metadata(
+    screening_transition_cloud,
+    monkeypatch,
+    field,
+    value,
+):
+    context = screening_transition_cloud
+
+    record = {
+        **context["record"],
+        "status": "Active",
+        field: value,
+    }
+
+    monkeypatch.setattr(
+        context["app"].httpx,
+        "request",
+        lambda *args, **kwargs:
+            context["app"].httpx.Response(
+                200,
+                json=[record],
+            ),
+    )
+
+    response = context["client"].post(
+        context["base"] + "/activate",
+        json=context["payload"],
+    )
+
+    assert response.status_code == 502

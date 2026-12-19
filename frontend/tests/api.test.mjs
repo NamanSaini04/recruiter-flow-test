@@ -861,3 +861,173 @@ for (const status of [401, 404, 409, 422, 503]) {
     );
   });
 }
+
+
+function screeningTransitionRecord(status) {
+  return {
+    id: "job-id",
+    client_id: "client-id",
+    owner_id: "owner-id",
+    status,
+    competency_revision: 1,
+    screening_competency_revision: 1,
+    screening_revision: 2,
+    competency_approved_at: "2026-12-20T00:00:00Z",
+    competency_approved_by: "owner-id",
+    screening_approved_at: "2026-12-20T00:10:00Z",
+    screening_approved_by: "owner-id",
+    competency_framework: {
+      competencies: [
+        {
+          name: "Python",
+          description: "Analyse business data",
+          weight: 100,
+        },
+      ],
+    },
+    screening_questionnaire: {
+      questions: [
+        {
+          competency_name: "Python",
+          question: "Describe a Python analytics project.",
+          evaluation_guidance:
+            "Look for relevant practical experience.",
+        },
+      ],
+    },
+  };
+}
+
+const screeningTransitionCases = [
+  [
+    "approveScreeningQuestionnaire",
+    "/screening-questionnaire/approve",
+    "Draft",
+  ],
+  [
+    "activateRequisition",
+    "/activate",
+    "Active",
+  ],
+];
+
+for (const [name, suffix, status] of screeningTransitionCases) {
+  test(`${name} sends correct request`, async () => {
+    const module = await api();
+
+    const record = screeningTransitionRecord(status);
+
+    const fetchMock = fakeFetch(json(record));
+
+    const result = await module[name](
+      "client-id",
+      "job-id",
+      1,
+      2,
+      "test-token"
+    );
+
+    assert.deepEqual(result, record);
+
+    const [url, options] =
+      fetchMock.mock.calls[0].arguments;
+
+    assert.equal(
+      url,
+      "/clients/client-id/jobs/job-id" + suffix
+    );
+
+    assert.equal(options.method, "POST");
+
+    assert.equal(
+      options.headers.Authorization,
+      "Bearer test-token"
+    );
+
+    assert.deepEqual(
+      JSON.parse(options.body),
+      {
+        expected_competency_revision: 1,
+        expected_screening_revision: 2,
+      }
+    );
+  });
+
+  for (const invalid of [-1, true, "2", 0]) {
+    test(`${name} rejects revision ${JSON.stringify(invalid)}`, async () => {
+      const module = await api();
+
+      const fetchMock = fakeFetch(
+        json(screeningTransitionRecord(status))
+      );
+
+      await assert.rejects(
+        () => module[name](
+          "client-id",
+          "job-id",
+          1,
+          invalid,
+          "test-token"
+        )
+      );
+
+      assert.equal(fetchMock.mock.callCount(), 0);
+    });
+  }
+
+  for (const code of [401, 404, 409, 422, 503]) {
+    test(`${name} preserves HTTP ${code}`, async () => {
+      const module = await api();
+
+      fakeFetch(
+        json({ detail: "Transition failed." }, code)
+      );
+
+      await assert.rejects(
+        () => module[name](
+          "client-id",
+          "job-id",
+          1,
+          2,
+          "test-token"
+        ),
+        (error) =>
+          error.status === code &&
+          error.message === "Transition failed."
+      );
+    });
+  }
+}
+
+const invalidActivationMetadata = [
+  { status: "Draft" },
+  { id: "wrong-job" },
+  { screening_revision: 99 },
+  { screening_competency_revision: 99 },
+  { screening_approved_at: "invalid-date" },
+  { screening_approved_by: "wrong-owner" },
+  { screening_questionnaire: null },
+];
+
+for (const [index, invalid] of invalidActivationMetadata.entries()) {
+  test(`activation rejects invalid metadata ${index}`, async () => {
+    const module = await api();
+
+    fakeFetch(
+      json({
+        ...screeningTransitionRecord("Active"),
+        ...invalid,
+      })
+    );
+
+    await assert.rejects(
+      () => module.activateRequisition(
+        "client-id",
+        "job-id",
+        1,
+        2,
+        "test-token"
+      )
+    );
+  });
+}

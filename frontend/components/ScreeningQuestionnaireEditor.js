@@ -7,6 +7,8 @@ import {
   prepareScreeningQuestionnaire,
   generateScreeningQuestionnaire,
   saveScreeningQuestionnaire,
+  approveScreeningQuestionnaire,
+  activateRequisition,
 } from "./api";
 
 function validRevision(value) {
@@ -290,6 +292,72 @@ export function ScreeningQuestionnaireEditor({
     });
   }
 
+  const screeningApproved =
+    approved &&
+    job.screening_questionnaire != null &&
+    validRevision(job.screening_revision) &&
+    job.screening_revision > 0 &&
+    job.screening_competency_revision ===
+      job.competency_revision &&
+    typeof job.owner_id === "string" &&
+    job.owner_id.length > 0 &&
+    job.screening_approved_by === job.owner_id &&
+    typeof job.screening_approved_at === "string" &&
+    Number.isFinite(
+      Date.parse(job.screening_approved_at)
+    );
+
+  const canTransition =
+    !locked &&
+    !needsReview &&
+    draft === null &&
+    savedQuestions.length > 0 &&
+    !validationError;
+
+  async function transition(activate) {
+    if (
+      !canTransition ||
+      (activate && !screeningApproved) ||
+      (!activate && screeningApproved)
+    ) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      activate
+        ? "Activate this requisition? The approved framework and screening questionnaire will become read-only."
+        : "Approve the saved screening questionnaire?"
+    );
+
+    if (!confirmed) return;
+
+    await run(async () => {
+      const action = activate
+        ? activateRequisition
+        : approveScreeningQuestionnaire;
+
+      const item = await action(
+        job.client_id,
+        job.id,
+        job.competency_revision,
+        job.screening_revision,
+        token
+      );
+
+      onSaved(item);
+
+      setDraft(null);
+      setConflict(false);
+
+      setNotice(
+        activate
+          ? "Requisition activated successfully."
+          : "Screening questionnaire approved successfully."
+      );
+    });
+  }
+
+
   async function reload() {
     if (
       draft !== null &&
@@ -336,6 +404,55 @@ export function ScreeningQuestionnaireEditor({
       );
     });
   }
+
+  if (job.status === "Active") {
+    return (
+      <section className="competency-editor">
+        <h3>Screening questionnaire</h3>
+
+        <p>
+          <strong>Requisition activated</strong>
+        </p>
+
+        <p className="muted">
+          The approved screening questionnaire is read-only.
+        </p>
+
+        {screeningApproved && (
+          <p>
+            Approved —{" "}
+            {new Date(
+              job.screening_approved_at
+            ).toLocaleString()}
+          </p>
+        )}
+
+        {savedQuestions.map((item, index) => (
+          <fieldset
+            className="competency-row"
+            key={index}
+          >
+            <legend>Question {index + 1}</legend>
+
+            <p>
+              <strong>{item.competency_name}</strong>
+            </p>
+
+            <p>{item.question}</p>
+
+            <p>
+              <strong>
+                Evaluation guidance (recruiter only)
+              </strong>
+            </p>
+
+            <p>{item.evaluation_guidance}</p>
+          </fieldset>
+        ))}
+      </section>
+    );
+  }
+
 
   return (
     <section className="competency-editor">
@@ -549,6 +666,55 @@ export function ScreeningQuestionnaireEditor({
       >
         Reload saved questionnaire
       </button>
+
+      {job.screening_questionnaire && (
+        <div className="competency-approval">
+          <h4>Screening approval</h4>
+
+          {screeningApproved ? (
+            <p>
+              <strong>Approved</strong>
+              {" — "}
+              {new Date(
+                job.screening_approved_at
+              ).toLocaleString()}
+            </p>
+          ) : (
+            <p>
+              <strong>Approval required</strong>
+            </p>
+          )}
+
+          {draft !== null && (
+            <p className="muted">
+              Save or discard your changes before proceeding.
+            </p>
+          )}
+
+          {!screeningApproved && (
+            <button
+              type="button"
+              className="btn"
+              disabled={!canTransition}
+              onClick={() => transition(false)}
+            >
+              Approve screening questionnaire
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn"
+            disabled={
+              !canTransition || !screeningApproved
+            }
+            onClick={() => transition(true)}
+          >
+            Activate requisition
+          </button>
+        </div>
+      )}
+
 
       {notice && (
         <p role="status">{notice}</p>

@@ -253,6 +253,54 @@ def cloud(method, path, token=None, **kwargs):
                 response.status_code,
                 messages[response.status_code],
             )
+
+    if (
+        path in (
+            "/rest/v1/rpc/approve_screening_questionnaire",
+            "/rest/v1/rpc/activate_requisition",
+        )
+        and response.status_code in (401, 404, 409, 422)
+    ):
+        try:
+            error_body = response.json()
+
+        except ValueError:
+            error_body = None
+
+        if (
+            isinstance(error_body, dict)
+            and error_body.get("code")
+            == f"PT{response.status_code}"
+        ):
+            messages = {
+                401: "Authentication required.",
+                404: "Requisition unavailable.",
+                409: "Requisition changed. Review it again.",
+                422: "Invalid revision.",
+            }
+
+            detail = messages[response.status_code]
+
+            if response.status_code == 409:
+                message = error_body.get("message")
+
+                if message in (
+                    "Only draft requisitions can be edited.",
+                    "Only draft requisitions can be activated.",
+                    "Competency framework changed.",
+                    "Screening questionnaire changed.",
+                    "Approve the competency framework first.",
+                    "Save a current screening questionnaire first.",
+                    "Screening questionnaire requires review.",
+                    "Approve the screening questionnaire first.",
+                ):
+                    detail = message
+
+            raise HTTPException(
+                response.status_code,
+                detail,
+            )
+
     if response.status_code == 409:
         raise HTTPException(409, "The record conflicts with an existing entry.")
     if response.status_code in (401,403,429):
@@ -1349,6 +1397,373 @@ def save_job_screening_questionnaire(
         )
 
     return record
+
+class ScreeningTransitionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_competency_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )
+
+    expected_screening_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )
+
+
+def valid_approval_timestamp(value):
+    from datetime import datetime
+
+    if not isinstance(value, str) or not value:
+        return False
+
+    try:
+        parsed = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
+
+        return (
+            parsed.tzinfo is not None
+            and parsed.utcoffset() is not None
+        )
+
+    except (ValueError, OverflowError):
+        return False
+
+
+def require_current_screening_record(record, owner):
+    if (
+        not valid_approval_timestamp(
+            record.get("competency_approved_at")
+        )
+        or record.get("competency_approved_by") != owner
+    ):
+        raise HTTPException(
+            409,
+            "Approve the competency framework first.",
+        )
+
+    try:
+        framework = CompetencyFramework.model_validate(
+            record.get("competency_framework")
+        )
+
+    except ValidationError as exc:
+        raise HTTPException(
+            409,
+            "Approve the competency framework first.",
+        ) from exc
+
+    revision = record.get("screening_revision")
+    source = record.get("screening_competency_revision")
+
+    if (
+        type(revision) is not int
+        or revision <= 0
+        or type(source) is not int
+        or source != record.get("competency_revision")
+        or record.get("screening_questionnaire") is None
+    ):
+        raise HTTPException(
+            409,
+            "Save a current screening questionnaire first.",
+        )
+
+    try:
+        questionnaire = ScreeningQuestionnaire.model_validate(
+            record.get("screening_questionnaire")
+        )
+
+        validate_questionnaire_for_framework(
+            questionnaire,
+            framework,
+        )
+
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(
+            409,
+            "Screening questionnaire requires review.",
+        ) from exc
+
+
+def is_screening_approved_record(record, owner):
+    return (
+        valid_approval_timestamp(
+            record.get("screening_approved_at")
+        )
+        and record.get("screening_approved_by") == owner
+    )
+
+
+def transition_local_screening(
+    client_id: UUID,
+    job_id: UUID,
+    owner: str,
+    data: ScreeningTransitionRequest,
+    activate: bool,
+):
+    from datetime import datetime, timezone
+
+    with closing(connect()) as db:
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+
+                row = db.execute(
+                    """
+                    SELECT *
+                    FROM talent_roles
+                    WHERE id = ?
+                    AND client_id = ?
+                    AND owner_id = ?
+                    """,
+                    (
+                        str(job_id),
+                        str(client_id),
+                        owner,
+                    ),
+                ).fetchone()
+
+                if row is None:
+                    raise HTTPException(
+                        404,
+                        "Requisition unavailable.",
+                    )
+
+                record = decode_sqlite_record(row)
+
+                if not activate and record["status"] != "Draft":
+                    raise HTTPException(
+                        409,
+                        "Only draft requisitions can be edited.",
+                    )
+
+                if (
+                    record["competency_revision"]
+                    != data.expected_competency_revision
+                ):
+                    raise HTTPException(
+                        409,
+                        "Competency framework changed.",
+                    )
+
+                if (
+                    record["screening_revision"]
+                    != data.expected_screening_revision
+                ):
+                    raise HTTPException(
+                        409,
+                        "Screening questionnaire changed.",
+                    )
+
+                require_current_screening_record(
+                    record,
+                    owner,
+                )
+
+                approved = is_screening_approved_record(
+                    record,
+                    owner,
+                )
+
+                if activate:
+                    if not approved:
+                        raise HTTPException(
+                            409,
+                            "Approve the screening questionnaire first.",
+                        )
+
+                    if record["status"] == "Active":
+                        return record
+
+                    if record["status"] != "Draft":
+                        raise HTTPException(
+                            409,
+                            "Only draft requisitions can be activated.",
+                        )
+
+                    assignments = "status = 'Active'"
+                    parameters = ()
+
+                else:
+                    if approved:
+                        return record
+
+                    assignments = (
+                        "screening_approved_at = ?, "
+                        "screening_approved_by = ?"
+                    )
+
+                    parameters = (
+                        datetime.now(timezone.utc).isoformat(),
+                        owner,
+                    )
+
+                updated = db.execute(
+                    "UPDATE talent_roles SET " + assignments +
+                    """
+                    WHERE id = ?
+                    AND client_id = ?
+                    AND owner_id = ?
+                    AND status = 'Draft'
+                    AND competency_revision = ?
+                    AND screening_revision = ?
+                    RETURNING *
+                    """,
+                    parameters + (
+                        str(job_id),
+                        str(client_id),
+                        owner,
+                        data.expected_competency_revision,
+                        data.expected_screening_revision,
+                    ),
+                ).fetchone()
+
+                if updated is None:
+                    raise HTTPException(
+                        409,
+                        "Requisition changed. Review it again.",
+                    )
+
+                return decode_sqlite_record(updated)
+
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(
+                409,
+                "Requisition transition could not be completed.",
+            ) from exc
+
+        except sqlite3.OperationalError as exc:
+            raise HTTPException(
+                503,
+                "Local database unavailable.",
+            ) from exc
+
+
+def transition_job_screening(
+    client_id: UUID,
+    job_id: UUID,
+    data: ScreeningTransitionRequest,
+    user,
+    activate: bool,
+):
+    client_access(client_id, user)
+
+    owner, token = user
+
+    if LOCAL:
+        return transition_local_screening(
+            client_id,
+            job_id,
+            owner,
+            data,
+            activate,
+        )
+
+    rpc = (
+        "activate_requisition"
+        if activate
+        else "approve_screening_questionnaire"
+    )
+
+    result = cloud(
+        "POST",
+        "/rest/v1/rpc/" + rpc,
+        token,
+        json={
+            "p_client_id": str(client_id),
+            "p_job_id": str(job_id),
+            "p_expected_competency_revision":
+                data.expected_competency_revision,
+            "p_expected_screening_revision":
+                data.expected_screening_revision,
+        },
+    )
+
+    if (
+        not isinstance(result, list)
+        or len(result) != 1
+        or not isinstance(result[0], dict)
+    ):
+        raise HTTPException(
+            502,
+            "Upstream returned an invalid requisition.",
+        )
+
+    record = result[0]
+
+    expected_status = "Active" if activate else "Draft"
+
+    if (
+        record.get("id") != str(job_id)
+        or record.get("client_id") != str(client_id)
+        or record.get("owner_id") != owner
+        or record.get("status") != expected_status
+        or type(record.get("competency_revision")) is not int
+        or record["competency_revision"]
+            != data.expected_competency_revision
+        or type(record.get("screening_revision")) is not int
+        or record["screening_revision"]
+            != data.expected_screening_revision
+        or not is_screening_approved_record(record, owner)
+    ):
+        raise HTTPException(
+            502,
+            "Upstream returned invalid approval metadata.",
+        )
+
+    try:
+        require_current_screening_record(record, owner)
+
+    except HTTPException as exc:
+        raise HTTPException(
+            502,
+            "Upstream returned an invalid screening questionnaire.",
+        ) from exc
+
+    return record
+
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}"
+    "/screening-questionnaire/approve"
+)
+def approve_job_screening_questionnaire(
+    client_id: UUID,
+    job_id: UUID,
+    data: ScreeningTransitionRequest,
+    user=Depends(identity),
+):
+    return transition_job_screening(
+        client_id,
+        job_id,
+        data,
+        user,
+        activate=False,
+    )
+
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}/activate"
+)
+def activate_job_requisition(
+    client_id: UUID,
+    job_id: UUID,
+    data: ScreeningTransitionRequest,
+    user=Depends(identity),
+):
+    return transition_job_screening(
+        client_id,
+        job_id,
+        data,
+        user,
+        activate=True,
+    )
+
+
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")

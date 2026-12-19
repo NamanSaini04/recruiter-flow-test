@@ -74,7 +74,8 @@ target_start_date TEXT,
 number_of_openings INTEGER CHECK (
     number_of_openings BETWEEN 1 AND 2147483647
 ),
-    status TEXT NOT NULL DEFAULT 'Draft' CHECK (status = 'Draft'),
+    status TEXT NOT NULL DEFAULT 'Draft'
+    CHECK (status IN ('Draft', 'Active')),
     CHECK (salary_max >= salary_min),
     FOREIGN KEY (client_id, owner_id)
         REFERENCES talent_clients(id, owner_id) ON DELETE CASCADE
