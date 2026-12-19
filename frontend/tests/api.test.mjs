@@ -426,3 +426,438 @@ test("Excessive requirement counts are rejected", async () => {
     /30 requirements/
   );
 });
+
+function sampleScreeningQuestionnaire() {
+  return {
+    questions: [
+      {
+        competency_name: "Python",
+        question: "Describe a Python project.",
+        evaluation_guidance:
+          "Look for practical programming evidence.",
+      },
+      {
+        competency_name: "SQL",
+        question: "Describe your SQL experience.",
+        evaluation_guidance:
+          "Look for database querying evidence.",
+      },
+    ],
+  };
+}
+
+
+function savedScreeningRecord(overrides = {}) {
+  return {
+    id: "job-id",
+    client_id: "client-id",
+    owner_id: "owner-id",
+    status: "Draft",
+    competency_revision: 3,
+    competency_approved_at: "2026-12-19T10:00:00Z",
+    competency_approved_by: "owner-id",
+    screening_questionnaire:
+      sampleScreeningQuestionnaire(),
+    screening_competency_revision: 3,
+    screening_revision: 1,
+    screening_approved_at: null,
+    screening_approved_by: null,
+    ...overrides,
+  };
+}
+
+
+test("screening preparation trims values without mutation", async () => {
+  const { prepareScreeningQuestionnaire } = await api();
+
+  const source = sampleScreeningQuestionnaire();
+
+  source.questions[0].question =
+    "  Describe a Python project.  ";
+
+  const result = prepareScreeningQuestionnaire(source);
+
+  assert.equal(
+    result.questions[0].question,
+    "Describe a Python project."
+  );
+
+  assert.equal(
+    source.questions[0].question,
+    "  Describe a Python project.  "
+  );
+});
+
+
+const invalidScreeningQuestionnaires = [
+  null,
+
+  [],
+
+  { questions: [] },
+
+  {
+    questions: Array.from(
+      { length: 21 },
+      (_, i) => ({
+        competency_name: "Python",
+        question: `Question ${i}`,
+        evaluation_guidance: "Check practical skills.",
+      })
+    ),
+  },
+
+  {
+    ...sampleScreeningQuestionnaire(),
+    approved: true,
+  },
+
+  {
+    questions: [
+      {
+        competency_name: "Python",
+        question: 123,
+        evaluation_guidance: "Check skills.",
+      },
+    ],
+  },
+
+  {
+    questions: [
+      {
+        competency_name: "Python",
+        question: " ",
+        evaluation_guidance: "Check skills.",
+      },
+    ],
+  },
+
+  {
+    questions: [
+      {
+        competency_name: "Python",
+        question: "x".repeat(501),
+        evaluation_guidance: "Check skills.",
+      },
+    ],
+  },
+
+  {
+    questions: [
+      {
+        competency_name: "Python",
+        question: "Describe your experience.",
+        evaluation_guidance: "Check skills.",
+      },
+      {
+        competency_name: "SQL",
+        question: "DESCRIBE  YOUR EXPERIENCE.",
+        evaluation_guidance: "Check skills.",
+      },
+    ],
+  },
+];
+
+
+for (
+  const [index, value]
+  of invalidScreeningQuestionnaires.entries()
+) {
+  test(`invalid screening questionnaire ${index} rejected`, async () => {
+    const { prepareScreeningQuestionnaire } = await api();
+
+    assert.throws(
+      () => prepareScreeningQuestionnaire(value)
+    );
+  });
+}
+
+
+test("screening generation sends correct request", async () => {
+  const { generateScreeningQuestionnaire } = await api();
+
+  const expected = {
+    competency_revision: 3,
+    questionnaire: sampleScreeningQuestionnaire(),
+  };
+
+  const fetch = fakeFetch(json(expected));
+
+  const result = await generateScreeningQuestionnaire(
+    "client-id",
+    "job-id",
+    3,
+    "test-token"
+  );
+
+  assert.deepEqual(result, expected);
+
+  const [url, options] =
+    fetch.mock.calls[0].arguments;
+
+  assert.equal(
+    url,
+    "/clients/client-id/jobs/job-id/screening-questionnaire/generate"
+  );
+
+  assert.equal(options.method, "POST");
+
+  assert.equal(
+    options.headers.Authorization,
+    "Bearer test-token"
+  );
+
+  assert.deepEqual(
+    JSON.parse(options.body),
+    { expected_revision: 3 }
+  );
+});
+
+
+const invalidGenerationResponses = [
+  null,
+
+  {
+    competency_revision: 4,
+    questionnaire: sampleScreeningQuestionnaire(),
+  },
+
+  {
+    competency_revision: 3,
+    questionnaire: { questions: [] },
+  },
+];
+
+
+for (
+  const [index, value]
+  of invalidGenerationResponses.entries()
+) {
+  test(`invalid screening generation response ${index}`, async () => {
+    const { generateScreeningQuestionnaire } = await api();
+
+    fakeFetch(json(value));
+
+    await assert.rejects(
+      () => generateScreeningQuestionnaire(
+        "client-id",
+        "job-id",
+        3,
+        "test-token"
+      )
+    );
+  });
+}
+
+
+for (const revision of [-1, 1.5, true, 2147483648]) {
+  test(`invalid screening revision ${revision} rejected`, async () => {
+    const {
+      generateScreeningQuestionnaire,
+      saveScreeningQuestionnaire,
+    } = await api();
+
+    const fetch = fakeFetch(
+      json(savedScreeningRecord())
+    );
+
+    await assert.rejects(
+      () => generateScreeningQuestionnaire(
+        "client-id",
+        "job-id",
+        revision,
+        "test-token"
+      )
+    );
+
+    await assert.rejects(
+      () => saveScreeningQuestionnaire(
+        "client-id",
+        "job-id",
+        3,
+        revision,
+        sampleScreeningQuestionnaire(),
+        "test-token"
+      )
+    );
+
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+}
+
+
+test("screening requires requisition and token", async () => {
+  const {
+    generateScreeningQuestionnaire,
+    saveScreeningQuestionnaire,
+  } = await api();
+
+  const fetch = fakeFetch(
+    json(savedScreeningRecord())
+  );
+
+  await assert.rejects(
+    () => generateScreeningQuestionnaire(
+      "",
+      "job-id",
+      3,
+      "test-token"
+    )
+  );
+
+  await assert.rejects(
+    () => saveScreeningQuestionnaire(
+      "client-id",
+      "job-id",
+      3,
+      0,
+      sampleScreeningQuestionnaire(),
+      ""
+    )
+  );
+
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("screening save sends both revisions and questionnaire", async () => {
+  const { saveScreeningQuestionnaire } = await api();
+
+  const expected = savedScreeningRecord();
+
+  const fetch = fakeFetch(json(expected));
+
+  const questionnaire = sampleScreeningQuestionnaire();
+
+  const result = await saveScreeningQuestionnaire(
+    "client-id",
+    "job-id",
+    3,
+    0,
+    questionnaire,
+    "test-token"
+  );
+
+  assert.deepEqual(result, expected);
+
+  const [url, options] =
+    fetch.mock.calls[0].arguments;
+
+  assert.equal(
+    url,
+    "/clients/client-id/jobs/job-id/screening-questionnaire/save"
+  );
+
+  assert.equal(options.method, "POST");
+
+  assert.equal(
+    options.headers.Authorization,
+    "Bearer test-token"
+  );
+
+  assert.deepEqual(
+    JSON.parse(options.body),
+    {
+      expected_competency_revision: 3,
+      expected_screening_revision: 0,
+      questionnaire,
+    }
+  );
+});
+
+
+test("screening unchanged save accepts same revision", async () => {
+  const { saveScreeningQuestionnaire } = await api();
+
+  fakeFetch(json(savedScreeningRecord()));
+
+  const result = await saveScreeningQuestionnaire(
+    "client-id",
+    "job-id",
+    3,
+    1,
+    sampleScreeningQuestionnaire(),
+    "test-token"
+  );
+
+  assert.equal(result.screening_revision, 1);
+});
+
+
+const invalidScreeningSaveResponses = [
+  savedScreeningRecord({ id: "wrong-job" }),
+
+  savedScreeningRecord({ client_id: "wrong-client" }),
+
+  savedScreeningRecord({
+    screening_competency_revision: 2,
+  }),
+
+  savedScreeningRecord({
+    screening_revision: 99,
+  }),
+
+  savedScreeningRecord({
+    screening_questionnaire: null,
+  }),
+
+  savedScreeningRecord({
+    competency_approved_by: "wrong-owner",
+  }),
+
+  savedScreeningRecord({
+    screening_approved_at: "2026-12-19T10:00:00Z",
+    screening_approved_by: "owner-id",
+  }),
+];
+
+
+for (
+  const [index, value]
+  of invalidScreeningSaveResponses.entries()
+) {
+  test(`invalid screening save response ${index}`, async () => {
+    const { saveScreeningQuestionnaire } = await api();
+
+    fakeFetch(json(value));
+
+    await assert.rejects(
+      () => saveScreeningQuestionnaire(
+        "client-id",
+        "job-id",
+        3,
+        0,
+        sampleScreeningQuestionnaire(),
+        "test-token"
+      )
+    );
+  });
+}
+
+
+for (const status of [401, 404, 409, 422, 503]) {
+  test(`screening preserves HTTP ${status}`, async () => {
+    const { saveScreeningQuestionnaire } = await api();
+
+    fakeFetch(
+      json(
+        { detail: "Screening request failed." },
+        status
+      )
+    );
+
+    await assert.rejects(
+      () => saveScreeningQuestionnaire(
+        "client-id",
+        "job-id",
+        3,
+        0,
+        sampleScreeningQuestionnaire(),
+        "test-token"
+      ),
+      (error) =>
+        error.status === status &&
+        error.message === "Screening request failed."
+    );
+  });
+}

@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { Brand } from "../../components/Brand";
 import { CompetencyEditor } from "../../components/CompetencyEditor";
+import { ScreeningQuestionnaireEditor } from "../../components/ScreeningQuestionnaireEditor";
 
 import {
   invitedStaging,
@@ -835,6 +836,33 @@ if (
     )}
   </div>
 </div>
+)}
+{job.status === "Draft" && (
+  <ScreeningQuestionnaireEditor
+    key={job.id}
+    job={job}
+    token={token}
+    approved={isCompetencyApproved(job)}
+    disabled={
+      busy ||
+      editingJob !== null ||
+      job.client_id !== selected
+    }
+    onBusyChange={setBusy}
+    onAuthError={report}
+    onSaved={(item) =>
+      setJobs((list) =>
+        Array.isArray(list)
+          ? list.map((current) =>
+              current.id === item.id &&
+              current.client_id === item.client_id
+                ? item
+                : current
+            )
+          : list
+      )
+    }
+  />
 )}
     </details>
   )}

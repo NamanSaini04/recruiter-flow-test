@@ -384,3 +384,256 @@ export async function approveCompetencyFramework(
     ),
   };
 }
+
+function validScreeningRevision(value) {
+  return (
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 2147483647
+  );
+}
+
+
+export function prepareScreeningQuestionnaire(questionnaire) {
+  if (
+    !questionnaire ||
+    typeof questionnaire !== "object" ||
+    Array.isArray(questionnaire) ||
+    Object.keys(questionnaire).length !== 1 ||
+    !Array.isArray(questionnaire.questions)
+  ) {
+    throw new Error("Invalid screening questionnaire.");
+  }
+
+  if (
+    questionnaire.questions.length < 1 ||
+    questionnaire.questions.length > 20
+  ) {
+    throw new Error(
+      "A questionnaire must contain 1 to 20 questions."
+    );
+  }
+
+  const seen = new Set();
+
+  const questions = questionnaire.questions.map((item) => {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      Array.isArray(item) ||
+      Object.keys(item).length !== 3 ||
+      typeof item.competency_name !== "string" ||
+      typeof item.question !== "string" ||
+      typeof item.evaluation_guidance !== "string"
+    ) {
+      throw new Error("Invalid screening question.");
+    }
+
+    const competency_name = item.competency_name.trim();
+    const question = item.question.trim();
+    const evaluation_guidance =
+      item.evaluation_guidance.trim();
+
+    if (
+      !competency_name ||
+      Array.from(competency_name).length > 120 ||
+      !question ||
+      Array.from(question).length > 500 ||
+      !evaluation_guidance ||
+      Array.from(evaluation_guidance).length > 1000
+    ) {
+      throw new Error(
+        "Complete all screening question fields within their limits."
+      );
+    }
+
+    const normalized = question
+      .replace(/\s+/gu, " ")
+      .toLowerCase();
+
+    if (seen.has(normalized)) {
+      throw new Error(
+        "Duplicate screening questions are not allowed."
+      );
+    }
+
+    seen.add(normalized);
+
+    return {
+      competency_name,
+      question,
+      evaluation_guidance,
+    };
+  });
+
+  return { questions };
+}
+
+
+export async function generateScreeningQuestionnaire(
+  clientId,
+  jobId,
+  expectedRevision,
+  token
+) {
+  if (!clientId || !jobId || !token) {
+    throw new Error(
+      "Select a saved requisition and sign in first."
+    );
+  }
+
+  if (!validScreeningRevision(expectedRevision)) {
+    throw new Error(
+      "Invalid competency revision. Refresh the requisition."
+    );
+  }
+
+  const result = await request(
+    "/clients/" +
+      encodeURIComponent(clientId) +
+      "/jobs/" +
+      encodeURIComponent(jobId) +
+      "/screening-questionnaire/generate",
+    {
+      token,
+      method: "POST",
+      body: {
+        expected_revision: expectedRevision,
+      },
+    }
+  );
+
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    result.competency_revision !== expectedRevision
+  ) {
+    throw new Error(
+      "Invalid screening generation response."
+    );
+  }
+
+  return {
+    competency_revision: result.competency_revision,
+    questionnaire: prepareScreeningQuestionnaire(
+      result.questionnaire
+    ),
+  };
+}
+
+
+export async function saveScreeningQuestionnaire(
+  clientId,
+  jobId,
+  expectedCompetencyRevision,
+  expectedScreeningRevision,
+  questionnaire,
+  token
+) {
+  if (!clientId || !jobId || !token) {
+    throw new Error(
+      "Select a saved requisition and sign in first."
+    );
+  }
+
+  if (
+    !validScreeningRevision(expectedCompetencyRevision) ||
+    !validScreeningRevision(expectedScreeningRevision)
+  ) {
+    throw new Error(
+      "Invalid revision. Refresh the requisition."
+    );
+  }
+
+  const prepared = prepareScreeningQuestionnaire(
+    questionnaire
+  );
+
+  const result = await request(
+    "/clients/" +
+      encodeURIComponent(clientId) +
+      "/jobs/" +
+      encodeURIComponent(jobId) +
+      "/screening-questionnaire/save",
+    {
+      token,
+      method: "POST",
+      body: {
+        expected_competency_revision:
+          expectedCompetencyRevision,
+        expected_screening_revision:
+          expectedScreeningRevision,
+        questionnaire: prepared,
+      },
+    }
+  );
+
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    result.id !== jobId ||
+    result.client_id !== clientId ||
+    result.status !== "Draft" ||
+    result.competency_revision !==
+      expectedCompetencyRevision ||
+    result.screening_competency_revision !==
+      expectedCompetencyRevision ||
+    !validScreeningRevision(result.screening_revision) ||
+    result.screening_revision === 0 ||
+    ![
+      expectedScreeningRevision,
+      expectedScreeningRevision + 1,
+    ].includes(result.screening_revision) ||
+    typeof result.owner_id !== "string" ||
+    !result.owner_id ||
+    result.competency_approved_by !== result.owner_id ||
+    typeof result.competency_approved_at !== "string" ||
+    !Number.isFinite(
+      Date.parse(result.competency_approved_at)
+    )
+  ) {
+    throw new Error(
+      "Invalid screening save response."
+    );
+  }
+
+  const saved = prepareScreeningQuestionnaire(
+    result.screening_questionnaire
+  );
+
+  if (
+    JSON.stringify(saved) !== JSON.stringify(prepared)
+  ) {
+    throw new Error(
+      "The saved questionnaire does not match your changes."
+    );
+  }
+
+  const approvedAt = result.screening_approved_at;
+  const approvedBy = result.screening_approved_by;
+
+  const unapproved =
+    approvedAt === null && approvedBy === null;
+
+  const validApproval =
+    typeof approvedAt === "string" &&
+    Number.isFinite(Date.parse(approvedAt)) &&
+    approvedBy === result.owner_id;
+
+  if (
+    (!unapproved && !validApproval) ||
+    (
+      result.screening_revision >
+        expectedScreeningRevision &&
+      !unapproved
+    )
+  ) {
+    throw new Error(
+      "Invalid screening approval information."
+    );
+  }
+
+  return result;
+}
