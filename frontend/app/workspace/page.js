@@ -12,6 +12,7 @@ import {
   prepareJDRequirements,
   generateCompetencies,
   prepareCompetencyFramework,
+  approveCompetencyFramework,
 } from "../../components/api";
 
 export default function Workspace() {
@@ -301,6 +302,129 @@ async function generateJobCompetencies(event) {
     setBusy(false);
   }
 }
+  function hasValidCompetencyRevision(job) {
+    return (
+      Number.isInteger(job.competency_revision) &&
+      job.competency_revision >= 0 &&
+      job.competency_revision <= 2147483647
+    );
+  }
+
+  function isCompetencyApproved(job) {
+    return (
+      hasValidCompetencyRevision(job) &&
+      typeof job.competency_approved_by === "string" &&
+      job.competency_approved_by.length > 0 &&
+      typeof job.competency_approved_at === "string" &&
+      Number.isFinite(Date.parse(job.competency_approved_at))
+    );
+  }
+
+  async function approveSavedFramework(job) {
+    if (
+      busy ||
+      editingJob !== null ||
+      !token ||
+      !selected ||
+      job.client_id !== selected ||
+      job.status !== "Draft" ||
+      isCompetencyApproved(job) ||
+      !hasValidCompetencyRevision(job) ||
+      !job.competency_framework?.competencies?.length
+    ) {
+      return;
+    }
+
+    if (
+      !window.confirm(
+        "Approve the saved competency framework for " +
+          job.title +
+          "?"
+      )
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    say("");
+    setError(false);
+
+    try {
+      const item = await approveCompetencyFramework(
+        selected,
+        job.id,
+        job.competency_revision,
+        token
+      );
+
+      setJobs((list) =>
+        Array.isArray(list)
+          ? list.map((current) =>
+              current.id === item.id &&
+              current.client_id === item.client_id
+                ? item
+                : current
+            )
+          : list
+      );
+
+      say("Competency framework approved successfully.");
+    } catch (err) {
+      if (err.status === 409) {
+        try {
+          const latest = await request(
+            "/clients/" +
+              encodeURIComponent(selected) +
+              "/jobs",
+            { token }
+          );
+
+          if (!Array.isArray(latest)) {
+            throw new Error("Unexpected requisition response.");
+          }
+
+          const refreshed = latest.find(
+            (item) =>
+              item.id === job.id &&
+              item.client_id === selected
+          );
+
+          setJobs((list) =>
+            Array.isArray(list)
+              ? list.flatMap((current) =>
+                  current.id === job.id &&
+                  current.client_id === selected
+                    ? refreshed
+                      ? [refreshed]
+                      : []
+                    : [current]
+                ).sort((a, b) =>
+                  a.title.localeCompare(b.title)
+                )
+              : list
+          );
+
+          setError(true);
+          say(
+            "Approval was not completed. Review the refreshed requisition before trying again."
+          );
+        } catch (refreshError) {
+          if (refreshError.status === 401) {
+            report(refreshError);
+          } else {
+            setError(true);
+            say(
+              "Approval was not confirmed. Refresh the workspace and review the framework."
+            );
+          }
+        }
+      } else {
+        report(err);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event, action) {
     event.preventDefault();
@@ -677,7 +801,40 @@ if (
         )}%
       </strong>
     </p>
+      <div className="competency-approval">
+    {isCompetencyApproved(job) ? (
+      <p>
+        <strong>Approved</strong>
+        {" — "}
+        {new Date(
+          job.competency_approved_at
+        ).toLocaleString()}
+      </p>
+    ) : (
+      <>
+        <p>
+          <strong>Approval required</strong>
+        </p>
+
+        {job.status === "Draft" && (
+          <button
+            type="button"
+            className="btn"
+            disabled={
+              busy ||
+              editingJob !== null ||
+              !hasValidCompetencyRevision(job) ||
+              job.client_id !== selected
+            }
+            onClick={() => approveSavedFramework(job)}
+          >
+            Approve competency framework
+          </button>
+        )}
+      </>
+    )}
   </div>
+</div>
 )}
     </details>
   )}

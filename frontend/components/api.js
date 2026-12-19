@@ -321,3 +321,66 @@ export function prepareCompetencyFramework(rows) {
   });
 }
 
+export async function approveCompetencyFramework(
+  clientId,
+  jobId,
+  expectedRevision,
+  token
+) {
+  if (!clientId || !jobId || !token) {
+    throw new Error(
+      "Select a saved requisition and sign in first."
+    );
+  }
+
+  if (
+    !Number.isInteger(expectedRevision) ||
+    expectedRevision < 0 ||
+    expectedRevision > 2147483647
+  ) {
+    throw new Error(
+      "Invalid competency revision. Refresh the requisition."
+    );
+  }
+
+  const result = await request(
+    "/clients/" +
+      encodeURIComponent(clientId) +
+      "/jobs/" +
+      encodeURIComponent(jobId) +
+      "/competencies/approve",
+    {
+      token,
+      method: "POST",
+      body: {
+        expected_revision: expectedRevision,
+      },
+    }
+  );
+
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    result.id !== jobId ||
+    result.client_id !== clientId ||
+    result.status !== "Draft" ||
+    result.competency_revision !== expectedRevision ||
+    typeof result.owner_id !== "string" ||
+    !result.owner_id ||
+    result.competency_approved_by !== result.owner_id ||
+    typeof result.competency_approved_at !== "string" ||
+    !Number.isFinite(Date.parse(result.competency_approved_at))
+  ) {
+    throw new Error(
+      "Unexpected competency approval response."
+    );
+  }
+
+  return {
+    ...result,
+    competency_framework: validateCompetencyFramework(
+      result.competency_framework
+    ),
+  };
+}

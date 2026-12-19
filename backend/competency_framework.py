@@ -94,3 +94,12 @@ def allocate_equal_weights(count: int) -> list[int]:
         base_weight + (1 if i < remainder else 0)
         for i in range(count)
     ]
+
+class CompetencyApprovalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )

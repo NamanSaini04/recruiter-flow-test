@@ -7,7 +7,8 @@ import json
 from contextlib import closing
 from pathlib import Path
 from uuid import UUID, uuid4
-
+from datetime import datetime, timezone
+from competency_framework import CompetencyApprovalInput
 import httpx
 import jwt
 from fastapi import File, UploadFile
@@ -178,6 +179,44 @@ def cloud(method, path, token=None, **kwargs):
             raise HTTPException(502, "Upstream response was not valid JSON.")
     if response.status_code in (400,401,403) and path.startswith("/auth/"):
         raise HTTPException(401, "Sign in again or check your credentials.")
+
+    if (
+        path == "/rest/v1/rpc/approve_competency_framework"
+        and response.status_code in (401, 404, 409, 422)
+    ):
+        try:
+            error_body = response.json()
+        except ValueError:
+            error_body = None
+
+        if (
+            isinstance(error_body, dict)
+            and error_body.get("code")
+            == f"PT{response.status_code}"
+        ):
+            messages = {
+                401: "Authentication required.",
+                404: "Requisition unavailable.",
+                409: "Approval unavailable. Review the saved framework again.",
+                422: "Invalid competency revision.",
+            }
+
+            detail = messages[response.status_code]
+
+            if response.status_code == 409:
+                message = error_body.get("message")
+
+                if message in (
+                    "Only draft requisitions can be approved.",
+                    "Framework changed. Review it again.",
+                    "A valid competency framework is required.",
+                ):
+                    detail = message
+
+            raise HTTPException(
+                response.status_code,
+                detail,
+            )
     if response.status_code == 409:
         raise HTTPException(409, "The record conflicts with an existing entry.")
     if response.status_code in (401,403,429):
@@ -321,6 +360,12 @@ def insert(table, user, fields):
                 409,
                 "The record conflicts with an existing entry.",
             )
+    if table == "talent_roles":
+        record.update({
+            "competency_approved_at": None,
+            "competency_approved_by": None,
+            "competency_revision": 0,
+        })
 
     return record
 
@@ -350,6 +395,8 @@ def jobs(client_id: UUID, user=Depends(identity)):
         {"client_id": str(client_id)},
         "id,client_id,title,location,status,"
         "job_description,jd_requirements,competency_framework,hiring_manager_notes,"
+        "competency_approved_at,competency_approved_by,"
+        "competency_revision,"
         "department,hiring_manager_name,hiring_manager_email,"
         "seniority_tier,salary_min,salary_max,"
         "salary_currency,salary_period,"
@@ -472,9 +519,17 @@ def update_job(
         return updated[0]
 
     stored_changes = encode_sqlite_record(changes)
-    assignments = ", ".join(
-        f"{key}=?" for key in changes
-    )
+    approval_sensitive_fields = {
+        "title",
+        "location",
+        "department",
+        "seniority_tier",
+        "employment_type",
+        "job_description",
+        "hiring_manager_notes",
+        "jd_requirements",
+        "competency_framework",
+    }
 
     where = " AND ".join(
         f"{key}=?" for key in match
@@ -483,6 +538,64 @@ def update_job(
     with closing(connect()) as db:
         try:
             with db:
+                db.execute("BEGIN IMMEDIATE")
+
+                locked_row = db.execute(
+                    f"SELECT * FROM talent_roles WHERE {where}",
+                    list(match.values()),
+                ).fetchone()
+
+                if locked_row is None:
+                    raise HTTPException(
+                        404, "Draft requisition unavailable."
+                    )
+
+                locked_current = decode_sqlite_record(locked_row)
+
+                merged = {
+                    key: locked_current.get(key)
+                    for key in allowed
+                }
+
+                merged.update(data)
+
+                try:
+                    validated = Role.model_validate(
+                        merged
+                    ).model_dump(mode="json")
+
+                except ValidationError as exc:
+                    raise HTTPException(
+                        422, "Invalid requisition details."
+                    ) from exc
+
+                local_changes = {
+                    key: validated[key]
+                    for key in data
+                }
+
+                relevant_change = any(
+                    key in approval_sensitive_fields
+                    and value != locked_current.get(key)
+                    for key, value in local_changes.items()
+                )
+
+                if relevant_change:
+                    local_changes.update({
+                        "competency_revision":
+                            locked_current["competency_revision"] + 1,
+                        "competency_approved_at": None,
+                        "competency_approved_by": None,
+                    })
+
+                stored_changes = encode_sqlite_record(
+                    local_changes
+                )
+
+                assignments = ", ".join(
+                    f"{key}=?" for key in stored_changes
+                )
+
                 updated = db.execute(
                     f"UPDATE talent_roles SET {assignments} "
                     f"WHERE {where} RETURNING *",
@@ -491,13 +604,179 @@ def update_job(
 
         except sqlite3.IntegrityError as exc:
             raise HTTPException(
-                409, "The update conflicts with an existing record."
+                409,
+                "The update conflicts with an existing record."
             ) from exc
 
     if not updated:
-        raise HTTPException(404, "Draft requisition unavailable.")
+        raise HTTPException(
+            404, "Draft requisition unavailable."
+        )
 
     return decode_sqlite_record(updated[0])
+
+    return decode_sqlite_record(updated[0])
+def approve_local_competency_framework(
+    client_id: UUID,
+    job_id: UUID,
+    owner: str,
+    expected_revision: int,
+):
+    with closing(connect()) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+
+            row = db.execute(
+                """
+                SELECT *
+                FROM talent_roles
+                WHERE id = ?
+                AND client_id = ?
+                AND owner_id = ?
+                """,
+                (str(job_id), str(client_id), owner),
+            ).fetchone()
+
+            if row is None:
+                raise HTTPException(
+                    404, "Requisition unavailable."
+                )
+
+            record = decode_sqlite_record(row)
+
+            if record["status"] != "Draft":
+                raise HTTPException(
+                    409,
+                    "Only draft requisitions can be approved."
+                )
+
+            if record["competency_revision"] != expected_revision:
+                raise HTTPException(
+                    409,
+                    "Framework changed. Review it again."
+                )
+
+            try:
+                CompetencyFramework.model_validate(
+                    record.get("competency_framework")
+                )
+
+            except ValidationError as exc:
+                raise HTTPException(
+                    409,
+                    "A valid competency framework is required."
+                ) from exc
+
+            if record["competency_approved_at"] is not None:
+                return record
+
+            approved_at = datetime.now(
+                timezone.utc
+            ).isoformat()
+
+            updated = db.execute(
+                """
+                UPDATE talent_roles
+                SET competency_approved_at = ?,
+                    competency_approved_by = ?
+                WHERE id = ?
+                AND client_id = ?
+                AND owner_id = ?
+                AND status = 'Draft'
+                AND competency_revision = ?
+                RETURNING *
+                """,
+                (
+                    approved_at,
+                    owner,
+                    str(job_id),
+                    str(client_id),
+                    owner,
+                    expected_revision,
+                ),
+            ).fetchone()
+
+            if updated is None:
+                raise HTTPException(
+                    409,
+                    "Framework changed. Review it again."
+                )
+
+            return decode_sqlite_record(updated)
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}/competencies/approve"
+)
+def approve_job_competencies(
+    client_id: UUID,
+    job_id: UUID,
+    data: CompetencyApprovalInput,
+    user=Depends(identity),
+):
+    client_access(client_id, user)
+
+    owner, token = user
+
+    if LOCAL:
+        return approve_local_competency_framework(
+            client_id,
+            job_id,
+            owner,
+            data.expected_revision,
+        )
+
+    approved = cloud(
+        "POST",
+        "/rest/v1/rpc/approve_competency_framework",
+        token,
+        json={
+            "p_client_id": str(client_id),
+            "p_job_id": str(job_id),
+            "p_expected_revision": data.expected_revision,
+        },
+    )
+
+    if (
+        not isinstance(approved, list)
+        or len(approved) != 1
+        or not isinstance(approved[0], dict)
+    ):
+        raise HTTPException(
+            502,
+            "Upstream did not return an approved requisition.",
+        )
+
+    record = approved[0]
+
+    if (
+        record.get("id") != str(job_id)
+        or record.get("client_id") != str(client_id)
+        or record.get("owner_id") != owner
+        or record.get("status") != "Draft"
+        or type(record.get("competency_revision")) is not int
+        or record["competency_revision"] != data.expected_revision
+        or record.get("competency_approved_by") != owner
+        or not isinstance(
+            record.get("competency_approved_at"), str
+        )
+        or not record["competency_approved_at"]
+    ):
+        raise HTTPException(
+            502,
+            "Upstream returned invalid approval metadata.",
+        )
+
+    try:
+        CompetencyFramework.model_validate(
+            record.get("competency_framework")
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            502,
+            "Upstream returned an invalid competency framework.",
+        ) from exc
+
+    return record
 
 @app.post("/clients/{client_id}/jd-text")
 def upload_jd(

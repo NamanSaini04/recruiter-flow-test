@@ -37,6 +37,10 @@ CREATE TABLE talent_roles (
     job_description TEXT,
     jd_requirements TEXT,
     competency_framework TEXT,
+    competency_approved_at TEXT,
+    competency_approved_by TEXT,
+    competency_revision INTEGER NOT NULL DEFAULT 0
+        CHECK (competency_revision >= 0),
     hiring_manager_notes TEXT,
     department TEXT,
     hiring_manager_name TEXT,

@@ -8,6 +8,7 @@ const {
   validateCompetencyFramework,
   prepareCompetencyFramework,
   generateCompetencies,
+  approveCompetencyFramework,
 } = await import("../components/api.js");
 
 function framework() {
@@ -254,3 +255,166 @@ test("rejects excessive AI-generated competencies", async (t) => {
     /Unexpected AI competency response/
   );
 });
+
+function approvedRecord() {
+  return {
+    id: "job-id",
+    client_id: "client-id",
+    owner_id: "owner-id",
+    status: "Draft",
+    competency_framework: framework(),
+    competency_revision: 0,
+    competency_approved_by: "owner-id",
+    competency_approved_at: "2026-12-19T10:00:00Z",
+  };
+}
+
+test("competency approval sends correct request", async (t) => {
+  const fetchMock = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url, options) => {
+      assert.equal(
+        url,
+        "http://127.0.0.1:8000/clients/client-id/jobs/job-id/competencies/approve"
+      );
+
+      assert.equal(options.method, "POST");
+      assert.equal(
+        options.headers.Authorization,
+        "Bearer test-token"
+      );
+
+      assert.deepEqual(JSON.parse(options.body), {
+        expected_revision: 0,
+      });
+
+      return jsonResponse(approvedRecord());
+    }
+  );
+
+  const result = await approveCompetencyFramework(
+    "client-id",
+    "job-id",
+    0,
+    "test-token"
+  );
+
+  assert.deepEqual(result, approvedRecord());
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
+const invalidApprovalRevisions = [
+  undefined,
+  null,
+  -1,
+  true,
+  "0",
+  2.5,
+  2147483648,
+];
+
+for (const [index, revision] of invalidApprovalRevisions.entries()) {
+  test(`invalid approval revision ${index} is rejected`, async (t) => {
+    const fetchMock = t.mock.method(
+      globalThis,
+      "fetch",
+      async () => jsonResponse(approvedRecord())
+    );
+
+    await assert.rejects(
+      () =>
+        approveCompetencyFramework(
+          "client-id",
+          "job-id",
+          revision,
+          "test-token"
+        ),
+      /Invalid competency revision/
+    );
+
+    assert.equal(fetchMock.mock.callCount(), 0);
+  });
+}
+
+const missingApprovalInputs = [
+  ["", "job-id", 0, "test-token"],
+  ["client-id", "", 0, "test-token"],
+  ["client-id", "job-id", 0, ""],
+];
+
+for (const [index, args] of missingApprovalInputs.entries()) {
+  test(`missing approval input ${index} is rejected`, async (t) => {
+    const fetchMock = t.mock.method(
+      globalThis,
+      "fetch",
+      async () => jsonResponse(approvedRecord())
+    );
+
+    await assert.rejects(
+      () => approveCompetencyFramework(...args)
+    );
+
+    assert.equal(fetchMock.mock.callCount(), 0);
+  });
+}
+
+const invalidApprovalResponses = [
+  null,
+  [],
+  {},
+  { ...approvedRecord(), id: "wrong-job" },
+  { ...approvedRecord(), client_id: "wrong-client" },
+  { ...approvedRecord(), status: "Active" },
+  { ...approvedRecord(), competency_revision: 1 },
+  { ...approvedRecord(), competency_approved_by: "wrong-owner" },
+  { ...approvedRecord(), competency_approved_at: "invalid-date" },
+  { ...approvedRecord(), competency_framework: null },
+];
+
+for (const [index, value] of invalidApprovalResponses.entries()) {
+  test(`invalid approval response ${index} is rejected`, async (t) => {
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () => jsonResponse(value)
+    );
+
+    await assert.rejects(
+      () =>
+        approveCompetencyFramework(
+          "client-id",
+          "job-id",
+          0,
+          "test-token"
+        )
+    );
+  });
+}
+
+for (const status of [401, 404, 409, 503]) {
+  test(`approval preserves HTTP ${status}`, async (t) => {
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        jsonResponse(
+          { detail: "Approval request failed." },
+          status
+        )
+    );
+
+    await assert.rejects(
+      () =>
+        approveCompetencyFramework(
+          "client-id",
+          "job-id",
+          0,
+          "test-token"
+        ),
+      (error) =>
+        error.status === status &&
+        error.message === "Approval request failed."
+    );
+  });
+}
