@@ -141,4 +141,9 @@ async def workspace():
     return FileResponse(WEB / "workspace.html")
 
 
+@app.get("/apply", include_in_schema=False)
+async def apply_page():
+    return FileResponse(WEB / "apply.html")
+
+
 app.mount("/", StaticFiles(directory=WEB, html=True), name="tester-frontend")
