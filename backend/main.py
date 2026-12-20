@@ -22,7 +22,15 @@ from screening_questionnaire import (
     ScreeningQuestionnaire,
     validate_questionnaire_for_framework,
 )
+from fastapi import Request
 
+from starlette.concurrency import run_in_threadpool
+
+from candidate_applications import (
+    candidate_service_headers,
+    parse_candidate_request,
+    upload_and_save_candidate,
+)
 from screening_generator import (
     ScreeningGenerationInput,
     ScreeningGenerationError,
@@ -48,6 +56,15 @@ from pydantic import (
     field_validator,
 )
 from typing import Annotated, Literal
+
+from fastapi import Query
+from pydantic import AwareDatetime
+from typing import Literal
+
+from candidate_applications import (
+    CandidateAnswer,
+    download_candidate_cv,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
@@ -2051,7 +2068,326 @@ def public_requisition(
     return requisition
 
 
+@app.post(
+    "/public/requisitions/{token}/applications",
+    status_code=202,
+)
+async def submit_candidate_application(
+    token: UUID,
+    request: Request,
+    response: Response,
+):
+    require_application_link_mode()
 
+    headers = candidate_service_headers()
+
+    requisition = await run_in_threadpool(
+        public_requisition,
+        token,
+        response,
+    )
+
+    submission, cv_bytes = await parse_candidate_request(
+        request
+    )
+
+    expected_ids = [
+        question.question_id
+        for question in requisition.questions
+    ]
+
+    received_ids = [
+        answer.question_id
+        for answer in submission.answers
+    ]
+
+    if received_ids != expected_ids:
+        raise HTTPException(
+            422,
+            "Answer every screening question in order.",
+        )
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return await run_in_threadpool(
+        upload_and_save_candidate,
+        BASE,
+        headers,
+        token,
+        submission,
+        cv_bytes,
+    )
+class CandidateApplicantResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    job_id: UUID
+
+    candidate_name: str = Field(
+        min_length=1,
+        max_length=160,
+    )
+
+    candidate_email: str = Field(
+        min_length=3,
+        max_length=320,
+    )
+
+    cv_size_bytes: int = Field(
+        strict=True,
+        ge=1,
+        le=5242880,
+    )
+
+    answers: list[CandidateAnswer] = Field(
+        min_length=1,
+        max_length=20,
+    )
+
+    screening_revision: int = Field(
+        strict=True,
+        ge=1,
+    )
+
+    status: Literal["Applied"]
+
+    submitted_at: AwareDatetime
+
+
+def require_owned_application_job(
+    client_id,
+    job_id,
+    user,
+):
+    require_application_link_mode()
+
+    client_access(client_id, user)
+
+    owner, token = user
+
+    result = cloud(
+        "GET",
+        "/rest/v1/talent_roles",
+        token,
+        params={
+            "select": (
+                "id,client_id,owner_id,"
+                "status,screening_revision"
+            ),
+            "id": f"eq.{job_id}",
+            "client_id": f"eq.{client_id}",
+            "owner_id": f"eq.{owner}",
+            "limit": "1",
+        },
+    )
+
+    if result == []:
+        raise HTTPException(
+            404,
+            "Requisition unavailable.",
+        )
+
+    if (
+        not isinstance(result, list)
+        or len(result) != 1
+        or not isinstance(result[0], dict)
+    ):
+        raise HTTPException(
+            502,
+            "Invalid requisition response.",
+        )
+
+    role = result[0]
+
+    if (
+        role.get("id") != str(job_id)
+        or role.get("client_id") != str(client_id)
+        or role.get("owner_id") != str(owner)
+    ):
+        raise HTTPException(
+            404,
+            "Requisition unavailable.",
+        )
+
+    if role.get("status") != "Active":
+        raise HTTPException(
+            409,
+            "Activate the requisition first.",
+        )
+
+    if (
+        type(role.get("screening_revision")) is not int
+        or role["screening_revision"] < 1
+    ):
+        raise HTTPException(
+            502,
+            "Invalid screening revision.",
+        )
+
+    return role, token
+
+
+@app.get(
+    "/clients/{client_id}/jobs/{job_id}/applications"
+)
+def list_job_applications(
+    client_id: UUID,
+    job_id: UUID,
+    response: Response,
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1000000),
+    user=Depends(identity),
+):
+    role, token = require_owned_application_job(
+        client_id,
+        job_id,
+        user,
+    )
+
+    records = cloud(
+        "GET",
+        "/rest/v1/talent_applications",
+        token,
+        params={
+            "select": (
+                "id,job_id,candidate_name,"
+                "candidate_email,cv_size_bytes,"
+                "answers,screening_revision,"
+                "status,submitted_at"
+            ),
+            "job_id": f"eq.{job_id}",
+            "order": "submitted_at.desc,id.desc",
+            "limit": str(limit + 1),
+            "offset": str(offset),
+        },
+    )
+
+    if (
+        not isinstance(records, list)
+        or len(records) > limit + 1
+    ):
+        raise HTTPException(
+            502,
+            "Invalid applicant response.",
+        )
+
+    try:
+        applicants = [
+            CandidateApplicantResponse.model_validate(
+                record
+            )
+            for record in records
+        ]
+
+    except ValidationError as exc:
+        raise HTTPException(
+            502,
+            "Invalid applicant data.",
+        ) from exc
+
+    for applicant in applicants:
+        if (
+            applicant.job_id != job_id
+            or applicant.screening_revision
+            != role["screening_revision"]
+        ):
+            raise HTTPException(
+                502,
+                "Invalid applicant metadata.",
+            )
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return {
+        "applications": applicants[:limit],
+        "has_more": len(applicants) > limit,
+    }
+
+@app.get(
+    "/clients/{client_id}/jobs/{job_id}/"
+    "applications/{application_id}/cv"
+)
+def download_job_application_cv(
+    client_id: UUID,
+    job_id: UUID,
+    application_id: UUID,
+    user=Depends(identity),
+):
+    _, token = require_owned_application_job(
+        client_id,
+        job_id,
+        user,
+    )
+
+    records = cloud(
+        "GET",
+        "/rest/v1/talent_applications",
+        token,
+        params={
+            "select": (
+                "id,job_id,cv_object_path,"
+                "cv_size_bytes"
+            ),
+            "id": f"eq.{application_id}",
+            "job_id": f"eq.{job_id}",
+            "limit": "1",
+        },
+    )
+
+    if records == []:
+        raise HTTPException(
+            404,
+            "Application unavailable.",
+        )
+
+    if (
+        not isinstance(records, list)
+        or len(records) != 1
+        or not isinstance(records[0], dict)
+    ):
+        raise HTTPException(
+            502,
+            "Invalid application response.",
+        )
+
+    record = records[0]
+
+    expected_path = f"{application_id}/cv.pdf"
+
+    size = record.get("cv_size_bytes")
+
+    if (
+        record.get("id") != str(application_id)
+        or record.get("job_id") != str(job_id)
+        or record.get("cv_object_path") != expected_path
+        or type(size) is not int
+        or not 1 <= size <= 5242880
+    ):
+        raise HTTPException(
+            502,
+            "Invalid CV metadata.",
+        )
+
+    headers = candidate_service_headers()
+
+    content = download_candidate_cv(
+        BASE,
+        headers,
+        application_id,
+        size,
+    )
+
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                'attachment; filename="candidate-cv.pdf"'
+            ),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")

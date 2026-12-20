@@ -7,7 +7,13 @@ const base = invitedStaging
 
 export async function request(
   path,
-  { token, body, method, formData } = {}
+  {
+    token,
+    body,
+    method,
+    formData,
+    responseType = "json",
+  } = {}
 ) {
   if (body !== undefined && formData !== undefined) {
     throw new Error("Provide either body or formData, not both.");
@@ -41,6 +47,23 @@ export async function request(
     throw new Error(
       "Could not reach the workspace. Check your connection and try again."
     );
+  }
+    if (response.ok && responseType === "pdf") {
+    const contentType = (
+      response.headers.get("content-type") || ""
+    ).split(";")[0].trim().toLowerCase();
+
+    if (contentType !== "application/pdf") {
+      throw new Error("Invalid CV response.");
+    }
+
+    const blob = await response.blob();
+
+    if (blob.size === 0 || blob.size > 5 * 1024 * 1024) {
+      throw new Error("Invalid CV file size.");
+    }
+
+    return blob;
   }
 
   const result = await response.json().catch(() => null);
@@ -938,4 +961,126 @@ export async function getPublicRequisition(
   }
 
   return result;
+}
+
+export async function submitCandidateApplication(
+  applicationToken,
+  formData
+) {
+  if (!validApplicationToken(applicationToken)) {
+    throw new Error("Invalid application link.");
+  }
+
+  if (!(formData instanceof FormData)) {
+    throw new Error("Invalid application data.");
+  }
+
+  const result = await request(
+    `/public/requisitions/${encodeURIComponent(applicationToken)}/applications`,
+    {
+      method: "POST",
+      formData,
+    }
+  );
+
+  if (result?.status !== "received") {
+    throw new Error("Application receipt could not be confirmed.");
+  }
+
+  return result;
+}
+
+function applicantPath(clientId, jobId) {
+  if (
+    !validApplicationToken(clientId) ||
+    !validApplicationToken(jobId)
+  ) {
+    throw new Error("Invalid requisition.");
+  }
+
+  return (
+    "/clients/" +
+    encodeURIComponent(clientId) +
+    "/jobs/" +
+    encodeURIComponent(jobId) +
+    "/applications"
+  );
+}
+
+export async function getJobApplications(
+  clientId,
+  jobId,
+  token,
+  offset = 0
+) {
+  if (!token) {
+    throw new Error("Authentication required.");
+  }
+
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new Error("Invalid applicant offset.");
+  }
+
+  const result = await request(
+    applicantPath(clientId, jobId) +
+      "?limit=25&offset=" + offset,
+    { token }
+  );
+
+  if (
+    !Array.isArray(result?.applications) ||
+    result.applications.length > 25 ||
+    typeof result.has_more !== "boolean"
+  ) {
+    throw new Error("Invalid applicant response.");
+  }
+
+  for (const item of result.applications) {
+    if (
+      !validApplicationToken(item?.id) ||
+      item.job_id !== jobId ||
+      typeof item.candidate_name !== "string" ||
+      typeof item.candidate_email !== "string" ||
+      item.status !== "Applied" ||
+      !Array.isArray(item.answers) ||
+      item.answers.length < 1 ||
+      item.answers.length > 20 ||
+      !item.answers.every(
+        (answer, index) =>
+          answer?.question_id === index + 1 &&
+          typeof answer.answer === "string" &&
+          answer.answer.trim().length > 0
+      )
+    ) {
+      throw new Error("Invalid applicant data.");
+    }
+  }
+
+  return result;
+}
+
+export async function downloadApplicationCV(
+  clientId,
+  jobId,
+  applicationId,
+  token
+) {
+  if (!token) {
+    throw new Error("Authentication required.");
+  }
+
+  if (!validApplicationToken(applicationId)) {
+    throw new Error("Invalid application.");
+  }
+
+  return request(
+    applicantPath(clientId, jobId) +
+      "/" +
+      encodeURIComponent(applicationId) +
+      "/cv",
+    {
+      token,
+      responseType: "pdf",
+    }
+  );
 }

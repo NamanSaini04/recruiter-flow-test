@@ -2,6 +2,7 @@
 
 import { useState, useRef } from "react";
 import { ApplicationLinkControls } from "./ApplicationLinkControls";
+import { CandidateApplicantList } from "./CandidateApplicantList";
 import {
   request,
   prepareScreeningQuestionnaire,
@@ -450,6 +451,13 @@ export function ScreeningQuestionnaireEditor({
           </fieldset>
         ))}
         <ApplicationLinkControls
+  job={job}
+  token={token}
+  disabled={disabled}
+  onAuthError={onAuthError}
+/>
+        <CandidateApplicantList
+  key={job.id}
   job={job}
   token={token}
   disabled={disabled}

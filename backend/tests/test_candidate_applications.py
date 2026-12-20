@@ -1,0 +1,335 @@
+"""Offline Feature 15 regression tests; no real candidates or live Supabase."""
+import json
+from contextlib import contextmanager
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+
+OWNER, OTHER, CLIENT, JOB, APP, LINK = [str(uuid4()) for _ in range(6)]
+PDF = b"%PDF-1.4\nsynthetic test fixture\n%%EOF\n"
+ANSWERS = [
+    {"question_id": 1, "answer": "Used Python to clean sales data."},
+    {"question_id": 2, "answer": "Used SQL to aggregate revenue."},
+]
+PUBLIC = f"/public/requisitions/{LINK}/applications"
+LIST = f"/clients/{CLIENT}/jobs/{JOB}/applications"
+CV = f"{LIST}/{APP}/cv"
+
+
+@pytest.fixture
+def submission(cloud_app, monkeypatch):
+    monkeypatch.setenv("CANDIDATE_APPLICATIONS_ENABLED", "true")
+    monkeypatch.setenv("SUPABASE_CANDIDATE_SERVICE_KEY", "sb_secret_test_only")
+    calls = []
+    mode = {"result": True, "status": 200, "timeout": False}
+
+    def fake_public(token, response):
+        assert str(token) == LINK
+        return SimpleNamespace(
+            questions=[SimpleNamespace(question_id=n) for n in (1, 2)]
+        )
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == "DELETE":
+            return httpx.Response(200, json={})
+        if "/storage/v1/object/" in url:
+            assert method == "POST"
+            return httpx.Response(200, json={"Key": "test"})
+        assert url.endswith("/rest/v1/rpc/save_candidate_application")
+        if mode["timeout"]:
+            raise httpx.ReadTimeout("Simulated uncertain save")
+        if mode["status"] != 200:
+            return httpx.Response(
+                mode["status"], json={"code": f"PT{mode['status']}"}
+            )
+        return httpx.Response(200, json=mode["result"])
+
+    monkeypatch.setattr(cloud_app, "public_requisition", fake_public)
+    monkeypatch.setattr(httpx, "request", fake_request)
+    with TestClient(cloud_app.app) as client:
+        yield SimpleNamespace(
+            client=client, app=cloud_app, calls=calls, mode=mode
+        )
+
+
+def post_application(ctx, changes=None, file=None):
+    data = {
+        "candidate_name": " Demo Candidate ",
+        "candidate_email": "FEATURE15.DEMO@EXAMPLE.COM",
+        "answers": json.dumps(ANSWERS),
+        "privacy_acknowledged": "true",
+    }
+    data.update(changes or {})
+    files = {"cv": file or ("cv.pdf", PDF, "application/pdf")}
+    return ctx.client.post(PUBLIC, data=data, files=files)
+
+
+def test_public_candidate_submission(submission):
+    result = post_application(submission)
+    assert result.status_code == 202, result.text
+    assert result.json() == {"status": "received"}
+    assert result.headers["cache-control"] == "no-store"
+    assert len(submission.calls) == 2
+    upload, save = submission.calls
+    payload = save[2]["json"]
+    assert upload[1].endswith(
+        "/talent-candidate-cvs/" + payload["p_application_id"] + "/cv.pdf"
+    )
+    assert upload[2]["headers"]["apikey"] == "sb_secret_test_only"
+    assert "Authorization" not in upload[2]["headers"]
+    assert upload[2]["headers"]["Content-Type"] == "application/pdf"
+    assert upload[2]["headers"]["x-upsert"] == "false"
+    assert upload[2]["content"] == PDF
+    assert payload["p_token"] == LINK
+    assert payload["p_name"] == "Demo Candidate"
+    assert payload["p_email"] == "feature15.demo@example.com"
+    assert payload["p_cv_size"] == len(PDF)
+    assert payload["p_answers"] == ANSWERS
+    assert payload["p_privacy_acknowledged"] is True
+
+
+def test_duplicate_does_not_keep_second_cv(submission):
+    submission.mode["result"] = False
+    result = post_application(submission)
+    assert result.status_code == 202
+    assert result.json() == {"status": "received"}
+    assert [call[0] for call in submission.calls] == ["POST", "POST", "DELETE"]
+    assert submission.calls[-1][1] == submission.calls[0][1]
+
+
+@pytest.mark.parametrize("status", [404, 409, 422])
+def test_definitive_database_rejection_cleans_cv(submission, status):
+    submission.mode["status"] = status
+    result = post_application(submission)
+    assert result.status_code == status
+    assert [call[0] for call in submission.calls] == ["POST", "POST", "DELETE"]
+    assert submission.calls[-1][1] == submission.calls[0][1]
+
+
+@pytest.mark.parametrize(
+    "changes,file,status",
+    [
+        ({"candidate_name": "   "}, None, 422),
+        ({"privacy_acknowledged": "false"}, None, 422),
+        ({"answers": json.dumps(ANSWERS[:1])}, None, 422),
+        ({"answers": json.dumps(ANSWERS[::-1])}, None, 422),
+        ({}, ("cv.txt", b"not pdf", "text/plain"), 415),
+        ({}, ("cv.pdf", b"not pdf", "application/pdf"), 422),
+    ],
+)
+def test_invalid_submission_never_uploads(submission, changes, file, status):
+    result = post_application(submission, changes, file)
+    assert result.status_code == status, result.text
+    assert submission.calls == []
+
+
+def test_oversized_cv_never_uploads(submission):
+    too_large = b"%PDF-" + b"x" * (5 * 1024 * 1024) + b"%%EOF"
+    result = post_application(
+        submission, file=("cv.pdf", too_large, "application/pdf")
+    )
+    assert result.status_code == 413, result.text
+    assert submission.calls == []
+
+
+def test_uncertain_database_save_does_not_delete_cv(submission):
+    submission.mode["timeout"] = True
+    result = post_application(submission)
+    assert result.status_code == 503
+    assert [call[0] for call in submission.calls] == ["POST", "POST"]
+
+
+def test_disabled_intake_never_uploads(submission, monkeypatch):
+    monkeypatch.setenv("CANDIDATE_APPLICATIONS_ENABLED", "false")
+    assert post_application(submission).status_code == 503
+    assert submission.calls == []
+
+
+def test_unavailable_public_link_never_uploads(submission, monkeypatch):
+    def unavailable(*args):
+        raise HTTPException(404, "Application link unavailable.")
+
+    monkeypatch.setattr(submission.app, "public_requisition", unavailable)
+    assert post_application(submission).status_code == 404
+    assert submission.calls == []
+
+
+@pytest.fixture
+def recruiter(cloud_app, monkeypatch):
+    monkeypatch.setenv("CANDIDATE_APPLICATIONS_ENABLED", "true")
+    monkeypatch.setenv("SUPABASE_CANDIDATE_SERVICE_KEY", "sb_secret_test_only")
+    state = {
+        "owner": OWNER,
+        "applications": [
+            {
+                "id": APP,
+                "job_id": JOB,
+                "candidate_name": "Demo Candidate",
+                "candidate_email": "feature15.demo@example.com",
+                "cv_size_bytes": len(PDF),
+                "answers": ANSWERS,
+                "screening_revision": 2,
+                "status": "Applied",
+                "submitted_at": "2026-12-20T10:00:00Z",
+            }
+        ],
+        "metadata": {
+            "id": APP,
+            "job_id": JOB,
+            "cv_object_path": APP + "/cv.pdf",
+            "cv_size_bytes": len(PDF),
+        },
+        "document": PDF,
+    }
+    calls, downloads = [], []
+
+    monkeypatch.setitem(
+        cloud_app.app.dependency_overrides,
+        cloud_app.identity,
+        lambda: (state["owner"], "recruiter-test-token"),
+    )
+
+    def fake_cloud(method, path, token=None, **kwargs):
+        assert method == "GET"
+        assert token == "recruiter-test-token"
+        params = kwargs["params"]
+        calls.append((path, params))
+        if path == "/rest/v1/talent_clients":
+            if (
+                params.get("owner_id") == f"eq.{OWNER}"
+                and params.get("id") == f"eq.{CLIENT}"
+            ):
+                return [{"id": CLIENT}]
+            return []
+        if path == "/rest/v1/talent_roles":
+            if (
+                params.get("owner_id") != f"eq.{OWNER}"
+                or params.get("client_id") != f"eq.{CLIENT}"
+                or params.get("id") != f"eq.{JOB}"
+            ):
+                return []
+            return [{
+                "id": JOB, "client_id": CLIENT, "owner_id": OWNER,
+                "status": "Active", "screening_revision": 2,
+            }]
+        assert path == "/rest/v1/talent_applications"
+        assert params["job_id"] == f"eq.{JOB}"
+        if "cv_object_path" in params["select"]:
+            if params.get("id") != f"eq.{APP}":
+                return []
+            return [state["metadata"]]
+        assert "cv_object_path" not in params["select"]
+        offset = int(params["offset"])
+        return state["applications"][offset:offset + int(params["limit"])]
+
+    @contextmanager
+    def fake_stream(method, url, **kwargs):
+        downloads.append((method, url, kwargs))
+        yield httpx.Response(
+            200,
+            content=state["document"],
+            headers={"Content-Type": "application/pdf"},
+        )
+
+    monkeypatch.setattr(cloud_app, "cloud", fake_cloud)
+    monkeypatch.setattr(httpx, "stream", fake_stream)
+    with TestClient(cloud_app.app) as client:
+        yield SimpleNamespace(
+            client=client, app=cloud_app, state=state,
+            calls=calls, downloads=downloads,
+        )
+
+
+def test_owner_can_list_applications(recruiter):
+    result = recruiter.client.get(LIST)
+    assert result.status_code == 200, result.text
+    assert result.headers["cache-control"] == "no-store"
+    data = result.json()
+    assert data["has_more"] is False
+    assert len(data["applications"]) == 1
+    item = data["applications"][0]
+    assert item["id"] == APP
+    assert item["answers"] == ANSWERS
+    assert "cv_object_path" not in item
+    assert recruiter.downloads == []
+
+
+def test_list_pagination(recruiter):
+    template = recruiter.state["applications"][0]
+    recruiter.state["applications"] = [
+        {**template, "id": str(uuid4())} for _ in range(26)
+    ]
+    first = recruiter.client.get(LIST).json()
+    second = recruiter.client.get(LIST + "?offset=25").json()
+    assert len(first["applications"]) == 25
+    assert first["has_more"] is True
+    assert len(second["applications"]) == 1
+    assert second["has_more"] is False
+
+
+@pytest.mark.parametrize("path", [LIST, CV])
+def test_anonymous_recruiter_access_denied(recruiter, path):
+    recruiter.app.app.dependency_overrides.pop(recruiter.app.identity)
+    result = recruiter.client.get(path)
+    assert result.status_code == 401
+    assert recruiter.calls == recruiter.downloads == []
+
+
+@pytest.mark.parametrize("path", [LIST, CV])
+def test_other_recruiter_denied_before_storage(recruiter, path):
+    recruiter.state["owner"] = OTHER
+    result = recruiter.client.get(path)
+    assert result.status_code == 404
+    assert len(recruiter.calls) == 1
+    assert recruiter.downloads == []
+
+
+@pytest.mark.parametrize("path", [LIST, CV])
+def test_wrong_requisition_denied(recruiter, path):
+    result = recruiter.client.get(path.replace(JOB, str(uuid4())))
+    assert result.status_code == 404
+    assert recruiter.downloads == []
+
+
+def test_wrong_application_id_denied(recruiter):
+    result = recruiter.client.get(CV.replace(APP, str(uuid4())))
+    assert result.status_code == 404
+    assert recruiter.downloads == []
+
+
+def test_invalid_upstream_applicant_job_rejected(recruiter):
+    recruiter.state["applications"][0]["job_id"] = str(uuid4())
+    result = recruiter.client.get(LIST)
+    assert result.status_code == 502
+
+
+def test_owner_downloads_pdf_attachment(recruiter):
+    result = recruiter.client.get(CV)
+    assert result.status_code == 200, result.text
+    assert result.content == PDF
+    assert result.headers["content-type"] == "application/pdf"
+    assert result.headers["content-disposition"] == 'attachment; filename="candidate-cv.pdf"'
+    assert result.headers["cache-control"] == "no-store"
+    assert result.headers["x-content-type-options"] == "nosniff"
+    method, url, kwargs = recruiter.downloads[0]
+    assert method == "GET"
+    assert url.endswith("/storage/v1/object/authenticated/talent-candidate-cvs/" + APP + "/cv.pdf")
+    assert kwargs["headers"]["apikey"] == "sb_secret_test_only"
+    assert kwargs["follow_redirects"] is False
+
+
+def test_wrong_cv_path_never_downloaded(recruiter):
+    recruiter.state["metadata"]["cv_object_path"] = str(uuid4()) + "/cv.pdf"
+    assert recruiter.client.get(CV).status_code == 502
+    assert recruiter.downloads == []
+
+
+def test_corrupted_stored_cv_rejected(recruiter):
+    recruiter.state["document"] = b"x" * len(PDF)
+    assert recruiter.client.get(CV).status_code == 502

@@ -1,0 +1,513 @@
+import json
+import logging
+import os
+
+from uuid import UUID, uuid4
+
+import httpx
+
+from fastapi import HTTPException, Request
+
+
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    ValidationError,
+)
+
+from starlette.datastructures import UploadFile
+
+
+logger = logging.getLogger(__name__)
+
+CV_BUCKET = "talent-candidate-cvs"
+
+MAX_CV_BYTES = 5 * 1024 * 1024
+MAX_REQUEST_BYTES = 6 * 1024 * 1024
+
+
+class CandidateAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    question_id: int = Field(
+        strict=True,
+        ge=1,
+        le=20,
+    )
+
+    answer: str = Field(
+        min_length=1,
+        max_length=3000,
+    )
+
+
+class CandidateSubmission(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    name: str = Field(
+        min_length=1,
+        max_length=160,
+    )
+
+    email: EmailStr = Field(max_length=320)
+
+    answers: list[CandidateAnswer] = Field(
+        min_length=1,
+        max_length=20,
+    )
+
+
+def candidate_service_headers():
+    if os.getenv(
+        "CANDIDATE_APPLICATIONS_ENABLED"
+    ) != "true":
+        raise HTTPException(
+            503,
+            "Application submission is unavailable.",
+        )
+
+    key = os.getenv(
+        "SUPABASE_CANDIDATE_SERVICE_KEY",
+        "",
+    ).strip()
+
+    if not key:
+        raise HTTPException(
+            503,
+            "Application submission is unavailable.",
+        )
+
+    headers = {"apikey": key}
+
+    if key.startswith("sb_secret_"):
+        return headers
+
+    if key.count(".") == 2:
+        headers["Authorization"] = f"Bearer {key}"
+        return headers
+
+    raise HTTPException(
+        503,
+        "Application submission is unavailable.",
+    )
+
+
+async def parse_candidate_request(request: Request):
+    raw_length = request.headers.get(
+        "content-length", ""
+    )
+
+    if not raw_length.isascii() or not raw_length.isdecimal():
+        raise HTTPException(
+            411,
+            "Request length is required.",
+        )
+
+    declared_length = int(raw_length)
+
+    if declared_length > MAX_REQUEST_BYTES:
+        raise HTTPException(
+            413,
+            "Application upload is too large.",
+        )
+
+    if not request.headers.get(
+        "content-type", ""
+    ).lower().startswith("multipart/form-data;"):
+        raise HTTPException(
+            415,
+            "Multipart form data is required.",
+        )
+
+    chunks = []
+    received_size = 0
+
+    async for chunk in request.stream():
+        received_size += len(chunk)
+
+        if received_size > MAX_REQUEST_BYTES:
+            raise HTTPException(
+                413,
+                "Application upload is too large.",
+            )
+
+        chunks.append(chunk)
+
+    if received_size != declared_length:
+        raise HTTPException(
+            400,
+            "Invalid request length.",
+        )
+
+    body = b"".join(chunks)
+
+    async def receive_body():
+        nonlocal body
+
+        content = body
+        body = b""
+
+        return {
+            "type": "http.request",
+            "body": content,
+            "more_body": False,
+        }
+
+    bounded_request = Request(
+        request.scope,
+        receive_body,
+    )
+
+    expected_fields = {
+        "candidate_name",
+        "candidate_email",
+        "answers",
+        "privacy_acknowledged",
+        "cv",
+    }
+
+    async with bounded_request.form(
+        max_files=1,
+        max_fields=4,
+        max_part_size=512 * 1024,
+    ) as form:
+
+        if (
+            set(form.keys()) != expected_fields
+            or len(form.multi_items())
+            != len(expected_fields)
+        ):
+            raise HTTPException(
+                422,
+                "Invalid application fields.",
+            )
+
+        if form.get("privacy_acknowledged") != "true":
+            raise HTTPException(
+                422,
+                "Privacy acknowledgement is required.",
+            )
+
+        try:
+            answers = json.loads(form["answers"])
+
+            submission = CandidateSubmission.model_validate(
+                {
+                    "name": form["candidate_name"],
+                    "email": form["candidate_email"],
+                    "answers": answers,
+                }
+            )
+
+        except (
+            TypeError,
+            ValueError,
+            ValidationError,
+        ) as exc:
+            raise HTTPException(
+                422,
+                "Invalid candidate details or answers.",
+            ) from exc
+
+        cv = form.get("cv")
+
+        if not isinstance(cv, UploadFile):
+            raise HTTPException(
+                422,
+                "CV upload is required.",
+            )
+
+        if (
+            not cv.filename
+            or not cv.filename.lower().endswith(".pdf")
+            or cv.content_type != "application/pdf"
+        ):
+            raise HTTPException(
+                415,
+                "Upload a PDF CV.",
+            )
+
+        cv_bytes = await cv.read(MAX_CV_BYTES + 1)
+
+        if len(cv_bytes) > MAX_CV_BYTES:
+            raise HTTPException(
+                413,
+                "CV must not exceed 5 MB.",
+            )
+
+        if (
+            not cv_bytes.startswith(b"%PDF-")
+            or b"%%EOF" not in cv_bytes[-2048:]
+        ):
+            raise HTTPException(
+                422,
+                "Invalid PDF CV.",
+            )
+
+    return submission, cv_bytes
+
+
+def cleanup_uncommitted_cv(
+    base: str,
+    headers: dict,
+    application_id: UUID,
+):
+    url = (
+        base
+        + "/storage/v1/object/"
+        + CV_BUCKET
+        + "/"
+        + str(application_id)
+        + "/cv.pdf"
+    )
+
+    try:
+        response = httpx.request(
+            "DELETE",
+            url,
+            headers=headers,
+            timeout=15,
+        )
+
+        if not response.is_success and response.status_code != 404:
+            logger.warning(
+                "CV cleanup required for %s",
+                application_id,
+            )
+
+    except httpx.RequestError:
+        logger.warning(
+            "CV cleanup required for %s",
+            application_id,
+        )
+
+
+def upload_and_save_candidate(
+    base: str,
+    headers: dict,
+    token: UUID,
+    submission: CandidateSubmission,
+    cv_bytes: bytes,
+):
+    application_id = uuid4()
+
+    upload_url = (
+        base
+        + "/storage/v1/object/"
+        + CV_BUCKET
+        + "/"
+        + str(application_id)
+        + "/cv.pdf"
+    )
+
+    try:
+        uploaded = httpx.request(
+            "POST",
+            upload_url,
+            headers={
+                **headers,
+                "Content-Type": "application/pdf",
+                "x-upsert": "false",
+            },
+            content=cv_bytes,
+            timeout=20,
+        )
+
+    except httpx.RequestError as exc:
+        logger.warning(
+            "Uncertain CV upload for %s",
+            application_id,
+        )
+
+        raise HTTPException(
+            503,
+            "CV upload unavailable. Please try again.",
+        ) from exc
+
+    if not uploaded.is_success:
+        logger.warning(
+            "CV upload failed for %s",
+            application_id,
+        )
+
+        raise HTTPException(
+            503,
+            "CV upload unavailable. Please try again.",
+        )
+
+    try:
+        saved = httpx.request(
+            "POST",
+            base + "/rest/v1/rpc/save_candidate_application",
+            headers=headers,
+            json={
+                "p_token": str(token),
+                "p_application_id": str(application_id),
+                "p_name": submission.name,
+                "p_email": str(
+                    submission.email
+                ).lower(),
+                "p_cv_size": len(cv_bytes),
+                "p_answers": [
+                    answer.model_dump()
+                    for answer in submission.answers
+                ],
+                "p_privacy_acknowledged": True,
+            },
+            timeout=15,
+        )
+
+    except httpx.RequestError as exc:
+        logger.warning(
+            "Uncertain application save for %s",
+            application_id,
+        )
+
+        raise HTTPException(
+            503,
+            "Application status uncertain. Please try again.",
+        ) from exc
+
+    if not saved.is_success:
+        try:
+            error_body = saved.json()
+
+        except ValueError:
+            error_body = None
+
+        if (
+            isinstance(error_body, dict)
+            and saved.status_code in (404, 409, 422)
+            and error_body.get("code")
+            == f"PT{saved.status_code}"
+        ):
+            cleanup_uncommitted_cv(
+                base,
+                headers,
+                application_id,
+            )
+
+            messages = {
+                404: "Application link unavailable.",
+                409: "Application unavailable.",
+                422: "Invalid application details or answers.",
+            }
+
+            raise HTTPException(
+                saved.status_code,
+                messages[saved.status_code],
+            )
+
+        logger.warning(
+            "Uncertain application save for %s",
+            application_id,
+        )
+
+        raise HTTPException(
+            503,
+            "Application submission unavailable.",
+        )
+
+    try:
+        result = saved.json()
+
+    except ValueError as exc:
+        logger.warning(
+            "Uncertain application save for %s",
+            application_id,
+        )
+
+        raise HTTPException(
+            502,
+            "Application status uncertain.",
+        ) from exc
+
+    if result is False:
+        cleanup_uncommitted_cv(
+            base,
+            headers,
+            application_id,
+        )
+
+    elif result is not True:
+        logger.warning(
+            "Uncertain application save for %s",
+            application_id,
+        )
+
+        raise HTTPException(
+            502,
+            "Application status uncertain.",
+        )
+
+    return {"status": "received"}
+
+def download_candidate_cv(
+    base,
+    headers,
+    application_id,
+    expected_size,
+):
+    url = (
+        base
+        + "/storage/v1/object/authenticated/"
+        + CV_BUCKET
+        + "/"
+        + str(application_id)
+        + "/cv.pdf"
+    )
+
+    content = bytearray()
+
+    try:
+        with httpx.stream(
+            "GET",
+            url,
+            headers=headers,
+            timeout=20,
+            follow_redirects=False,
+        ) as response:
+
+            if response.status_code != 200:
+                raise HTTPException(
+                    502,
+                    "Candidate CV unavailable.",
+                )
+
+            for chunk in response.iter_bytes(
+                chunk_size=65536
+            ):
+                content.extend(chunk)
+
+                if len(content) > MAX_CV_BYTES:
+                    raise HTTPException(
+                        502,
+                        "Invalid stored CV size.",
+                    )
+
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            503,
+            "CV storage unavailable.",
+        ) from exc
+
+    if (
+        len(content) != expected_size
+        or not content.startswith(b"%PDF-")
+        or b"%%EOF" not in content[-2048:]
+    ):
+        raise HTTPException(
+            502,
+            "Stored CV could not be verified.",
+        )
+
+    return bytes(content)
