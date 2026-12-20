@@ -70,7 +70,7 @@ def test_valid_invite_returns_setup_token(staging_app, monkeypatch):
 
 
 def test_password_setup_requires_token(staging_app):
-    r = staging_app.client.post("/invitation/password", headers=ORIGIN_HEADER, json={"password": "test-password"})
+    r = staging_app.client.post("/invitation/password", headers=ORIGIN_HEADER, json={"password": "test-password15"})
     assert r.status_code == 401
 
 
@@ -85,7 +85,7 @@ def test_password_setup_sets_cookie(staging_app, monkeypatch):
     monkeypatch.setattr(staging_app.invitations, "auth", auth)
     r = staging_app.client.post("/invitation/password",
                                headers={**ORIGIN_HEADER, "Authorization": "Bearer fake-setup-token"},
-                               json={"password": "test-password"})
+                               json={"password": "test-password15"})
     assert r.status_code == 200
     assert r.json() == {"email": INVITED}
     cookie = r.headers["set-cookie"].lower()
@@ -138,3 +138,12 @@ def test_valid_passcode_opens_gate(staging_app):
     assert r.status_code == 303
     assert r.headers["location"] == "/login?access=passcode"
     assert staging_app.client.get("/workspace").status_code == 200
+
+
+def test_invitation_rejects_14_character_password(staging_app):
+    r = staging_app.client.post(
+        "/invitation/password",
+        headers=ORIGIN_HEADER,
+        json={"password": "x" * 14},
+    )
+    assert r.status_code == 422

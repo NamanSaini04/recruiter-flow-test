@@ -2391,7 +2391,7 @@ def download_job_application_cv(
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-    password: str = Field(min_length=8, max_length=1024)
+    password: str = Field(min_length=15, max_length=1024)
 
 
 @app.post("/signup", status_code=202)

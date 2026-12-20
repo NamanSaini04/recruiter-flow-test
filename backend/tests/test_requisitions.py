@@ -159,7 +159,7 @@ def test_unknown_client(client, auth_headers):
 
 
 def test_local_signup_is_unavailable(client):
-    r = client.post("/signup", json={"email": "person@example.test", "password": "test-password"})
+    r = client.post("/signup", json={"email": "person@example.test", "password": "test-password15"})
     assert r.status_code == 503
 
 
@@ -595,3 +595,13 @@ def test_edit_requisition_invalid_uuid(
     )
 
     assert response.status_code == 422
+
+def test_signup_rejects_14_character_password(client):
+    r = client.post(
+        "/signup",
+        json={
+            "email": "person@example.test",
+            "password": "x" * 14,
+        },
+    )
+    assert r.status_code == 422

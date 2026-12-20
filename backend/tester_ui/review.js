@@ -25,7 +25,7 @@ function showLogin(address) {
 }
 if (activating) {
   document.getElementById('title').textContent = 'Accept your invitation';
-  document.getElementById('intro').textContent = 'Choose a password of at least 8 characters for your recruiter workspace.';
+  document.getElementById('intro').textContent = 'Choose a password of at least 15 characters for your recruiter workspace.';
   document.getElementById('email-label').hidden = true;
   email.required = false;
   password.autocomplete = 'new-password';

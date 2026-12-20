@@ -211,14 +211,14 @@ export default function Account({ signup = false }) {
                   type="password"
                   name="password"
                   autoComplete={signup ? "new-password" : "current-password"}
-                  minLength={signup ? 8 : 1}
+                  minLength={signup ? 15 : 1}
                   maxLength={inviteSignup ? 128 : 1024}
                   required
                   aria-describedby={signup ? "password-help" : undefined}
                 />
               </label>
               {signup && (
-                <small id="password-help">Use at least 8 characters.</small>
+                <small id="password-help">Use at least 15 characters.</small>
               )}
               {message && (
                 <p className="notice" role="alert">
