@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 from fastapi import Response
+from fastapi.exceptions import RequestValidationError
 from competency_framework import CompetencyApprovalInput
 import httpx
 import jwt
@@ -129,6 +130,96 @@ class SecurityHeadersMiddleware:
 
 app.add_middleware(SecurityHeadersMiddleware)
 
+VALIDATION_MESSAGES = {
+    "missing": "Required field is missing.",
+    "string_type": "A text value is required.",
+    "string_too_short": "Text is too short.",
+    "string_too_long": "Text is too long.",
+    "string_pattern_mismatch": "Invalid text format.",
+    "int_type": "An integer is required.",
+    "int_parsing": "An integer is required.",
+    "bool_type": "A boolean value is required.",
+    "list_type": "A list is required.",
+    "dict_type": "An object is required.",
+    "uuid_parsing": "Invalid identifier.",
+    "uuid_type": "Invalid identifier.",
+    "extra_forbidden": "Unexpected field.",
+    "json_invalid": "Invalid JSON request.",
+    "greater_than_equal": "Value is below the allowed range.",
+    "less_than_equal": "Value exceeds the allowed range.",
+    "literal_error": "Unsupported value.",
+    "value_error": "Invalid value.",
+}
+
+
+SAFE_VALIDATION_FIELDS = {
+    "email",
+    "password",
+    "name",
+    "title",
+    "location",
+    "client_id",
+    "job_id",
+    "application_id",
+    "token",
+    "token_hash",
+    "job_description",
+    "hiring_manager_notes",
+    "competency_framework",
+    "questionnaire",
+    "expected_revision",
+    "expected_competency_revision",
+    "expected_screening_revision",
+    "limit",
+    "offset",
+    "file",
+    "cv",
+    "answers",
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error_handler(request, exc):
+    details = []
+
+    for error in exc.errors():
+        error_type = error.get("type")
+
+        if error_type not in VALIDATION_MESSAGES:
+            error_type = "validation_error"
+
+        location = error.get("loc", ())
+        safe_location = []
+
+        if location and location[0] in {
+            "body", "path", "query", "header", "cookie"
+        }:
+            safe_location.append(location[0])
+
+            if (
+                len(location) > 1
+                and location[1] in SAFE_VALIDATION_FIELDS
+                and error_type != "extra_forbidden"
+            ):
+                safe_location.append(location[1])
+
+        details.append({
+            "type": error_type,
+            "loc": safe_location,
+            "msg": VALIDATION_MESSAGES.get(
+                error_type,
+                "Invalid request value.",
+            ),
+        })
+
+    response = JSONResponse(
+        status_code=422,
+        content={"detail": details},
+    )
+
+    apply_security_headers(response.headers)
+
+    return response
 
 @app.exception_handler(Exception)
 async def unexpected_error_handler(request, exc):
