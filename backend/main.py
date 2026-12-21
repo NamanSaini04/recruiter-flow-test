@@ -364,7 +364,10 @@ def sign_in(data: Login):
             raise HTTPException(401, "Check the demo credentials.")
         token = jwt.encode({"sub":DEMO_ID, "aud":"local-demo", "exp":int(time.time())+3600}, SECRET, algorithm="HS256")
     else:
-        token = cloud("POST", "/auth/v1/token?grant_type=password", json=data.model_dump())["access_token"]
+        payload = cloud("POST", "/auth/v1/token?grant_type=password", json=data.model_dump())
+        token = payload.get("access_token") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token.strip():
+            raise HTTPException(502, "Invalid identity service response.")
     return {"access_token":token}
 
 
@@ -378,7 +381,10 @@ def identity(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
         except jwt.InvalidTokenError:
             raise HTTPException(401, "Session expired or invalid.")
     else:
-        owner = cloud("GET", "/auth/v1/user", token)["id"]
+        payload = cloud("GET", "/auth/v1/user", token)
+        owner = payload.get("id") if isinstance(payload, dict) else None
+        if not isinstance(owner, str) or not owner.strip():
+            raise HTTPException(502, "Invalid identity service response.")
     return owner, token
 
 def encode_sqlite_record(record):
@@ -423,7 +429,7 @@ def connect():
 
 def rows(table, user, filters, columns, order=None):
     owner, token = user
-    match = {"owner_id": owner, **filters}
+    match = {**filters, "owner_id": owner}
     if not LOCAL:
         params = {key:"eq."+val for key,val in match.items()}
         params["select"] = columns
@@ -448,9 +454,9 @@ def insert(table, user, fields):
     owner, token = user
 
     record = {
+        **fields,
         "id": str(uuid4()),
         "owner_id": owner,
-        **fields,
     }
 
     if not LOCAL:
