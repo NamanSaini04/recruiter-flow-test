@@ -11,6 +11,22 @@ VALUES
         'approval-other@example.test'
     );
 
+-- Transaction-local synthetic sessions for the verification identities.
+-- No credentials or JWTs are generated; the surrounding transaction rolls back.
+SELECT set_config('verification.owner_session', gen_random_uuid()::text, true);
+SELECT set_config('verification.other_session', gen_random_uuid()::text, true);
+
+INSERT INTO auth.sessions (id, user_id, created_at, updated_at, not_after)
+VALUES (
+    current_setting('verification.owner_session')::uuid,
+    '81000000-0000-4000-8000-000000000001'::uuid,
+    statement_timestamp(), statement_timestamp(), statement_timestamp() + interval '10 minutes'
+), (
+    current_setting('verification.other_session')::uuid,
+    '81000000-0000-4000-8000-000000000002'::uuid,
+    statement_timestamp(), statement_timestamp(), statement_timestamp() + interval '10 minutes'
+);
+
 SET LOCAL ROLE authenticated;
 
 SELECT set_config(
@@ -18,6 +34,19 @@ SELECT set_config(
     '81000000-0000-4000-8000-000000000001',
     true
 );
+SELECT set_config(
+    'request.jwt.claims',
+    jsonb_build_object('sub', '81000000-0000-4000-8000-000000000001', 'role', 'authenticated',
+        'session_id', current_setting('verification.owner_session'))::text,
+    true
+);
+DO $session_fixture_check$
+BEGIN
+    IF NOT talent_private.active_recruiter_session() THEN
+        RAISE EXCEPTION 'Verification identity does not have an active session';
+    END IF;
+END;
+$session_fixture_check$;
 
 INSERT INTO public.talent_clients (id, owner_id, name)
 VALUES (
@@ -164,6 +193,19 @@ SELECT set_config(
     '81000000-0000-4000-8000-000000000002',
     true
 );
+SELECT set_config(
+    'request.jwt.claims',
+    jsonb_build_object('sub', '81000000-0000-4000-8000-000000000002', 'role', 'authenticated',
+        'session_id', current_setting('verification.other_session'))::text,
+    true
+);
+DO $session_fixture_check$
+BEGIN
+    IF NOT talent_private.active_recruiter_session() THEN
+        RAISE EXCEPTION 'Verification identity does not have an active session';
+    END IF;
+END;
+$session_fixture_check$;
 
 DO $$
 BEGIN

@@ -1,4 +1,3 @@
-
 -- Requires screening_approval_and_activation.sql
 -- to have run in the same transaction.
 
@@ -26,6 +25,19 @@ SELECT set_config(
     current_setting('verification.owner'),
     true
 );
+SELECT set_config(
+    'request.jwt.claims',
+    jsonb_build_object('sub', current_setting('verification.owner'), 'role', 'authenticated',
+        'session_id', current_setting('verification.owner_session'))::text,
+    true
+);
+DO $session_fixture_check$
+BEGIN
+    IF NOT talent_private.active_recruiter_session() THEN
+        RAISE EXCEPTION 'Verification identity does not have an active session';
+    END IF;
+END;
+$session_fixture_check$;
 
 DO $$
 DECLARE
@@ -85,6 +97,15 @@ BEGIN
         v_other::text,
         true
     );
+    PERFORM set_config(
+        'request.jwt.claims',
+        jsonb_build_object('sub', v_other::text, 'role', 'authenticated',
+            'session_id', current_setting('verification.other_session'))::text,
+        true
+    );
+    IF NOT talent_private.active_recruiter_session() THEN
+        RAISE EXCEPTION 'Verification identity does not have an active session';
+    END IF;
 
     BEGIN
         PERFORM *
@@ -103,6 +124,15 @@ BEGIN
         v_owner::text,
         true
     );
+    PERFORM set_config(
+        'request.jwt.claims',
+        jsonb_build_object('sub', v_owner::text, 'role', 'authenticated',
+            'session_id', current_setting('verification.owner_session'))::text,
+        true
+    );
+    IF NOT talent_private.active_recruiter_session() THEN
+        RAISE EXCEPTION 'Verification identity does not have an active session';
+    END IF;
 
 
     -- 04: Issue a link.
@@ -163,6 +193,7 @@ RESET ROLE;
 SET LOCAL ROLE anon;
 
 SELECT set_config('request.jwt.claim.sub', '', true);
+SELECT set_config('request.jwt.claims', '{}', true);
 
 DO $$
 DECLARE
@@ -256,6 +287,19 @@ SELECT set_config(
     current_setting('verification.owner'),
     true
 );
+SELECT set_config(
+    'request.jwt.claims',
+    jsonb_build_object('sub', current_setting('verification.owner'), 'role', 'authenticated',
+        'session_id', current_setting('verification.owner_session'))::text,
+    true
+);
+DO $session_fixture_check$
+BEGIN
+    IF NOT talent_private.active_recruiter_session() THEN
+        RAISE EXCEPTION 'Verification identity does not have an active session';
+    END IF;
+END;
+$session_fixture_check$;
 
 DO $$
 DECLARE
@@ -331,6 +375,7 @@ RESET ROLE;
 SET LOCAL ROLE anon;
 
 SELECT set_config('request.jwt.claim.sub', '', true);
+SELECT set_config('request.jwt.claims', '{}', true);
 
 DO $$
 BEGIN

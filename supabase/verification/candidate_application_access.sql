@@ -50,6 +50,30 @@ BEGIN
 END
 $$;
 
+-- Use a real synthetic unrelated user (not merely an arbitrary JWT subject)
+-- so the negative ownership test cannot pass just because its session is absent.
+INSERT INTO auth.users (id, email)
+VALUES (
+    current_setting('verification.unrelated_recruiter')::uuid,
+    current_setting('verification.unrelated_recruiter') || '@example.invalid'
+);
+
+-- Transaction-local synthetic sessions for the verification identities.
+-- No credentials or JWTs are generated; the surrounding transaction rolls back.
+SELECT set_config('verification.owner_session', gen_random_uuid()::text, true);
+SELECT set_config('verification.other_session', gen_random_uuid()::text, true);
+
+INSERT INTO auth.sessions (id, user_id, created_at, updated_at, not_after)
+VALUES (
+    current_setting('verification.owner_session')::uuid,
+    current_setting('verification.application_owner')::uuid,
+    statement_timestamp(), statement_timestamp(), statement_timestamp() + interval '10 minutes'
+), (
+    current_setting('verification.other_session')::uuid,
+    current_setting('verification.unrelated_recruiter')::uuid,
+    statement_timestamp(), statement_timestamp(), statement_timestamp() + interval '10 minutes'
+);
+
 SET LOCAL ROLE authenticated;
 
 SELECT set_config(
@@ -62,7 +86,8 @@ SELECT set_config(
     'request.jwt.claims',
     jsonb_build_object(
         'sub', current_setting('verification.application_owner'),
-        'role', 'authenticated'
+        'role', 'authenticated',
+        'session_id', current_setting('verification.owner_session')
     )::text,
     true
 );
@@ -70,7 +95,8 @@ SELECT set_config(
 DO $$
 BEGIN
     IF auth.uid() <> current_setting('verification.application_owner')::uuid
-       OR auth.uid() IS NULL THEN
+       OR auth.uid() IS NULL
+       OR NOT talent_private.active_recruiter_session() THEN
         RAISE EXCEPTION 'Owner identity simulation failed';
     END IF;
 
@@ -107,7 +133,8 @@ SELECT set_config(
     'request.jwt.claims',
     jsonb_build_object(
         'sub', current_setting('verification.unrelated_recruiter'),
-        'role', 'authenticated'
+        'role', 'authenticated',
+        'session_id', current_setting('verification.other_session')
     )::text,
     true
 );
@@ -115,7 +142,8 @@ SELECT set_config(
 DO $$
 BEGIN
     IF auth.uid() <> current_setting('verification.unrelated_recruiter')::uuid
-       OR auth.uid() IS NULL THEN
+       OR auth.uid() IS NULL
+       OR NOT talent_private.active_recruiter_session() THEN
         RAISE EXCEPTION 'Unrelated recruiter identity simulation failed';
     END IF;
 
