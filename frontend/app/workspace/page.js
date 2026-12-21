@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Brand } from "../../components/Brand";
 import { CompetencyEditor } from "../../components/CompetencyEditor";
 import { ScreeningQuestionnaireEditor } from "../../components/ScreeningQuestionnaireEditor";
@@ -8,6 +8,8 @@ import { ScreeningQuestionnaireEditor } from "../../components/ScreeningQuestion
 import {
   invitedStaging,
   request,
+  signOutRecruiter,
+  clearRecruiterSession,
   extractJDRequirements,
   JD_REQUIREMENT_FIELDS,
   prepareJDRequirements,
@@ -15,6 +17,12 @@ import {
   prepareCompetencyFramework,
   approveCompetencyFramework,
 } from "../../components/api";
+import {
+  browserLogoutStorage,
+  isSessionEndStorageEvent,
+  recordSessionEnd,
+  sessionEndDestination,
+} from "../../components/sessionSync";
 
 export default function Workspace() {
   const [token, setToken] = useState("");
@@ -23,6 +31,8 @@ export default function Workspace() {
   const [jobs, setJobs] = useState(null);
   const [message, say] = useState("");
   const [busy, setBusy] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
   const [error, setError] = useState(false);
   const [editingJob, setEditingJob] = useState(null);
   const [competencyDraft, setCompetencyDraft] = useState(null);
@@ -47,6 +57,7 @@ function changeCompetencyRows(rows) {
 }
 
   function report(err) {
+    if (signingOutRef.current) return;
     if (err.status === 401) {
       sessionStorage.removeItem("session");
       window.location.replace("/login?expired=1");
@@ -57,13 +68,44 @@ function changeCompetencyRows(rows) {
   }
   useEffect(() => {
     function checkSession() {
+      if (signingOutRef.current) return;
       const current = sessionStorage.getItem("session");
-      if (!current) window.location.replace("/login");
-      else setToken(current);
+      if (!current) {
+        window.location.replace("/login");
+        return;
+      }
+      const ended = sessionEndDestination(current, browserLogoutStorage());
+      if (ended) {
+        signingOutRef.current = true;
+        setSigningOut(true);
+        setBusy(true);
+        setToken("");
+        setClients(null);
+        select("");
+        setJobs(null);
+        setEditingJob(null);
+        setCompetencyDraft(null);
+        const cleared = clearRecruiterSession(sessionStorage);
+        window.location.replace(cleared ? ended : "/login?logout=unconfirmed");
+        return;
+      }
+      setToken(current);
     }
-    checkSession();
+    function onStorage(event) {
+      if (isSessionEndStorageEvent(event)) checkSession();
+    }
+    function onVisibility() {
+      if (document.visibilityState === "visible") checkSession();
+    }
+    window.addEventListener("storage", onStorage);
     window.addEventListener("pageshow", checkSession);
-    return () => window.removeEventListener("pageshow", checkSession);
+    document.addEventListener("visibilitychange", onVisibility);
+    checkSession();
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pageshow", checkSession);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
   useEffect(() => {
     if (!token) return;
@@ -515,16 +557,31 @@ if (
     }
   }
   async function signOut() {
+    if (signingOutRef.current || busy) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
     setBusy(true);
-    try {
-      if (invitedStaging) await request("/invitation/logout", { body: {} });
-      sessionStorage.removeItem("session");
-      sessionStorage.removeItem("recruiter-invite-setup");
-      window.location.replace("/login");
-    } catch (err) {
-      report(err);
-      setBusy(false);
-    }
+    setToken("");
+    setClients(null);
+    select("");
+    setJobs(null);
+    setEditingJob(null);
+    setCompetencyDraft(null);
+    const current = token || sessionStorage.getItem("session") || "";
+    const destination = await signOutRecruiter({
+      token: current,
+      storage: sessionStorage,
+    });
+    recordSessionEnd(current, browserLogoutStorage(), destination === "/login");
+    window.location.replace(destination);
+  }
+
+  if (signingOut) {
+    return (
+      <main className="frame work">
+        <p role="status">Signing out…</p>
+      </main>
+    );
   }
 
   const client = clients?.find((item) => item.id === selected);

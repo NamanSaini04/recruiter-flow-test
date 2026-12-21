@@ -13,6 +13,7 @@ export async function request(
     method,
     formData,
     responseType = "json",
+    signal,
   } = {}
 ) {
   if (body !== undefined && formData !== undefined) {
@@ -26,6 +27,7 @@ export async function request(
         : "POST"
     ),
     cache: "no-store",
+    ...(signal !== undefined && { signal }),
     headers: {
       ...(body !== undefined && {
         "Content-Type": "application/json",
@@ -85,6 +87,61 @@ export async function request(
   }
 
   return result;
+}
+
+// Clear both browser-held recruiter credentials even when server logout fails.
+export function clearRecruiterSession(storage) {
+  let cleared = true;
+  for (const key of ["session", "recruiter-invite-setup"]) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      cleared = false;
+    }
+  }
+  return cleared;
+}
+
+async function confirmedLogout(path, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const result = await request(path, {
+      ...options,
+      body: {},
+      signal: controller.signal,
+    });
+    return result?.signed_out === true;
+  } catch {
+    // A 401 may come from the staging gate, not the session provider.
+    // No unsuccessful request is treated as confirmed revocation.
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function signOutRecruiter({ token, storage, timeoutMs = 25000 }) {
+  let activeToken = token;
+  if (!activeToken) {
+    try {
+      activeToken = storage.getItem("session");
+    } catch {
+      activeToken = "";
+    }
+  }
+  const localCleared = clearRecruiterSession(storage);
+  const serverConfirmed = activeToken
+    ? await confirmedLogout("/logout", { token: activeToken }, timeoutMs)
+    : false;
+  // The staging cookie is required for the preceding protected API call.
+  // Attempt to remove it even if server revocation was not confirmed.
+  const stagingConfirmed = invitedStaging
+    ? await confirmedLogout("/invitation/logout", {}, timeoutMs)
+    : true;
+  return localCleared && serverConfirmed && stagingConfirmed
+    ? "/login"
+    : "/login?logout=unconfirmed";
 }
 
 export const JD_REQUIREMENT_FIELDS = [

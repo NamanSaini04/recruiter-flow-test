@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Brand } from "./Brand";
-import { invitedStaging, request } from "./api";
+import { invitedStaging, request, clearRecruiterSession } from "./api";
 
 const setupKey = "recruiter-invite-setup";
 
@@ -47,6 +47,13 @@ export default function Account({ signup = false }) {
       } catch {
         sessionStorage.removeItem(setupKey);
       }
+    } else if (url.searchParams.get("logout") === "unconfirmed") {
+      const cleared = clearRecruiterSession(sessionStorage);
+      setMessage(
+        cleared
+          ? "Signed out in this tab, but server or staging logout could not be confirmed. Other copies of this session may still have access."
+          : "Logout could not be fully confirmed, including clearing browser credentials. Close tabs using this session and contact your administrator."
+      );
     } else if (url.searchParams.has("expired")) {
       sessionStorage.removeItem("session");
       setMessage("Your session ended. Log in again to continue.");

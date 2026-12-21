@@ -12,6 +12,8 @@ from fastapi import Response
 from competency_framework import CompetencyApprovalInput
 import httpx
 import jwt
+import hashlib
+import threading
 from fastapi import File, UploadFile
 from jd_parser import JDParseError, MAX_FILE_SIZE, extract_jd
 from jd_requirements import JDRequirements, JDExtractionInput
@@ -362,7 +364,11 @@ def sign_in(data: Login):
     if LOCAL:
         if data.email != "demo@example.test" or not secrets.compare_digest(data.password.encode(), PASSWORD.encode()):
             raise HTTPException(401, "Check the demo credentials.")
-        token = jwt.encode({"sub":DEMO_ID, "aud":"local-demo", "exp":int(time.time())+3600}, SECRET, algorithm="HS256")
+        token = jwt.encode(
+            {"sub": DEMO_ID, "aud": "local-demo",
+             "exp": int(time.time()) + 3600, "jti": str(uuid4())},
+            SECRET, algorithm="HS256",
+        )
     else:
         payload = cloud("POST", "/auth/v1/token?grant_type=password", json=data.model_dump())
         token = payload.get("access_token") if isinstance(payload, dict) else None
@@ -377,7 +383,12 @@ def identity(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
     token = credentials.credentials
     if LOCAL:
         try:
-            owner = jwt.decode(token, SECRET, algorithms=["HS256"], audience="local-demo", options={"require":["exp","sub"]})["sub"]
+            owner = jwt.decode(
+                token, SECRET, algorithms=["HS256"], audience="local-demo",
+                options={"require": ["exp", "sub"]},
+            )["sub"]
+            if _demo_token_revoked(token):
+                raise jwt.InvalidTokenError("Session revoked.")
         except jwt.InvalidTokenError:
             raise HTTPException(401, "Session expired or invalid.")
     else:
@@ -386,6 +397,74 @@ def identity(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
         if not isinstance(owner, str) or not owner.strip():
             raise HTTPException(502, "Invalid identity service response.")
     return owner, token
+
+
+# Offline demo tokens use a process-local signing key. Keep revocations
+# in the same process, and discard them when their JWTs expire.
+_demo_revocations = {}
+_demo_revocations_lock = threading.Lock()
+
+
+def _demo_token_key(token):
+    return hashlib.sha256(token.encode("utf-8")).digest()
+
+
+def _purge_demo_revocations(now):
+    expired = [key for key, expiry in _demo_revocations.items() if expiry <= now]
+    for key in expired:
+        del _demo_revocations[key]
+
+
+def _demo_token_revoked(token):
+    with _demo_revocations_lock:
+        _purge_demo_revocations(time.time())
+        return _demo_token_key(token) in _demo_revocations
+
+
+@app.post("/logout")
+def sign_out(user=Depends(identity)):
+    owner, token = user
+    if LOCAL:
+        try:
+            claims = jwt.decode(
+                token, SECRET, algorithms=["HS256"], audience="local-demo",
+                options={"require": ["exp", "sub"]},
+            )
+            expiry = int(claims["exp"])
+        except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
+            raise HTTPException(401, "Session expired or invalid.")
+        with _demo_revocations_lock:
+            _purge_demo_revocations(time.time())
+            _demo_revocations[_demo_token_key(token)] = expiry
+        return {"signed_out": True}
+
+    # identity() already verified this same token with Supabase Auth.
+    # Read the session ID only to prevent an unintended global logout.
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False})
+        session_id = UUID(claims["session_id"])
+        if not session_id.int or claims.get("sub") != owner:
+            raise ValueError("Invalid session")
+    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError, AttributeError):
+        raise HTTPException(401, "Session expired or invalid.")
+
+    # Logout returns 204 with no JSON body, unlike the normal cloud() helper.
+    try:
+        response = httpx.request(
+            "POST",
+            BASE + "/auth/v1/logout?scope=local",
+            headers={"apikey": KEY, "Authorization": f"Bearer {token}"},
+            timeout=10,
+        )
+    except httpx.RequestError:
+        raise HTTPException(503, "Identity service unavailable.")
+    if response.status_code == 204:
+        return {"signed_out": True}
+    if response.status_code in (400, 401, 403):
+        raise HTTPException(401, "Session expired or invalid.")
+    if response.status_code == 429:
+        raise HTTPException(429, "Too many attempts. Try again later.")
+    raise HTTPException(502, "Identity service logout failed.")
 
 def encode_sqlite_record(record):
     result = dict(record)
