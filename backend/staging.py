@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from invitations import routes
-from main import ORIGIN, app
+from main import ORIGIN, app, auth_action_retry_after
 
 PASSCODE = os.environ["TESTER_PASSCODE"]
 EXPIRES = int(os.environ["TESTER_EXPIRES_AT"])
@@ -109,6 +109,12 @@ async def unlock(request):
     destination = destination.strip("/")
     if destination not in PASSCODE_DESTINATIONS:
         destination = "login"
+    retry = auth_action_retry_after(request, "tester_access")
+    if retry:
+        return HTMLResponse(
+            "Too many attempts. Try again later.", status_code=429,
+            headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+        )
     supplied = form.get("passcode", [""])[0]
     if not secrets.compare_digest(supplied.encode(), PASSCODE.encode()):
         return gate_page(destination, "Incorrect passcode. Try again.")

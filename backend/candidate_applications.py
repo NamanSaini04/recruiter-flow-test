@@ -102,53 +102,45 @@ def candidate_service_headers():
 
 
 async def parse_candidate_request(request: Request):
-    raw_length = request.headers.get(
-        "content-length", ""
-    )
+    from python_multipart.exceptions import MultipartParseError
+    from starlette.requests import ClientDisconnect
+
+    lengths = request.headers.getlist("content-length")
+    if len(lengths) > 1:
+        raise HTTPException(400, "Invalid request length.")
+    raw_length = lengths[0] if lengths else ""
 
     if not raw_length.isascii() or not raw_length.isdecimal():
-        raise HTTPException(
-            411,
-            "Request length is required.",
-        )
+        raise HTTPException(411, "Request length is required.")
 
-    declared_length = int(raw_length)
-
+    # Check the decimal length before int conversion (bounded conversion).
+    digits = raw_length.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_REQUEST_BYTES)):
+        raise HTTPException(413, "Application upload is too large.")
+    declared_length = int(digits)
     if declared_length > MAX_REQUEST_BYTES:
-        raise HTTPException(
-            413,
-            "Application upload is too large.",
-        )
+        raise HTTPException(413, "Application upload is too large.")
 
     if not request.headers.get(
         "content-type", ""
     ).lower().startswith("multipart/form-data;"):
-        raise HTTPException(
-            415,
-            "Multipart form data is required.",
-        )
+        raise HTTPException(415, "Multipart form data is required.")
 
-    chunks = []
-    received_size = 0
+    # Bound both bytes retained and per-chunk collection overhead.
+    buffer = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(buffer) + len(chunk) > MAX_REQUEST_BYTES:
+                raise HTTPException(413, "Application upload is too large.")
+            buffer.extend(chunk)
+    except ClientDisconnect as exc:
+        raise HTTPException(400, "Incomplete application upload.") from exc
 
-    async for chunk in request.stream():
-        received_size += len(chunk)
+    if len(buffer) != declared_length:
+        raise HTTPException(400, "Invalid request length.")
 
-        if received_size > MAX_REQUEST_BYTES:
-            raise HTTPException(
-                413,
-                "Application upload is too large.",
-            )
-
-        chunks.append(chunk)
-
-    if received_size != declared_length:
-        raise HTTPException(
-            400,
-            "Invalid request length.",
-        )
-
-    body = b"".join(chunks)
+    body = bytes(buffer)
+    buffer.clear()
 
     async def receive_body():
         nonlocal body
@@ -175,83 +167,86 @@ async def parse_candidate_request(request: Request):
         "cv",
     }
 
-    async with bounded_request.form(
-        max_files=1,
-        max_fields=4,
-        max_part_size=512 * 1024,
-    ) as form:
+    try:
+        async with bounded_request.form(
+            max_files=1,
+            max_fields=4,
+            max_part_size=512 * 1024,
+        ) as form:
 
-        if (
-            set(form.keys()) != expected_fields
-            or len(form.multi_items())
-            != len(expected_fields)
-        ):
-            raise HTTPException(
-                422,
-                "Invalid application fields.",
-            )
+            if (
+                set(form.keys()) != expected_fields
+                or len(form.multi_items())
+                != len(expected_fields)
+            ):
+                raise HTTPException(
+                    422,
+                    "Invalid application fields.",
+                )
 
-        if form.get("privacy_acknowledged") != "true":
-            raise HTTPException(
-                422,
-                "Privacy acknowledgement is required.",
-            )
+            if form.get("privacy_acknowledged") != "true":
+                raise HTTPException(
+                    422,
+                    "Privacy acknowledgement is required.",
+                )
 
-        try:
-            answers = json.loads(form["answers"])
+            try:
+                answers = json.loads(form["answers"])
 
-            submission = CandidateSubmission.model_validate(
-                {
-                    "name": form["candidate_name"],
-                    "email": form["candidate_email"],
-                    "answers": answers,
-                }
-            )
+                submission = CandidateSubmission.model_validate(
+                    {
+                        "name": form["candidate_name"],
+                        "email": form["candidate_email"],
+                        "answers": answers,
+                    }
+                )
 
-        except (
-            TypeError,
-            ValueError,
-            ValidationError,
-        ) as exc:
-            raise HTTPException(
-                422,
-                "Invalid candidate details or answers.",
-            ) from exc
+            except (
+                TypeError,
+                ValueError,
+                ValidationError,
+            ) as exc:
+                raise HTTPException(
+                    422,
+                    "Invalid candidate details or answers.",
+                ) from exc
 
-        cv = form.get("cv")
+            cv = form.get("cv")
 
-        if not isinstance(cv, UploadFile):
-            raise HTTPException(
-                422,
-                "CV upload is required.",
-            )
+            if not isinstance(cv, UploadFile):
+                raise HTTPException(
+                    422,
+                    "CV upload is required.",
+                )
 
-        if (
-            not cv.filename
-            or not cv.filename.lower().endswith(".pdf")
-            or cv.content_type != "application/pdf"
-        ):
-            raise HTTPException(
-                415,
-                "Upload a PDF CV.",
-            )
+            if (
+                not cv.filename
+                or not cv.filename.lower().endswith(".pdf")
+                or cv.content_type != "application/pdf"
+            ):
+                raise HTTPException(
+                    415,
+                    "Upload a PDF CV.",
+                )
 
-        cv_bytes = await cv.read(MAX_CV_BYTES + 1)
+            cv_bytes = await cv.read(MAX_CV_BYTES + 1)
 
-        if len(cv_bytes) > MAX_CV_BYTES:
-            raise HTTPException(
-                413,
-                "CV must not exceed 5 MB.",
-            )
+            if len(cv_bytes) > MAX_CV_BYTES:
+                raise HTTPException(
+                    413,
+                    "CV must not exceed 5 MB.",
+                )
 
-        if (
-            not cv_bytes.startswith(b"%PDF-")
-            or b"%%EOF" not in cv_bytes[-2048:]
-        ):
-            raise HTTPException(
-                422,
-                "Invalid PDF CV.",
-            )
+            if (
+                not cv_bytes.startswith(b"%PDF-")
+                or b"%%EOF" not in cv_bytes[-2048:]
+            ):
+                raise HTTPException(
+                    422,
+                    "Invalid PDF CV.",
+                )
+    except MultipartParseError as exc:
+        raise HTTPException(400, "Invalid multipart application upload.") from exc
 
     return submission, cv_bytes
 

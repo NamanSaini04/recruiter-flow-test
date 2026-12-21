@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 
-from main import BASE, KEY, ORIGIN
+from main import BASE, KEY, ORIGIN, enforce_auth_action_limit, enforce_login_rate_limit
 
 
 class InvitationProof(BaseModel):
@@ -52,7 +52,8 @@ def routes(set_gate_cookie):
     router = APIRouter()
 
     @router.post("/invitation/accept", include_in_schema=False)
-    async def accept_invite(data: InvitationProof):
+    async def accept_invite(data: InvitationProof, request: Request):
+        enforce_auth_action_limit(request, "invitation_accept")
         result = await auth("POST", "verify", payload={"type": "invite", "token_hash": data.token_hash.get_secret_value()})
         if not result.is_success:
             raise HTTPException(410, "This invitation has expired or has already been used. If you set a password, sign in below.")
@@ -65,6 +66,7 @@ def routes(set_gate_cookie):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not token or len(token) > 12000:
             raise HTTPException(401, "Open your invitation to set a password.")
+        enforce_auth_action_limit(request, "invitation_password")
         user = await auth("GET", "user", token=token)
         if not user.is_success:
             raise HTTPException(401, "Your setup session expired. Ask for a new invitation.")
@@ -78,8 +80,9 @@ def routes(set_gate_cookie):
         return response
 
     @router.post("/invitation/login", include_in_schema=False)
-    async def return_login(data: ReturningTester):
+    async def return_login(data: ReturningTester, request: Request):
         email = data.email.strip().lower()
+        enforce_login_rate_limit(request, email)
         if not invited(email):
             raise HTTPException(401, "Check your invited email and password.")
         result = await auth("POST", "token?grant_type=password",

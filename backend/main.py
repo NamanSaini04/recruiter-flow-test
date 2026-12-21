@@ -1,4 +1,7 @@
 """Client and requisition API. Cloud mode uses Supabase Auth and its RLS-protected Data API."""
+import collections
+import ipaddress
+import math
 import os
 import secrets
 import sqlite3
@@ -359,8 +362,240 @@ def health():
     return {"status":"ok"}
 
 
+# Single-process login abuse protection. A shared limiter and verified proxy
+# configuration are required before relying on this across hosted workers.
+class _LoginRateLimiter:
+    WINDOW = 60
+    PAIR_LIMIT = 5
+    IP_LIMIT = 30
+    MAX_IPS = 4096
+
+    def __init__(self, *, clock=None, max_ips=MAX_IPS):
+        if max_ips < 1:
+            raise ValueError("max_ips must be positive")
+        self._clock = time.monotonic if clock is None else clock
+        self._max_ips = max_ips
+        self._lock = threading.Lock()
+        # Ordered by most recent admitted attempt, oldest first.
+        self._history = collections.OrderedDict()
+
+    @staticmethod
+    def _ip_key(host):
+        # Use only the ASGI client address. Never trust raw forwarding headers.
+        # Unknown/missing addresses share one conservative bucket.
+        try:
+            address = ipaddress.ip_address(host)
+        except (TypeError, ValueError):
+            return "unknown"
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        return str(address)
+
+    def retry_after(self, host, email):
+        """Admit atomically (return 0), or return whole seconds until retry."""
+        ip = self._ip_key(host)
+        account = hashlib.sha256(email.strip().casefold().encode("utf-8")).digest()
+        with self._lock:
+            now = self._clock()
+            cutoff = now - self.WINDOW
+
+            # Discard idle IP histories without scanning all active entries.
+            while self._history:
+                oldest_ip, oldest = next(iter(self._history.items()))
+                if oldest[-1][0] > cutoff:
+                    break
+                del self._history[oldest_ip]
+
+            history = self._history.get(ip)
+            if history is None:
+                if len(self._history) >= self._max_ips:
+                    # Never evict a live quota merely to admit a new address.
+                    oldest = next(iter(self._history.values()))
+                    return max(1, math.ceil(oldest[-1][0] + self.WINDOW - now))
+                history = collections.deque()
+                self._history[ip] = history
+
+            while history and history[0][0] <= cutoff:
+                history.popleft()
+
+            # Both budgets must have room. Only admitted attempts consume them.
+            pair_times = [stamp for stamp, key in history if key == account]
+            wait = 0.0
+            if len(history) >= self.IP_LIMIT:
+                wait = max(wait, history[0][0] + self.WINDOW - now)
+            if len(pair_times) >= self.PAIR_LIMIT:
+                wait = max(wait, pair_times[0] + self.WINDOW - now)
+            if wait > 0:
+                return max(1, math.ceil(wait))
+
+            history.append((now, account))
+            self._history.move_to_end(ip)
+            return 0
+
+
+_login_rate_limiter = _LoginRateLimiter()
+
+
+class _AuthActionRateLimiter(_LoginRateLimiter):
+    PAIR_LIMIT = 5
+    IP_LIMIT = 5
+
+
+_auth_action_rate_limiters = {
+    action: _AuthActionRateLimiter()
+    for action in ("signup", "invitation_accept", "invitation_password", "tester_access")
+}
+
+
+def _auth_client_host(request):
+    return request.client.host if request.client else None
+
+
+def enforce_login_rate_limit(request, email):
+    retry = _login_rate_limiter.retry_after(_auth_client_host(request), email)
+    if retry:
+        raise HTTPException(
+            429, "Too many login attempts. Try again later.",
+            headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+        )
+
+
+def auth_action_retry_after(request, action):
+    # Fixed internal action names. No passwords, passcodes or tokens are stored.
+    return _auth_action_rate_limiters[action].retry_after(_auth_client_host(request), "")
+
+
+def enforce_auth_action_limit(request, action):
+    retry = auth_action_retry_after(request, action)
+    if retry:
+        raise HTTPException(
+            429, "Too many attempts. Try again later.",
+            headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+        )
+
+
+# Per-recruiter AI dispatch admission control. This is a rolling request
+# quota, not a currency/token budget or an in-flight concurrency limit.
+# For multiple workers/replicas the quota store must be shared.
+class _AIGenerationRateLimiter:
+    WINDOW = 60
+    OPERATION_LIMIT = 5
+    COMBINED_LIMIT = 10
+    MAX_OWNERS = 4096
+    OPERATIONS = frozenset(("jd", "competencies", "screening"))
+
+    def __init__(self, *, clock=None, max_owners=MAX_OWNERS):
+        if max_owners < 1:
+            raise ValueError("max_owners must be positive")
+        self._clock = time.monotonic if clock is None else clock
+        self._max_owners = max_owners
+        self._lock = threading.Lock()
+        self._history = collections.OrderedDict()
+
+    def retry_after(self, owner, operation):
+        if operation not in self.OPERATIONS:
+            raise ValueError("Unknown AI generation operation")
+        # Use only the identity already verified by the auth dependency.
+        # Never store access tokens, prompts, job descriptions or applicant data.
+        key = hashlib.sha256(str(owner).encode("utf-8")).digest()
+        with self._lock:
+            now = self._clock()
+            cutoff = now - self.WINDOW
+
+            # Histories are ordered by last admitted dispatch. Expired idle
+            # histories can be reclaimed without scanning all active owners.
+            while self._history:
+                oldest_key, oldest = next(iter(self._history.items()))
+                if oldest[-1][0] > cutoff:
+                    break
+                del self._history[oldest_key]
+
+            history = self._history.get(key)
+            if history is None:
+                if len(self._history) >= self._max_owners:
+                    # Do not evict active quotas when the bounded store fills.
+                    oldest = next(iter(self._history.values()))
+                    return max(1, math.ceil(oldest[-1][0] + self.WINDOW - now))
+                history = collections.deque()
+                self._history[key] = history
+
+            while history and history[0][0] <= cutoff:
+                history.popleft()
+
+            operation_times = [stamp for stamp, kind in history if kind == operation]
+            wait = 0.0
+            if len(history) >= self.COMBINED_LIMIT:
+                wait = max(wait, history[0][0] + self.WINDOW - now)
+            if len(operation_times) >= self.OPERATION_LIMIT:
+                wait = max(wait, operation_times[0] + self.WINDOW - now)
+            if wait > 0:
+                return max(1, math.ceil(wait))
+
+            # One atomic admission consumes both budgets even if AI fails.
+            history.append((now, operation))
+            self._history.move_to_end(key)
+            return 0
+
+
+_ai_generation_rate_limiter = _AIGenerationRateLimiter()
+
+
+def enforce_ai_generation_rate_limit(user, operation):
+    owner, _ = user
+    retry = _ai_generation_rate_limiter.retry_after(owner, operation)
+    if retry:
+        raise HTTPException(
+            429, "Too many AI generation requests. Try again later.",
+            headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+        )
+
+
+# Public candidate entry points use independent, bounded, process-local
+# admission budgets. For hosted replicas use shared enforcement and verified
+# proxy configuration. No raw link tokens, CVs or candidate data are retained.
+class _PublicRequisitionReadLimiter(_LoginRateLimiter):
+    PAIR_LIMIT = 60
+    IP_LIMIT = 60
+
+
+class _PublicApplicationSubmitLimiter(_LoginRateLimiter):
+    PAIR_LIMIT = 5
+    IP_LIMIT = 20
+
+
+_public_requisition_read_limiter = _PublicRequisitionReadLimiter()
+_public_application_submit_limiter = _PublicApplicationSubmitLimiter()
+
+
+def enforce_public_requisition_read_limit(request: Request, token: UUID):
+    require_application_link_mode()
+    # One quota across all destination links for this peer IP.
+    retry = _public_requisition_read_limiter.retry_after(
+        _auth_client_host(request), "public-read"
+    )
+    if retry:
+        raise HTTPException(
+            429, "Too many requisition requests. Try again later.",
+            headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+        )
+
+
+def enforce_public_application_submit_limit(request: Request, token: UUID):
+    # The existing limiter hashes the canonical link UUID and atomically
+    # enforces both IP/link and aggregate IP quotas.
+    retry = _public_application_submit_limiter.retry_after(
+        _auth_client_host(request), str(token)
+    )
+    if retry:
+        raise HTTPException(
+            429, "Too many application attempts. Try again later.",
+            headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+        )
+
+
 @app.post("/session")
-def sign_in(data: Login):
+def sign_in(data: Login, request: Request):
+    enforce_login_rate_limit(request, data.email)
     if LOCAL:
         if data.email != "demo@example.test" or not secrets.compare_digest(data.password.encode(), PASSWORD.encode()):
             raise HTTPException(401, "Check the demo credentials.")
@@ -1004,21 +1239,113 @@ def approve_job_competencies(
 
     return record
 
-@app.post("/clients/{client_id}/jd-text")
-def upload_jd(
+# Include multipart framing in the request cap, separate from the file cap.
+MAX_JD_REQUEST_BYTES = MAX_FILE_SIZE + 1024 * 1024
+
+
+async def read_bounded_jd_upload(request: Request):
+    from python_multipart.exceptions import MultipartParseError
+    from starlette.datastructures import UploadFile as ParsedUploadFile
+    from starlette.requests import ClientDisconnect
+
+    lengths = request.headers.getlist("content-length")
+    if len(lengths) > 1:
+        raise HTTPException(400, "Invalid request length.")
+    raw_length = lengths[0] if lengths else ""
+    if not raw_length.isascii() or not raw_length.isdecimal():
+        raise HTTPException(411, "Request length is required.")
+
+    # Avoid converting an arbitrarily long decimal string to an integer.
+    digits = raw_length.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_JD_REQUEST_BYTES)):
+        raise HTTPException(413, "Job description upload is too large.")
+    declared_length = int(digits)
+    if declared_length > MAX_JD_REQUEST_BYTES:
+        raise HTTPException(413, "Job description upload is too large.")
+    # Preserve the existing missing-file response for an empty POST.
+    if declared_length == 0:
+        raise HTTPException(422, "A job description file is required.")
+
+    media_type = request.headers.get("content-type", "").split(";", 1)[0]
+    if media_type.strip().lower() != "multipart/form-data":
+        raise HTTPException(415, "Multipart form data is required.")
+
+    # Bytearray keeps overhead bounded even if an ASGI server delivers many
+    # small chunks. Check the next size before retaining any chunk.
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_JD_REQUEST_BYTES:
+                raise HTTPException(413, "Job description upload is too large.")
+            body.extend(chunk)
+    except ClientDisconnect as exc:
+        raise HTTPException(400, "Incomplete upload.") from exc
+
+    if len(body) != declared_length:
+        raise HTTPException(400, "Invalid request length.")
+
+    payload = bytes(body)
+    body.clear()
+
+    async def receive_body():
+        nonlocal payload
+        content, payload = payload, b""
+        return {"type": "http.request", "body": content, "more_body": False}
+
+    # Only a validated, size-bounded request can reach the multipart parser.
+    bounded_request = Request(request.scope, receive_body)
+    try:
+        async with bounded_request.form(
+            max_files=1, max_fields=0, max_part_size=512 * 1024,
+        ) as form:
+            parts = form.multi_items()
+            if (
+                len(parts) != 1
+                or parts[0][0] != "file"
+                or not isinstance(parts[0][1], ParsedUploadFile)
+            ):
+                raise HTTPException(422, "Exactly one job description file is required.")
+            file = parts[0][1]
+            data = await file.read(MAX_FILE_SIZE + 1)
+            if len(data) > MAX_FILE_SIZE:
+                raise HTTPException(413, "File must not exceed 5 MB.")
+            return file.filename or "", data
+    except MultipartParseError as exc:
+        raise HTTPException(400, "Invalid multipart upload.") from exc
+
+
+@app.post(
+    "/clients/{client_id}/jd-text",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["file"],
+                        "properties": {"file": {"type": "string", "format": "binary"}},
+                        "additionalProperties": False,
+                    }
+                }
+            },
+        }
+    },
+)
+async def upload_jd(
     client_id: UUID,
-    file: UploadFile = File(...),
+    request: Request,
     user=Depends(identity),
 ):
+    # No File(...) parameter: FastAPI must not parse the upload before auth.
+    # The existing sync ownership check and extraction remain in the threadpool.
+    await run_in_threadpool(client_access, client_id, user)
+    filename, data = await read_bounded_jd_upload(request)
     try:
-        client_access(client_id, user)
-        data = file.file.read(MAX_FILE_SIZE + 1)
-        text = extract_jd(file.filename or "", data)
+        text = await run_in_threadpool(extract_jd, filename, data)
         return {"text": text}
     except JDParseError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
-    finally:
-        file.file.close()
 
 @app.post(
     "/clients/{client_id}/jd-requirements",
@@ -1036,6 +1363,8 @@ def generate_jd_requirements(
             503,
             "AI requirement extraction is not enabled.",
         )
+
+    enforce_ai_generation_rate_limit(user, "jd")
 
     try:
         return extract_requirements(data.job_description)
@@ -1062,6 +1391,8 @@ def generate_job_competencies(
             503,
             "AI competency generation is currently unavailable.",
         )
+
+    enforce_ai_generation_rate_limit(user, "competencies")
 
     try:
         return generate_competencies(data)
@@ -1211,6 +1542,8 @@ def generate_job_screening_questionnaire(
             503,
             "AI screening generation is currently unavailable.",
         )
+
+    enforce_ai_generation_rate_limit(user, "screening")
 
     try:
         questionnaire = generate_screening_questionnaire(
@@ -2089,6 +2422,7 @@ def revoke_job_application_link(
 @app.get(
     "/public/requisitions/{token}",
     response_model=PublicRequisitionResponse,
+    dependencies=[Depends(enforce_public_requisition_read_limit)],
 )
 def public_requisition(
     token: UUID,
@@ -2165,6 +2499,8 @@ async def submit_candidate_application(
     require_application_link_mode()
 
     headers = candidate_service_headers()
+
+    enforce_public_application_submit_limit(request, token)
 
     requisition = await run_in_threadpool(
         public_requisition,
@@ -2480,9 +2816,11 @@ class Signup(Login):
 
 
 @app.post("/signup", status_code=202)
-def sign_up(data: Signup):
+def sign_up(data: Signup, request: Request):
     if LOCAL:
         raise HTTPException(503, "Signup requires Supabase mode.")
+
+    enforce_auth_action_limit(request, "signup")
 
     try:
         result = httpx.post(

@@ -19,36 +19,81 @@ class JDParseError(Exception):
         self.status_code = status_code
 
 
+def _append_bounded_text(parts, text, length):
+    # Match extract_jd's existing normalized nonblank-line representation.
+    # Stop retaining text as soon as its final normalized length is excessive.
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        length += len(line) + bool(parts)
+        if length > MAX_CHARACTERS:
+            raise JDParseError("Job description exceeds 10,000 characters.")
+        parts.append(line)
+    return length
+
+
 def extract_pdf(data):
+    from pypdf import apply_configuration, get_configuration
+
     if not data.startswith(b"%PDF-"):
         raise JDParseError("Invalid PDF file.")
 
-    reader = PdfReader(BytesIO(data))
-
-    if reader.is_encrypted:
-        raise JDParseError(
-            "Password-protected PDFs are not supported."
+    # Configure decoding before constructing the reader. Scope settings to
+    # this extraction, preserve stricter caller settings, and restore on exit.
+    current = get_configuration()
+    caps = {
+        name: MAX_DOCUMENT_SIZE
+        for name in (
+            "maximum_declared_stream_length",
+            "array_based_stream_maximum_output_length",
+            "zlib_maximum_output_length",
+            "lzw_maximum_output_length",
+            "run_length_maximum_output_length",
+            "brotli_maximum_output_length",
+            "jbig2_maximum_output_length",
+            "image_maximum_buffer_size",
         )
+    }
+    # ASCII85 has a dedicated output cap in newer pypdf releases.
+    if hasattr(current, "ascii85_maximum_output_length"):
+        caps["ascii85_maximum_output_length"] = MAX_DOCUMENT_SIZE
+    caps["stream_decoding_work_maximum_length"] = 4 * MAX_DOCUMENT_SIZE
+    limits = {name: min(getattr(current, name), cap) for name, cap in caps.items()}
 
-    if len(reader.pages) > MAX_PAGES:
-        raise JDParseError(
-            "PDF must contain no more than 20 pages."
-        )
+    with apply_configuration(**limits):
+        reader = PdfReader(BytesIO(data))
 
-    parts = []
+        if reader.is_encrypted:
+            raise JDParseError(
+                "Password-protected PDFs are not supported."
+            )
 
-    for page in reader.pages:
-        contents = page.get_contents()
+        if len(reader.pages) > MAX_PAGES:
+            raise JDParseError(
+                "PDF must contain no more than 20 pages."
+            )
 
-        if contents is not None:
-            if len(contents.get_data()) > MAX_DOCUMENT_SIZE:
-                raise JDParseError(
-                    "PDF page content is too large."
-                )
+        parts = []
+        text_length = 0
+        decoded_bytes = 0
 
-        parts.append(page.extract_text() or "")
+        for page in reader.pages:
+            contents = page.get_contents()
 
-    return "\n".join(parts)
+            if contents is not None:
+                page_bytes = len(contents.get_data())
+                if page_bytes > MAX_DOCUMENT_SIZE:
+                    raise JDParseError("PDF page content is too large.")
+                decoded_bytes += page_bytes
+                if decoded_bytes > MAX_DOCUMENT_SIZE:
+                    raise JDParseError("PDF total page content is too large.")
+
+            text_length = _append_bounded_text(
+                parts, page.extract_text() or "", text_length
+            )
+
+        return "\n".join(parts)
 
 
 def extract_docx(data):
@@ -61,19 +106,26 @@ def extract_docx(data):
         if sum(entry.file_size for entry in entries) > MAX_DOCUMENT_SIZE:
             raise JDParseError("Word document is too large.")
 
-        if "word/document.xml" not in archive.namelist():
+        names = [entry.filename for entry in entries]
+        if len(set(names)) != len(names):
+            raise JDParseError("Word document has duplicate archive entries.")
+        if any(entry.flag_bits & 1 for entry in entries):
+            raise JDParseError("Encrypted Word document parts are not supported.")
+
+        if "word/document.xml" not in names:
             raise JDParseError("Invalid Word document.")
 
     document = Document(BytesIO(data))
     parts = []
+    text_length = 0
 
     for block in document.iter_inner_content():
         if isinstance(block, Paragraph):
-            parts.append(block.text)
+            text_length = _append_bounded_text(parts, block.text, text_length)
         else:
             for row in block.rows:
-                parts.append(
-                    " | ".join(cell.text for cell in row.cells)
+                text_length = _append_bounded_text(
+                    parts, " | ".join(cell.text for cell in row.cells), text_length
                 )
 
     return "\n".join(parts)
