@@ -5,7 +5,7 @@ import secrets
 import time
 from pathlib import Path
 from urllib.parse import parse_qs
-
+from main import apply_security_headers
 import jwt
 from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -84,9 +84,10 @@ async def tester_gate(request: Request, call_next):
         response = RedirectResponse("/login?expired=1", status_code=303)
     else:
         response = JSONResponse({"detail": "Tester access required."}, status_code=401)
+    apply_security_headers(response.headers)
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
-    response.headers["Referrer-Policy"] = "same-origin"
+
     return response
 
 

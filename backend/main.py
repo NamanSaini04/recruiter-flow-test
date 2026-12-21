@@ -51,6 +51,8 @@ from datetime import date
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
 from pydantic import model_validator
 from pydantic import ValidationError
 from pydantic import (
@@ -89,11 +91,54 @@ else:
 app = FastAPI(title="AI by AI | Requisitions")
 app.add_middleware(CORSMiddleware, allow_origins=[ORIGIN], allow_headers=["Authorization","Content-Type"],
                    allow_methods=["GET","POST","PATCH"])
+
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 bearer = HTTPBearer(auto_error=False)
 DEMO_ID = "4a96ad91-eeaf-4bbb-b438-aae2e6fdbb56"
 
+# Baseline HTTP security headers for API responses.
+def apply_security_headers(headers):
+    headers["Cache-Control"] = "no-store"
+    headers["X-Content-Type-Options"] = "nosniff"
+    headers["X-Frame-Options"] = "DENY"
+    headers["Referrer-Policy"] = "no-referrer"
 
+
+class SecurityHeadersMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                apply_security_headers(headers)
+
+            await send(message)
+
+        await self.app(
+            scope,
+            receive,
+            send_with_security_headers
+        )
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_handler(request, exc):
+    response = JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error."},
+    )
+
+    apply_security_headers(response.headers)
+    return response
 class Login(BaseModel):
     email: str = Field(max_length=320)
     password: str = Field(min_length=1, max_length=1024)
