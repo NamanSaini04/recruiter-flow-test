@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 from main import apply_security_headers
 import jwt
+from main import SafeAccessLogMiddleware
 from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -154,3 +155,4 @@ async def apply_page():
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="tester-frontend")
+app.add_middleware(SafeAccessLogMiddleware)

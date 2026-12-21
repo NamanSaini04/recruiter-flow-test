@@ -11,4 +11,4 @@ ENV DEMO_DB=/var/lib/recruiter/demo.sqlite3
 ENV PYTHONDONTWRITEBYTECODE=1
 
 USER 10001:10001
-CMD ["sh","-c","exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]
+CMD ["sh","-c","exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --no-access-log"]

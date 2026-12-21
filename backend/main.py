@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import time
 import json
+import logging
 from contextlib import closing
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -129,6 +130,95 @@ class SecurityHeadersMiddleware:
 
 
 app.add_middleware(SecurityHeadersMiddleware)
+SAFE_ACCESS_LOGGER = logging.getLogger(
+    "uvicorn.recruiter_access"
+)
+
+SAFE_HTTP_METHODS = {
+    "GET", "POST", "PUT", "PATCH",
+    "DELETE", "HEAD", "OPTIONS",
+}
+
+SAFE_DIRECT_ACCESS_PATHS = {
+    "/",
+    "/health",
+    "/login",
+    "/signup",
+    "/workspace",
+    "/apply",
+    "/clients",
+    "/session",
+    "/logout",
+    "/tester-access",
+    "/invitation",
+    "/invitation/app.js",
+    "/invitation/accept",
+    "/invitation/password",
+    "/invitation/login",
+    "/invitation/logout",
+    "/docs",
+    "/redoc",
+    "/openapi.json",
+}
+
+
+class SafeAccessLogMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] != "http"
+            or scope.get("recruiter.safe_access_log")
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        scope["recruiter.safe_access_log"] = True
+
+        method = scope.get("method", "")
+
+        if method not in SAFE_HTTP_METHODS:
+            method = "OTHER"
+
+        status = 500
+
+        async def capture_status(message):
+            nonlocal status
+
+            if message["type"] == "http.response.start":
+                status = message["status"]
+
+            await send(message)
+
+        try:
+            await self.app(scope, receive, capture_status)
+
+        finally:
+            route = getattr(
+                scope.get("route"),
+                "path",
+                None,
+            )
+
+            if not isinstance(route, str):
+                path = scope.get("path", "")
+
+                route = (
+                    path
+                    if path in SAFE_DIRECT_ACCESS_PATHS
+                    else "<unmatched>"
+                )
+
+            SAFE_ACCESS_LOGGER.info(
+                "%s %s %d",
+                method,
+                route,
+                status,
+            )
+
+
+app.add_middleware(SafeAccessLogMiddleware)
 
 VALIDATION_MESSAGES = {
     "missing": "Required field is missing.",
