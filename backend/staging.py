@@ -26,6 +26,12 @@ COOKIE = "__Host-recruiter-test"
 INVITE_UI = Path(__file__).with_name("tester_ui")
 INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login", "/invitation/logout"}
 WEB = Path(__file__).with_name("web")
+CONTENT_SECURITY_POLICY = (
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
 PUBLIC_PAGES = {"/": "index.html", "/login": "login.html", "/signup": "signup.html", "/invitation": "invitation.html"}
 PASSCODE_DESTINATIONS = {"login": "/login?access=passcode", "signup": "/signup?access=passcode"}
 
@@ -86,6 +92,14 @@ async def tester_gate(request: Request, call_next):
     else:
         response = JSONResponse({"detail": "Tester access required."}, status_code=401)
     apply_security_headers(response.headers)
+    content_type = response.headers.get(
+        "content-type", ""
+    ).split(";", 1)[0].strip().lower()
+
+    if content_type == "text/html":
+        response.headers["Content-Security-Policy"] = (
+            CONTENT_SECURITY_POLICY
+        )
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
 

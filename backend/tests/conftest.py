@@ -152,9 +152,8 @@ def staging_app(monkeypatch, tmp_path):
     """Real middleware/routes, dummy static build, fake upstream."""
     fixtures = tmp_path / "staging"
     fixtures.mkdir()
-    for name in ("main.py", "invitations.py", "staging.py", "jd_parser.py","jd_requirements.py","jd_extractor.py", "competency_framework.py",
-        "competency_generator.py",):
-        shutil.copyfile(BACKEND / name, fixtures / name)
+    for source in BACKEND.glob("*.py"):
+        shutil.copyfile(source, fixtures / source.name)
     web = fixtures / "web"
     web.mkdir()
     for page in ("index", "login", "signup", "invitation", "workspace"):
