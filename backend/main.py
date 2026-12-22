@@ -74,6 +74,12 @@ from candidate_applications import (
     CandidateAnswer,
     download_candidate_cv,
 )
+from candidate_assessment import calculate_framework_score
+
+from candidate_assessment_result import (
+    CandidateAssessmentResult,
+    validate_assessment_for_framework,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
@@ -578,6 +584,37 @@ def cloud(method, path, token=None, **kwargs):
             raise HTTPException(502, "Upstream response was not valid JSON.")
     if response.status_code in (400,401,403) and path.startswith("/auth/"):
         raise HTTPException(401, "Sign in again or check your credentials.")
+
+    if (
+        path == "/rest/v1/rpc/get_latest_application_assessment"
+        and response.status_code in (401, 404, 409, 422)
+    ):
+        try:
+            error_body = response.json()
+        except ValueError:
+            error_body = None
+
+        if (
+            isinstance(error_body, dict)
+            and error_body.get("code")
+            == f"PT{response.status_code}"
+        ):
+            messages = {
+                401: "Authentication required.",
+                404: "Application unavailable.",
+                409: "Assessment context unavailable.",
+                422: "Invalid application identifiers.",
+            }
+
+            raise HTTPException(
+                response.status_code,
+                messages[response.status_code],
+            )
+
+        raise HTTPException(
+            502,
+            "Invalid assessment service response.",
+        )
 
     if (
         path == "/rest/v1/rpc/get_application_assessment_context"
@@ -3303,6 +3340,189 @@ def get_application_assessment_context(
     response.headers["Cache-Control"] = "no-store"
 
     return context
+
+class LatestApplicationAssessmentResponse(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessment_id: UUID
+    application_id: UUID
+    job_id: UUID
+
+    competency_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )
+
+    screening_revision: int = Field(
+        strict=True,
+        ge=1,
+        le=2147483647,
+    )
+
+    model_id: str = Field(
+        strict=True,
+        min_length=1,
+        max_length=120,
+    )
+
+    rubric_version: str = Field(
+        strict=True,
+        min_length=1,
+        max_length=64,
+    )
+
+    assessment_result: CandidateAssessmentResult
+
+    overall_score: float | None = Field(
+        strict=True,
+        ge=0,
+        le=100,
+        allow_inf_nan=False,
+    )
+
+    coverage: float = Field(
+        strict=True,
+        ge=0,
+        le=100,
+        allow_inf_nan=False,
+    )
+
+    cv_text_available: bool = Field(strict=True)
+
+    generated_by: UUID
+
+    generated_at: AwareDatetime
+
+@app.get(
+    "/clients/{client_id}/jobs/{job_id}/"
+    "applications/{application_id}/assessment"
+)
+def get_latest_application_assessment(
+    client_id: UUID,
+    job_id: UUID,
+    application_id: UUID,
+    response: Response,
+    user=Depends(identity),
+):
+
+    _, token = require_owned_application_job(
+        client_id,
+        job_id,
+        user,
+    )
+
+    owner, _ = user
+
+    records = cloud(
+        "POST",
+        "/rest/v1/rpc/get_latest_application_assessment",
+        token,
+        json={
+            "p_client_id": str(client_id),
+            "p_job_id": str(job_id),
+            "p_application_id": str(application_id),
+        },
+    )
+
+    if records == []:
+
+        response.headers["Cache-Control"] = "no-store"
+
+        return {"assessment": None}
+
+    if (
+        not isinstance(records, list)
+        or len(records) != 1
+        or not isinstance(records[0], dict)
+    ):
+        raise HTTPException(
+            502,
+            "Invalid assessment response.",
+        )
+
+    try:
+
+        assessment = (
+            LatestApplicationAssessmentResponse
+            .model_validate(records[0])
+        )
+
+    except ValidationError as exc:
+
+        raise HTTPException(
+            502,
+            "Invalid assessment data.",
+        ) from exc
+
+    if (
+        assessment.application_id != application_id
+        or assessment.job_id != job_id
+        or str(assessment.generated_by) != str(owner)
+        or not assessment.model_id.strip()
+        or not assessment.rubric_version.strip()
+    ):
+        raise HTTPException(
+            502,
+            "Invalid assessment metadata.",
+        )
+
+    context = get_application_assessment_context(
+        client_id=client_id,
+        job_id=job_id,
+        application_id=application_id,
+        response=response,
+        user=user,
+    )
+
+    try:
+
+        context = (
+            ApplicationAssessmentContextResponse
+            .model_validate(context)
+        )
+
+        if (
+            assessment.competency_revision
+            != context.competency_revision
+            or assessment.screening_revision
+            != context.screening_revision
+        ):
+            raise ValueError("Assessment revision mismatch.")
+
+        validate_assessment_for_framework(
+            assessment.assessment_result,
+            context.competency_framework,
+        )
+
+        scores = {
+            item.competency_name: item.score
+            for item in
+            assessment.assessment_result.competencies
+        }
+
+        expected = calculate_framework_score(
+            context.competency_framework,
+            scores,
+        )
+
+        if (
+            assessment.overall_score != expected["score"]
+            or assessment.coverage != expected["coverage"]
+        ):
+            raise ValueError("Assessment score mismatch.")
+
+    except (ValidationError, ValueError) as exc:
+
+        raise HTTPException(
+            502,
+            "Saved assessment could not be verified.",
+        ) from exc
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return {"assessment": assessment}
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
