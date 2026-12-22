@@ -82,3 +82,66 @@ def calculate_framework_score(framework, scores):
     }
 
     return calculate_weighted_score(weights, scores)
+
+
+def build_screening_evidence(framework, questionnaire, answers):
+    """Map candidate screening answers to approved competencies."""
+
+    from candidate_applications import CandidateAnswer
+    from screening_questionnaire import (
+        validate_questionnaire_for_framework,
+    )
+
+    validate_questionnaire_for_framework(
+        questionnaire,
+        framework,
+    )
+
+    if not isinstance(answers, list):
+        raise ValueError("Answers must be a list.")
+
+    if any(
+        not isinstance(answer, CandidateAnswer)
+        for answer in answers
+    ):
+        raise ValueError("Answers must be validated.")
+
+    validated_answers = [
+        CandidateAnswer.model_validate(answer.model_dump())
+        for answer in answers
+    ]
+
+    expected_ids = list(
+        range(1, len(questionnaire.questions) + 1)
+    )
+
+    actual_ids = [
+        answer.question_id
+        for answer in validated_answers
+    ]
+
+    if actual_ids != expected_ids:
+        raise ValueError(
+            "Answers must match the screening question sequence."
+        )
+
+    evidence = {
+        competency.name: []
+        for competency in framework.competencies
+    }
+
+    for question, answer in zip(
+        questionnaire.questions,
+        validated_answers,
+        strict=True,
+    ):
+        evidence[question.competency_name].append(
+            {
+                "question_id": answer.question_id,
+                "question": question.question,
+                "evaluation_guidance": question.evaluation_guidance,
+                "answer": answer.answer,
+            }
+        )
+
+    return evidence
