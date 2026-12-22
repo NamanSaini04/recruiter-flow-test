@@ -580,6 +580,37 @@ def cloud(method, path, token=None, **kwargs):
         raise HTTPException(401, "Sign in again or check your credentials.")
 
     if (
+        path == "/rest/v1/rpc/get_application_assessment_context"
+        and response.status_code in (401, 404, 409, 422)
+    ):
+        try:
+            error_body = response.json()
+        except ValueError:
+            error_body = None
+
+        if (
+            isinstance(error_body, dict)
+            and error_body.get("code")
+            == f"PT{response.status_code}"
+        ):
+            messages = {
+                401: "Authentication required.",
+                404: "Application unavailable.",
+                409: "Assessment context unavailable.",
+                422: "Invalid application identifiers.",
+            }
+
+            raise HTTPException(
+                response.status_code,
+                messages[response.status_code],
+            )
+
+        raise HTTPException(
+            502,
+            "Invalid assessment context response.",
+        )
+
+    if (
         path == "/rest/v1/rpc/approve_competency_framework"
         and response.status_code in (401, 404, 409, 422)
     ):
@@ -2903,6 +2934,31 @@ async def submit_candidate_application(
         submission,
         cv_bytes,
     )
+
+class ApplicationAssessmentContextResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    application_id: UUID
+    job_id: UUID
+
+    competency_revision: int = Field(
+        strict=True,
+        ge=0,
+        le=2147483647,
+    )
+
+    screening_revision: int = Field(
+        strict=True,
+        ge=1,
+        le=2147483647,
+    )
+
+    competency_framework: CompetencyFramework
+
+    screening_questionnaire: ScreeningQuestionnaire
+
+    captured_at: AwareDatetime
+
 class CandidateApplicantResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -3174,6 +3230,79 @@ def download_job_application_cv(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+@app.get(
+    "/clients/{client_id}/jobs/{job_id}/"
+    "applications/{application_id}/assessment-context",
+    response_model=ApplicationAssessmentContextResponse,
+)
+def get_application_assessment_context(
+    client_id: UUID,
+    job_id: UUID,
+    application_id: UUID,
+    response: Response,
+    user=Depends(identity),
+):
+
+    _, token = require_owned_application_job(
+        client_id,
+        job_id,
+        user,
+    )
+
+    records = cloud(
+        "POST",
+        "/rest/v1/rpc/get_application_assessment_context",
+        token,
+        json={
+            "p_client_id": str(client_id),
+            "p_job_id": str(job_id),
+            "p_application_id": str(application_id),
+        },
+    )
+
+    if (
+        not isinstance(records, list)
+        or len(records) != 1
+        or not isinstance(records[0], dict)
+    ):
+        raise HTTPException(
+            502,
+            "Invalid assessment context response.",
+        )
+
+    try:
+
+        context = (
+            ApplicationAssessmentContextResponse.model_validate(
+                records[0]
+            )
+        )
+
+        validate_questionnaire_for_framework(
+            context.screening_questionnaire,
+            context.competency_framework,
+        )
+
+    except (ValidationError, ValueError) as exc:
+
+        raise HTTPException(
+            502,
+            "Invalid assessment context data.",
+        ) from exc
+
+    if (
+        context.application_id != application_id
+        or context.job_id != job_id
+    ):
+        raise HTTPException(
+            502,
+            "Invalid assessment context metadata.",
+        )
+
+    response.headers["Cache-Control"] = "no-store"
+
+    return context
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
