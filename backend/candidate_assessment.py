@@ -72,3 +72,13 @@ def calculate_weighted_score(weights, scores):
         "score": final_score,
         "coverage": float(coverage),
     }
+
+def calculate_framework_score(framework, scores):
+    """Calculate a score using a validated competency framework."""
+
+    weights = {
+        competency.name: competency.weight
+        for competency in framework.competencies
+    }
+
+    return calculate_weighted_score(weights, scores)
