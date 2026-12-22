@@ -130,6 +130,145 @@ class SecurityHeadersMiddleware:
 
 
 app.add_middleware(SecurityHeadersMiddleware)
+class SafeServerErrorFilter(logging.Filter):
+    recruiter_safe_server_errors = True
+
+    def filter(self, record):
+        if record.levelno < logging.ERROR:
+            return True
+
+        event = "runtime_failure"
+
+        if isinstance(record.msg, str):
+            if record.msg.startswith(
+                "Exception in ASGI application"
+            ):
+                event = "request_exception"
+
+            elif record.msg.startswith(
+                "Exception in 'lifespan' protocol"
+            ):
+                event = "lifespan_exception"
+
+        exception_name = "unknown"
+
+        if record.exc_info:
+            name = getattr(
+                record.exc_info[0],
+                "__name__",
+                "",
+            )
+
+            if name in {
+                "RuntimeError",
+                "ValueError",
+                "TypeError",
+                "KeyError",
+                "AttributeError",
+                "TimeoutError",
+                "OSError",
+                "ConnectionError",
+            }:
+                exception_name = name
+            else:
+                exception_name = "other"
+
+        record.msg = (
+            f"server_error event={event} "
+            f"exception={exception_name}"
+        )
+
+        record.args = ()
+        record.exc_info = None
+        record.exc_text = None
+        record.stack_info = None
+
+        return True
+
+
+def install_safe_server_error_logging():
+    logger = logging.getLogger("uvicorn.error")
+
+    if not any(
+        getattr(existing, "recruiter_safe_server_errors", False)
+        for existing in logger.filters
+    ):
+        logger.addFilter(SafeServerErrorFilter())
+
+SAFE_LIBRARY_LOGGER = logging.getLogger(
+    "uvicorn.recruiter_library"
+)
+
+SENSITIVE_LIBRARY_NAMESPACES = (
+    "httpx",
+    "httpcore",
+    "openai",
+    "pypdf",
+    "python_multipart",
+    "multipart",
+)
+
+
+class SafeLibraryLogHandler(logging.Handler):
+    def __init__(self, library):
+        super().__init__(level=logging.WARNING)
+        self.library = library
+
+    def emit(self, record):
+        if record.levelno >= logging.CRITICAL:
+            level = logging.CRITICAL
+        elif record.levelno >= logging.ERROR:
+            level = logging.ERROR
+        else:
+            level = logging.WARNING
+
+        safe_message = (
+            f"library_event library={self.library}"
+        )
+
+        record.msg = safe_message
+        record.args = ()
+        record.exc_info = None
+        record.exc_text = None
+        record.stack_info = None
+        record.message = safe_message
+
+        SAFE_LIBRARY_LOGGER.log(
+            level,
+            safe_message,
+        )
+
+
+def normalize_library_children(logger):
+    for child in logger.getChildren():
+        for handler in list(child.handlers):
+            child.removeHandler(handler)
+
+        child.setLevel(logging.NOTSET)
+        child.propagate = True
+
+        normalize_library_children(child)
+
+
+def configure_safe_library_logging():
+    for namespace in SENSITIVE_LIBRARY_NAMESPACES:
+        logger = logging.getLogger(namespace)
+
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
+
+        logger.addHandler(
+            SafeLibraryLogHandler(namespace)
+        )
+
+        normalize_library_children(logger)
+
+
+configure_safe_library_logging()
+install_safe_server_error_logging()
 SAFE_ACCESS_LOGGER = logging.getLogger(
     "uvicorn.recruiter_access"
 )
