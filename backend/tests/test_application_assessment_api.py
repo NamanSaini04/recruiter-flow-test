@@ -357,3 +357,569 @@ def test_malformed_assessment_rpc_error(
         exc.value.detail
         == "Invalid assessment service response."
     )
+
+@pytest.fixture
+def generation_api(cloud_app, monkeypatch):
+
+    import httpx
+    import jwt
+    import time
+
+    from uuid import UUID
+    from fastapi import HTTPException
+
+    session_id = str(uuid4())
+
+    token = jwt.encode(
+        {
+            "sub": OWNER,
+            "role": "authenticated",
+            "session_id": session_id,
+            "exp": int(time.time()) + 3600,
+        },
+        "synthetic-test-signing-key-for-unit-tests-only",
+        algorithm="HS256",
+    )
+
+    pdf = b"%PDF-1.4\nSynthetic CV\n%%EOF"
+
+    answers = [
+        {
+            "question_id": 1,
+            "answer": "Used Python to analyse data.",
+        },
+        {
+            "question_id": 2,
+            "answer": "Used SQL joins.",
+        },
+    ]
+
+    state = {
+        "mode": "success",
+        "calls": [],
+        "cv_text": "Synthetic Python and SQL experience.",
+    }
+
+    monkeypatch.setenv(
+        "CANDIDATE_ASSESSMENT_AI_ENABLED",
+        "true",
+    )
+
+    monkeypatch.setenv(
+        "CANDIDATE_ASSESSMENT_DEMO_APPLICATION_ID",
+        APP,
+    )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_MODEL", "test-model")
+
+    monkeypatch.setattr(
+        cloud_app,
+        "BASE",
+        "http://127.0.0.1:54321",
+    )
+
+    monkeypatch.setitem(
+        cloud_app.app.dependency_overrides,
+        cloud_app.identity,
+        lambda: (OWNER, token),
+    )
+
+    def fake_owned_job(client_id, job_id, user):
+
+        assert str(client_id) == CLIENT
+        assert str(job_id) == JOB
+        assert user == (OWNER, token)
+
+        return {"screening_revision": 4}, token
+
+    def fake_rate_limit(user, operation):
+
+        assert operation == "assessment"
+
+        if state["mode"] == "rate_limited":
+            raise HTTPException(429, "Too many requests.")
+
+    def fake_cloud(method, path, token=None, **kwargs):
+
+        if path == "/rest/v1/rpc/get_application_assessment_context":
+
+            state["calls"].append("context")
+
+            return [deepcopy(CONTEXT)]
+
+        if path == "/rest/v1/talent_applications":
+
+            state["calls"].append("application")
+
+            if state["mode"] == "missing":
+                return []
+
+            submitted_answers = deepcopy(answers)
+
+            if state["mode"] == "invalid_answers":
+                submitted_answers[1]["question_id"] = 1
+
+            return [
+                {
+                    "id": APP,
+                    "job_id": JOB,
+                    "answers": submitted_answers,
+                    "screening_revision": 4,
+                    "cv_object_path": f"{APP}/cv.pdf",
+                    "cv_size_bytes": len(pdf),
+                }
+            ]
+
+        if path == "/auth/v1/user":
+
+            state["calls"].append("reauth")
+
+            if state["mode"] == "expired":
+                raise HTTPException(401, "Session expired.")
+
+            return {"id": OWNER}
+
+        raise AssertionError(f"Unexpected request: {path}")
+
+    def fake_download(
+        base, headers, application_id, expected_size
+    ):
+
+        state["calls"].append("download")
+
+        assert str(application_id) == APP
+        assert expected_size == len(pdf)
+
+        return pdf
+
+    def fake_extract(data):
+
+        state["calls"].append("extract")
+
+        assert data == pdf
+
+        return {
+            "status": (
+                "available"
+                if state["cv_text"] is not None
+                else "unavailable"
+            ),
+            "text": state["cv_text"],
+        }
+
+    def fake_generate(
+        framework, questionnaire, candidate_answers, cv_text
+    ):
+
+        state["calls"].append("generate")
+
+        assert len(framework.competencies) == 2
+        assert len(questionnaire.questions) == 2
+        assert len(candidate_answers) == 2
+        assert cv_text == state["cv_text"]
+
+        result = deepcopy(RECORD["assessment_result"])
+
+        if state["mode"] == "invalid_evidence":
+
+            result["competencies"][0]["evidence"][0][
+                "quote"
+            ] = "Invented candidate evidence."
+
+        return cloud_app.CandidateAssessmentResult.model_validate(
+            result
+        )
+
+    def fake_save(method, url, **kwargs):
+
+        state["calls"].append("save")
+
+        assert method == "POST"
+
+        assert url.endswith(
+            "/rest/v1/rpc/save_application_assessment"
+        )
+
+        assert kwargs["headers"]["apikey"] == "sb_secret_test"
+
+        payload = kwargs["json"]
+
+        UUID(payload["p_assessment_id"])
+
+        assert payload["p_application_id"] == APP
+        assert payload["p_client_id"] == CLIENT
+        assert payload["p_job_id"] == JOB
+        assert payload["p_recruiter_id"] == OWNER
+        assert payload["p_session_id"] == session_id
+        assert payload["p_expected_competency_revision"] == 1
+        assert payload["p_expected_screening_revision"] == 4
+        assert payload["p_model_id"] == "test-model"
+
+        assert "overall_score" not in payload
+        assert "coverage" not in payload
+
+        assert "reauth" in state["calls"][
+            state["calls"].index("generate") + 1:
+        ]
+
+        if state["mode"] == "revoked_at_save":
+
+            return httpx.Response(
+                401,
+                json={"code": "PT401"},
+            )
+
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": payload["p_assessment_id"],
+                    "application_id": APP,
+                    "generated_by": OWNER,
+                    "model_id": payload["p_model_id"],
+                    "rubric_version": payload["p_rubric_version"],
+                    "assessment_result": payload["p_assessment_result"],
+                    "overall_score": 76,
+                    "coverage": 100,
+                    "cv_text_available": payload[
+                        "p_cv_text_available"
+                    ],
+                    "generated_at": "2026-12-22T11:00:00Z",
+                }
+            ],
+        )
+
+    monkeypatch.setattr(
+        cloud_app,
+        "require_owned_application_job",
+        fake_owned_job,
+    )
+
+    monkeypatch.setattr(
+        cloud_app,
+        "enforce_ai_generation_rate_limit",
+        fake_rate_limit,
+    )
+
+    monkeypatch.setattr(cloud_app, "cloud", fake_cloud)
+
+    monkeypatch.setattr(
+        cloud_app,
+        "candidate_service_headers",
+        lambda: {"apikey": "sb_secret_test"},
+    )
+
+    monkeypatch.setattr(
+        cloud_app,
+        "download_candidate_cv",
+        fake_download,
+    )
+
+    monkeypatch.setattr(
+        cloud_app,
+        "extract_candidate_cv_text",
+        fake_extract,
+        raising=False,
+    )
+
+    monkeypatch.setattr(
+        cloud_app,
+        "generate_candidate_assessment",
+        fake_generate,
+        raising=False,
+    )
+
+    monkeypatch.setattr(httpx, "request", fake_save)
+
+    with TestClient(cloud_app.app) as client:
+        yield client, state, cloud_app
+
+def test_generate_and_save_assessment(generation_api):
+
+    client, state, _ = generation_api
+
+    response = client.post(URL, json={})
+
+    assert response.status_code == 201, response.text
+
+    result = response.json()["assessment"]
+
+    assert result["application_id"] == APP
+    assert result["overall_score"] == 76
+    assert result["coverage"] == 100
+    assert result["cv_text_available"] is True
+
+    assert response.headers["cache-control"] == "no-store"
+
+    assert state["calls"].count("generate") == 1
+    assert state["calls"].count("save") == 1
+
+
+@pytest.mark.parametrize(
+    "mode,expected_status",
+    [
+        ("missing", 404),
+        ("invalid_answers", 502),
+        ("invalid_evidence", 502),
+        ("expired", 401),
+        ("rate_limited", 429),
+    ],
+)
+def test_generation_failure_never_saves(
+    generation_api, mode, expected_status
+):
+
+    client, state, _ = generation_api
+
+    state["mode"] = mode
+
+    response = client.post(URL, json={})
+
+    assert response.status_code == expected_status
+    assert "save" not in state["calls"]
+
+    if mode in (
+        "missing",
+        "invalid_answers",
+        "rate_limited",
+    ):
+        assert "generate" not in state["calls"]
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [
+        "disabled",
+        "not_allowlisted",
+        "remote_database",
+    ],
+)
+def test_generation_configuration_guard(
+    generation_api, monkeypatch, configuration
+):
+
+    client, state, module = generation_api
+
+    if configuration == "disabled":
+
+        monkeypatch.setenv(
+            "CANDIDATE_ASSESSMENT_AI_ENABLED",
+            "false",
+        )
+
+    elif configuration == "not_allowlisted":
+
+        monkeypatch.setenv(
+            "CANDIDATE_ASSESSMENT_DEMO_APPLICATION_ID",
+            str(uuid4()),
+        )
+
+    else:
+
+        monkeypatch.setattr(
+            module,
+            "BASE",
+            "https://example.com",
+        )
+
+    response = client.post(URL, json={})
+
+    assert response.status_code == 503
+
+    assert "generate" not in state["calls"]
+    assert "save" not in state["calls"]
+
+
+def test_generate_without_readable_cv(generation_api):
+
+    client, state, _ = generation_api
+
+    state["cv_text"] = None
+
+    response = client.post(URL, json={})
+
+    assert response.status_code == 201
+
+    result = response.json()["assessment"]
+
+    assert result["cv_text_available"] is False
+    assert result["overall_score"] == 76
+
+
+def test_client_cannot_supply_assessment_score(generation_api):
+
+    client, state, _ = generation_api
+
+    response = client.post(
+        URL,
+        json={"overall_score": 100},
+    )
+
+    assert response.status_code == 422
+
+    assert "generate" not in state["calls"]
+    assert "save" not in state["calls"]
+
+
+def test_session_revoked_before_save(generation_api):
+
+    client, state, _ = generation_api
+
+    state["mode"] = "revoked_at_save"
+
+    response = client.post(URL, json={})
+
+    assert response.status_code == 401
+
+
+def test_anonymous_assessment_generation(cloud_app):
+
+    with TestClient(cloud_app.app) as client:
+
+        response = client.post(URL, json={})
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "status,body,expected_status",
+    [
+        (404, b'{"code":"PT404"}', 404),
+        (409, b'{"code":"PT409"}', 409),
+        (409, b'{"code":"PT404"}', 502),
+        (422, b'{"code":"PT422"}', 502),
+        (200, b'[]', 502),
+        (200, b'{}', 502),
+        (200, b'[{},{}]', 502),
+        (200, b'["invalid"]', 502),
+        (200, b'Invalid JSON', 502),
+    ],
+)
+def test_assessment_persistence_errors(
+    cloud_app,
+    monkeypatch,
+    status,
+    body,
+    expected_status,
+):
+    import httpx
+    from fastapi import HTTPException
+
+    def fake_request(method, url, **kwargs):
+
+        return httpx.Response(
+            status,
+            content=body,
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "request",
+        fake_request,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+
+        cloud_app.save_generated_application_assessment(
+            {"apikey": "synthetic-test-key"},
+            {},
+        )
+
+    assert exc.value.status_code == expected_status
+
+
+def test_assessment_persistence_timeout(
+    cloud_app,
+    monkeypatch,
+):
+    import httpx
+    from fastapi import HTTPException
+
+    def fake_request(method, url, **kwargs):
+
+        raise httpx.ReadTimeout(
+            "Simulated persistence timeout"
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "request",
+        fake_request,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+
+        cloud_app.save_generated_application_assessment(
+            {"apikey": "synthetic-test-key"},
+            {},
+        )
+
+    assert exc.value.status_code == 503
+
+    assert "could not be confirmed" in exc.value.detail
+
+def test_real_assessment_rate_limit(
+    cloud_app,
+    monkeypatch,
+):
+    from fastapi import HTTPException
+
+    clock = [100.0]
+
+    limiter = cloud_app._AIGenerationRateLimiter(
+        clock=lambda: clock[0]
+    )
+
+    monkeypatch.setattr(
+        cloud_app,
+        "_ai_generation_rate_limiter",
+        limiter,
+    )
+
+    user = (OWNER, TOKEN)
+
+    for _ in range(5):
+
+        cloud_app.enforce_ai_generation_rate_limit(
+            user,
+            "assessment",
+        )
+
+    with pytest.raises(HTTPException) as exc:
+
+        cloud_app.enforce_ai_generation_rate_limit(
+            user,
+            "assessment",
+        )
+
+    assert exc.value.status_code == 429
+    assert exc.value.headers["Retry-After"] == "60"
+
+    clock[0] += 60
+
+    cloud_app.enforce_ai_generation_rate_limit(
+        user,
+        "assessment",
+    )
+
+
+def test_assessment_combined_rate_limit(cloud_app):
+
+    limiter = cloud_app._AIGenerationRateLimiter(
+        clock=lambda: 100.0
+    )
+
+    for _ in range(5):
+        assert limiter.retry_after(OWNER, "assessment") == 0
+
+    for _ in range(5):
+        assert limiter.retry_after(OWNER, "screening") == 0
+
+    assert limiter.retry_after(OWNER, "jd") == 60
+
+    other_owner = str(uuid4())
+
+    assert limiter.retry_after(
+        other_owner, "assessment"
+    ) == 0

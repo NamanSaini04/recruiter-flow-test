@@ -76,6 +76,17 @@ from candidate_applications import (
 )
 from candidate_assessment import calculate_framework_score
 
+from candidate_assessment import build_screening_evidence
+
+from candidate_assessment_result import validate_assessment_sources
+
+from candidate_assessment_generator import (
+    CandidateAssessmentGenerationError,
+    generate_candidate_assessment,
+)
+
+from candidate_cv import extract_candidate_cv_text
+
 from candidate_assessment_result import (
     CandidateAssessmentResult,
     validate_assessment_for_framework,
@@ -915,7 +926,7 @@ class _AIGenerationRateLimiter:
     OPERATION_LIMIT = 5
     COMBINED_LIMIT = 10
     MAX_OWNERS = 4096
-    OPERATIONS = frozenset(("jd", "competencies", "screening"))
+    OPERATIONS = frozenset(("jd", "competencies", "screening","assessment"))
 
     def __init__(self, *, clock=None, max_owners=MAX_OWNERS):
         if max_owners < 1:
@@ -3523,6 +3534,491 @@ def get_latest_application_assessment(
     response.headers["Cache-Control"] = "no-store"
 
     return {"assessment": assessment}
+
+class ApplicationAssessmentGenerationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AssessmentSourceRecord(BaseModel):
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    job_id: UUID
+
+    answers: list[CandidateAnswer] = Field(
+        min_length=1,
+        max_length=20,
+    )
+
+    screening_revision: int = Field(
+        strict=True,
+        ge=1,
+    )
+
+    cv_object_path: str
+
+    cv_size_bytes: int = Field(
+        strict=True,
+        ge=1,
+        le=5242880,
+    )
+
+def require_assessment_generation_mode(application_id):
+
+    if (
+            LOCAL
+            or os.getenv("CANDIDATE_ASSESSMENT_AI_ENABLED") != "true"
+            or BASE.rstrip("/") not in (
+            "http://127.0.0.1:54321",
+            "http://localhost:54321",
+    )
+            or os.getenv(
+        "CANDIDATE_ASSESSMENT_DEMO_APPLICATION_ID"
+    ) != str(application_id)
+    ):
+        raise HTTPException(
+            503,
+            "Assessment generation is unavailable.",
+        )
+
+    model_id = os.getenv("OPENAI_MODEL", "")
+
+    if (
+            not os.getenv("OPENAI_API_KEY", "").strip()
+            or not model_id.strip()
+            or model_id != model_id.strip()
+            or len(model_id) > 120
+    ):
+        raise HTTPException(
+            503,
+            "AI assessment is not configured.",
+        )
+
+    return model_id
+
+def verified_assessment_session_id(owner, token):
+
+    # The same token must already have been verified
+    # by identity() or Supabase Auth.
+
+    try:
+
+        claims = jwt.decode(
+            token,
+            options={"verify_signature": False},
+        )
+
+        session_id = UUID(claims["session_id"])
+
+        expiry = claims["exp"]
+
+        if (
+                not session_id.int
+                or claims.get("sub") != str(owner)
+                or claims.get("role") != "authenticated"
+                or type(expiry) is not int
+                or expiry <= time.time()
+        ):
+            raise ValueError("Invalid recruiter session.")
+
+        return session_id
+
+    except (
+            jwt.InvalidTokenError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+    ):
+
+        raise HTTPException(
+            401,
+            "Recruiter session expired or invalid.",
+        ) from None
+
+def save_generated_application_assessment(
+            headers,
+            payload,
+    ):
+
+        try:
+
+            upstream = httpx.request(
+                "POST",
+                BASE + "/rest/v1/rpc/save_application_assessment",
+                headers={
+                    **headers,
+                    "Prefer": "return=representation",
+                },
+                json=payload,
+                timeout=10,
+                follow_redirects=False,
+            )
+
+        except httpx.RequestError:
+
+            raise HTTPException(
+                503,
+                "Assessment save could not be confirmed. "
+                "Reload the saved assessment before retrying.",
+            ) from None
+
+        try:
+
+            result = upstream.json()
+
+        except ValueError:
+
+            raise HTTPException(
+                502,
+                "Invalid assessment persistence response.",
+            ) from None
+
+        if not upstream.is_success:
+
+            if (
+                    upstream.status_code in (401, 404, 409)
+                    and isinstance(result, dict)
+                    and result.get("code")
+                    == f"PT{upstream.status_code}"
+            ):
+                messages = {
+                    401: "Recruiter session expired or invalid.",
+                    404: "Application unavailable.",
+                    409: "Assessment context unavailable or changed.",
+                }
+
+                raise HTTPException(
+                    upstream.status_code,
+                    messages[upstream.status_code],
+                )
+
+            raise HTTPException(
+                502,
+                "Assessment could not be saved.",
+            )
+
+        if (
+                not isinstance(result, list)
+                or len(result) != 1
+                or not isinstance(result[0], dict)
+        ):
+            raise HTTPException(
+                502,
+                "Invalid saved assessment response.",
+            )
+
+        return result[0]
+
+
+@app.post(
+    "/clients/{client_id}/jobs/{job_id}/"
+    "applications/{application_id}/assessment",
+    status_code=201,
+)
+def create_application_assessment(
+            client_id: UUID,
+            job_id: UUID,
+            application_id: UUID,
+            data: ApplicationAssessmentGenerationInput,
+            response: Response,
+            user=Depends(identity),
+    ):
+
+        model_id = require_assessment_generation_mode(
+            application_id
+        )
+
+        _, token = require_owned_application_job(
+            client_id,
+            job_id,
+            user,
+        )
+
+        owner, _ = user
+
+        session_id = verified_assessment_session_id(
+            owner,
+            token,
+        )
+
+        enforce_ai_generation_rate_limit(
+            user,
+            "assessment",
+        )
+
+        context = get_application_assessment_context(
+            client_id=client_id,
+            job_id=job_id,
+            application_id=application_id,
+            response=response,
+            user=user,
+        )
+
+        context = ApplicationAssessmentContextResponse.model_validate(
+            context
+        )
+
+        records = cloud(
+            "GET",
+            "/rest/v1/talent_applications",
+            token,
+            params={
+                "select": (
+                    "id,job_id,answers,screening_revision,"
+                    "cv_object_path,cv_size_bytes"
+                ),
+                "id": f"eq.{application_id}",
+                "job_id": f"eq.{job_id}",
+                "limit": "1",
+            },
+        )
+
+        if records == []:
+            raise HTTPException(
+                404,
+                "Application unavailable.",
+            )
+
+        if (
+                not isinstance(records, list)
+                or len(records) != 1
+                or not isinstance(records[0], dict)
+        ):
+            raise HTTPException(
+                502,
+                "Invalid application response.",
+            )
+
+        try:
+
+            source = AssessmentSourceRecord.model_validate(
+                records[0]
+            )
+
+            if (
+                    source.id != application_id
+                    or source.job_id != job_id
+                    or source.screening_revision
+                    != context.screening_revision
+                    or source.cv_object_path
+                    != f"{application_id}/cv.pdf"
+            ):
+                raise ValueError("Invalid application metadata.")
+
+            build_screening_evidence(
+                context.competency_framework,
+                context.screening_questionnaire,
+                source.answers,
+            )
+
+        except (ValidationError, ValueError):
+
+            raise HTTPException(
+                502,
+                "Invalid candidate assessment sources.",
+            ) from None
+
+        headers = candidate_service_headers()
+
+        pdf = download_candidate_cv(
+            BASE,
+            headers,
+            application_id,
+            source.cv_size_bytes,
+        )
+
+        try:
+
+            extracted = extract_candidate_cv_text(pdf)
+
+            if (
+                    not isinstance(extracted, dict)
+                    or set(extracted) != {"status", "text"}
+            ):
+                raise ValueError("Invalid CV extraction result.")
+
+            cv_text = extracted["text"]
+
+            if extracted["status"] == "available":
+
+                if (
+                        not isinstance(cv_text, str)
+                        or not cv_text.strip()
+                        or len(cv_text) > 10000
+                ):
+                    raise ValueError("Invalid CV text.")
+
+            elif extracted["status"] == "unavailable":
+
+                if cv_text is not None:
+                    raise ValueError("Invalid CV extraction status.")
+
+            else:
+
+                raise ValueError("Invalid CV extraction status.")
+
+            generated = generate_candidate_assessment(
+                context.competency_framework,
+                context.screening_questionnaire,
+                source.answers,
+                cv_text,
+            )
+
+            if not isinstance(
+                    generated,
+                    CandidateAssessmentResult,
+            ):
+                raise ValueError("Invalid generated assessment.")
+
+            assessment = CandidateAssessmentResult.model_validate(
+                generated.model_dump()
+            )
+
+            validate_assessment_sources(
+                assessment,
+                context.competency_framework,
+                context.screening_questionnaire,
+                source.answers,
+                cv_text,
+            )
+
+            scores = {
+                item.competency_name: item.score
+                for item in assessment.competencies
+            }
+
+            weighted = calculate_framework_score(
+                context.competency_framework,
+                scores,
+            )
+
+        except (
+                CandidateAssessmentGenerationError,
+                ValidationError,
+                ValueError,
+        ):
+
+            raise HTTPException(
+                502,
+                "Candidate assessment could not be generated.",
+            ) from None
+
+        # Reauthenticate after the potentially slow AI operation.
+
+        profile = cloud(
+            "GET",
+            "/auth/v1/user",
+            token,
+        )
+
+        if (
+                not isinstance(profile, dict)
+                or profile.get("id") != str(owner)
+        ):
+            raise HTTPException(
+                401,
+                "Recruiter session expired or invalid.",
+            )
+
+        if verified_assessment_session_id(
+                owner,
+                token,
+        ) != session_id:
+            raise HTTPException(
+                401,
+                "Recruiter session changed.",
+            )
+
+        # Recheck access to the historical snapshot.
+
+        current_context = get_application_assessment_context(
+            client_id=client_id,
+            job_id=job_id,
+            application_id=application_id,
+            response=response,
+            user=user,
+        )
+
+        current_context = (
+            ApplicationAssessmentContextResponse
+            .model_validate(current_context)
+        )
+
+        if current_context != context:
+            raise HTTPException(
+                409,
+                "Assessment context changed.",
+            )
+
+        assessment_id = uuid4()
+
+        payload = {
+            "p_assessment_id": str(assessment_id),
+            "p_client_id": str(client_id),
+            "p_job_id": str(job_id),
+            "p_application_id": str(application_id),
+            "p_recruiter_id": str(owner),
+            "p_session_id": str(session_id),
+            "p_expected_competency_revision":
+                context.competency_revision,
+            "p_expected_screening_revision":
+                context.screening_revision,
+            "p_model_id": model_id,
+            "p_rubric_version": "v1",
+            "p_assessment_result":
+                assessment.model_dump(mode="json"),
+            "p_cv_text_available": cv_text is not None,
+        }
+
+        saved = save_generated_application_assessment(
+            headers,
+            payload,
+        )
+
+        try:
+
+            saved = dict(saved)
+
+            saved["assessment_id"] = saved.pop("id")
+            saved["job_id"] = str(job_id)
+
+            saved["competency_revision"] = (
+                context.competency_revision
+            )
+
+            saved["screening_revision"] = (
+                context.screening_revision
+            )
+
+            result = LatestApplicationAssessmentResponse.model_validate(
+                saved
+            )
+
+            if (
+                    result.assessment_id != assessment_id
+                    or result.application_id != application_id
+                    or str(result.generated_by) != str(owner)
+                    or result.model_id != model_id
+                    or result.rubric_version != "v1"
+                    or result.assessment_result != assessment
+                    or result.overall_score != weighted["score"]
+                    or result.coverage != weighted["coverage"]
+                    or result.cv_text_available != (cv_text is not None)
+            ):
+                raise ValueError("Saved assessment mismatch.")
+
+        except (ValidationError, ValueError, KeyError):
+
+            raise HTTPException(
+                502,
+                "Saved assessment could not be verified.",
+            ) from None
+
+        response.headers["Cache-Control"] = "no-store"
+
+        return {"assessment": result}
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")

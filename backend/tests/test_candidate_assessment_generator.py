@@ -60,18 +60,12 @@ def ctx(monkeypatch):
         )
     ]
 
-    assessment = CandidateAssessmentResult(
+    assessment = generator.CandidateAssessmentDraft(
         competencies=[
             {
                 "competency_name": "Python",
                 "score": 80,
-                "evidence": [
-                    {
-                        "source": "screening",
-                        "question_id": 1,
-                        "quote": "Cleaned sales data using Pandas.",
-                    }
-                ],
+                "evidence_ids": ["Q01_001"],
                 "rationale": "Relevant data cleaning experience.",
                 "missing_evidence": [],
             }
@@ -138,7 +132,7 @@ def test_successful_assessment(ctx):
 
     assert request["store"] is False
     assert request["model"] == "synthetic-test-model"
-    assert request["text_format"] is CandidateAssessmentResult
+    assert request["text_format"] is generator.CandidateAssessmentDraft
 
     payload = json.loads(
         request["input"][1]["content"]
@@ -147,10 +141,15 @@ def test_successful_assessment(ctx):
     assert set(payload) == {
         "competencies",
         "screening_evidence",
-        "cv_text",
+        "cv_evidence",
     }
 
     assert "weight" not in payload["competencies"][0]
+    assert isinstance(result, CandidateAssessmentResult)
+
+    assert result.competencies[0].evidence[0].quote == (
+        "Cleaned sales data using Pandas."
+    )
 
 
 def test_insufficient_evidence(ctx):
@@ -158,7 +157,7 @@ def test_insufficient_evidence(ctx):
     item = ctx.state["result"].competencies[0]
 
     item.score = None
-    item.evidence = []
+    item.evidence_ids = []
     item.rationale = "Insufficient supporting evidence."
     item.missing_evidence = [
         "Provide a specific project example."
@@ -242,13 +241,12 @@ def test_incomplete_response(ctx, status, has_result):
 
 
 def test_fabricated_evidence(ctx):
-
-    ctx.state["result"].competencies[0].evidence[0].quote = (
-        "Managed a global analytics department."
-    )
+    ctx.state["result"].competencies[0].evidence_ids = [
+        "CV_999"
+    ]
 
     with pytest.raises(
-        generator.CandidateAssessmentGenerationError
+            generator.CandidateAssessmentGenerationError
     ):
         run_assessment(ctx)
 
@@ -287,3 +285,176 @@ def test_invalid_screening_answers(ctx):
         run_assessment(ctx)
 
     assert ctx.calls == []
+
+def test_cv_evidence_reference(ctx):
+
+    ctx.state["result"].competencies[0].evidence_ids = [
+        "CV_001"
+    ]
+
+    result = run_assessment(ctx)
+
+    evidence = result.competencies[0].evidence[0]
+
+    assert evidence.source == "cv"
+    assert evidence.question_id is None
+    assert evidence.quote == ctx.inputs["cv_text"]
+
+
+def test_cv_reference_when_cv_unavailable(ctx):
+
+    ctx.inputs["cv_text"] = None
+
+    ctx.state["result"].competencies[0].evidence_ids = [
+        "CV_001"
+    ]
+
+    with pytest.raises(
+        generator.CandidateAssessmentGenerationError
+    ):
+        run_assessment(ctx)
+
+
+def test_duplicate_evidence_ids(ctx):
+
+    ctx.state["result"].competencies[0].evidence_ids = [
+        "Q01_001",
+        "Q01_001",
+    ]
+
+    with pytest.raises(
+        generator.CandidateAssessmentGenerationError
+    ):
+        run_assessment(ctx)
+
+
+def test_cross_competency_evidence_reference(ctx):
+
+    ctx.inputs["framework"] = CompetencyFramework(
+        competencies=[
+            {
+                "name": "Python",
+                "description": "Python analysis",
+                "weight": 60,
+            },
+            {
+                "name": "SQL",
+                "description": "Database analysis",
+                "weight": 40,
+            },
+        ]
+    )
+
+    ctx.inputs["questionnaire"] = ScreeningQuestionnaire(
+        questions=[
+            {
+                "competency_name": "Python",
+                "question": "Describe Python experience.",
+                "evaluation_guidance":
+                    "Look for Python examples.",
+            },
+            {
+                "competency_name": "SQL",
+                "question": "Describe SQL experience.",
+                "evaluation_guidance":
+                    "Look for SQL examples.",
+            },
+        ]
+    )
+
+    ctx.inputs["answers"] = [
+        CandidateAnswer(
+            question_id=1,
+            answer="Analysed data using Python.",
+        ),
+        CandidateAnswer(
+            question_id=2,
+            answer="Queried databases using SQL.",
+        ),
+    ]
+
+    ctx.state["result"] = (
+        generator.CandidateAssessmentDraft(
+            competencies=[
+                {
+                    "competency_name": "Python",
+                    "score": 80,
+                    "evidence_ids": ["Q02_001"],
+                    "rationale": "Relevant experience.",
+                    "missing_evidence": [],
+                },
+                {
+                    "competency_name": "SQL",
+                    "score": 70,
+                    "evidence_ids": ["Q02_001"],
+                    "rationale": "Relevant experience.",
+                    "missing_evidence": [],
+                },
+            ]
+        )
+    )
+
+    with pytest.raises(
+        generator.CandidateAssessmentGenerationError
+    ):
+        run_assessment(ctx)
+
+
+def test_long_cv_preserves_verbatim_excerpts(ctx):
+
+    ctx.inputs["cv_text"] = (
+        "Analysed business data using Python and Pandas. "
+        * 60
+    )
+
+    ctx.state["result"].competencies[0].evidence_ids = [
+        "CV_002"
+    ]
+
+    result = run_assessment(ctx)
+
+    payload = json.loads(
+        ctx.calls[0]["input"][1]["content"]
+    )
+
+    excerpts = payload["cv_evidence"]
+
+    assert len(excerpts) > 1
+
+    for excerpt in excerpts:
+
+        text = excerpt["text"]
+
+        assert 1 <= len(text) <= 400
+        assert text in ctx.inputs["cv_text"]
+
+    quote = result.competencies[0].evidence[0].quote
+
+    assert quote == excerpts[1]["text"]
+
+
+def test_long_screening_answer_reference(ctx):
+
+    answer = (
+        "Cleaned sales records using Pandas. " * 40
+    )
+
+    ctx.inputs["answers"] = [
+        CandidateAnswer(
+            question_id=1,
+            answer=answer,
+        )
+    ]
+
+    ctx.state["result"].competencies[0].evidence_ids = [
+        "Q01_002"
+    ]
+
+    result = run_assessment(ctx)
+
+    evidence = result.competencies[0].evidence[0]
+
+    assert evidence.source == "screening"
+    assert evidence.question_id == 1
+    assert 1 <= len(evidence.quote) <= 400
+    assert evidence.quote in answer
