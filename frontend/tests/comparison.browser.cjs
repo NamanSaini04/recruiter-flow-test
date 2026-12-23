@@ -1,0 +1,134 @@
+// Fictional data only. Every API call is intercepted; no provider is contacted.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+
+const CLIENT = "10000000-0000-4000-8000-000000000001", JOB = "10000000-0000-4000-8000-000000000002";
+const HUNT = "10000000-0000-4000-8000-000000000003", OWNER = "10000000-0000-4000-8000-000000000004";
+const APP = "10000000-0000-4000-8000-000000000005", APP2 = "10000000-0000-4000-8000-000000000006";
+const APP3 = "10000000-0000-4000-8000-000000000007", APP4 = "10000000-0000-4000-8000-000000000008";
+const AID = "10000000-0000-4000-8000-000000000009", HID = "10000000-0000-4000-8000-000000000010";
+const framework = { competencies: [{ name: "Python", description: "Programming", weight: 50 }, { name: "Design", description: "System design", weight: 50 }] };
+const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }, { competency_name: "Design", question: "Describe a design.", evaluation_guidance: "Look for examples." }] };
+const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
+const hunt = { id: HUNT, job_id: JOB, source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Unverified profile title", source_provider: "recruiter_submitted", status: "Hunted", linked_application_id: APP, link_revision: 1, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" };
+const applyAssessment = { assessment_id: AID, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 50, assessment_result: { competencies: [
+  { competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
+  { competency_name: "Design", score: null, rationale: "No supporting design evidence", evidence: [], missing_evidence: ["Design example missing"] },
+] } };
+const huntEvidence = "Built a fictional Python service.";
+const huntAssessment = { assessment_id: HID, candidate_id: HUNT, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fictional", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: null, coverage: 50, assessment_result: { competencies: [
+  { competency_name: "Python", score: 60, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] },
+  { competency_name: "Design", score: null, rationale: "No supplied design evidence", evidence: [], missing_evidence: ["Additional design evidence needed"] },
+] } };
+
+async function main() {
+  const url = new URL(process.env.TEST_URL || "http://127.0.0.1:13000");
+  if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
+  const page = await browser.newPage(); page.setDefaultTimeout(10000);
+  let mode = "ok", releaseHeld, markHeld, held;
+  function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
+  await page.route("**/*", route => {
+    const req = route.request();
+    return new URL(req.url()).origin === url.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort();
+  });
+  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//, async route => {
+    const req = route.request(), parsed = new URL(req.url()), path = parsed.pathname;
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "authorization,content-type" } });
+    assert.equal(req.method(), "GET");
+    assert.ok(["Bearer fictional-recruiter-token", "Bearer fictional-recruiter-token-2"].includes(req.headers().authorization));
+    let data, status = 200;
+    const root = `/clients/${CLIENT}/jobs/${JOB}`;
+    if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
+    else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Data Engineer", location: "Dubai", status: "Active", competency_framework: framework, competency_revision: 1, competency_approved_at: "2026-12-23T10:00:00Z", competency_approved_by: OWNER, screening_questionnaire: questionnaire, screening_revision: 1, screening_competency_revision: 1, screening_approved_at: "2026-12-23T10:00:00Z", screening_approved_by: OWNER }];
+    else if (path.endsWith("/application-link")) { data = {}; status = 404; }
+    else if (path === root + "/applications") {
+      const offset = Number(parsed.searchParams.get("offset"));
+      data = offset === 0 ? { applications: [apply(APP)], has_more: true } : { applications: [apply(APP2), apply(APP3), apply(APP4)], has_more: false };
+    } else if (path === root + "/hunt/candidates") data = Number(parsed.searchParams.get("offset")) === 0 ? { candidates: [hunt], has_more: true } : { candidates: [], has_more: false };
+    else if (path === root + `/applications/${APP}/review`) {
+      if (mode === "unavailable") { status = 503; data = { detail: "Unavailable" }; }
+      else if (mode === "changed") { status = 409; data = { detail: "Changed" }; }
+      else { if (["held", "scope", "timeout"].includes(mode)) { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); }
+        data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [], has_more: false }; }
+    } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
+      const id = path.split("/").at(-2); data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
+    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: applyAssessment };
+    else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/assessment`)) data = { assessment: null };
+    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
+    else if (path === root + `/hunt/candidates/${HUNT}/assessment`) {
+      if (mode === "held") { status = 403; data = { detail: "Denied" }; }
+      else data = { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
+    } else { status = 404; data = {}; }
+    return route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(data) }).catch(() => {});
+  });
+  try {
+    await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.evaluate(() => sessionStorage.setItem("session", "fictional-recruiter-token"));
+    await page.goto(new URL("/workspace", url).href, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.getByText("View requisition details").click();
+    const compare = page.getByRole("region", { name: "Candidate comparison" });
+    await compare.getByRole("button", { name: "Load APPLY applications" }).click();
+    await compare.getByLabel("Fictional Applicant 5").check();
+    await compare.getByRole("button", { name: "More APPLY applications" }).click();
+    await compare.getByLabel("Fictional Applicant 6").check();
+    await compare.getByLabel("Fictional Applicant 7").check();
+    await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+    await compare.getByLabel("Unverified profile title (unverified profile title)").check();
+    await compare.getByRole("button", { name: "More saved HUNT profiles" }).click();
+    await compare.getByText("No saved HUNT profiles on this page.").waitFor();
+    await compare.getByRole("button", { name: "Previous saved HUNT profiles" }).click();
+    assert.equal(await compare.getByLabel("Unverified profile title (unverified profile title)").isChecked(), true);
+    assert.equal(await compare.getByLabel("Fictional Applicant 8").isDisabled(), true);
+    await compare.getByRole("button", { name: "Previous APPLY applications" }).click();
+    assert.equal(await compare.getByLabel("Fictional Applicant 5").isChecked(), true);
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    const table = compare.getByRole("table", { name: "Candidate assessment comparison" });
+    await table.waitFor();
+    await table.getByText("No saved assessment. Scores and evidence are unavailable.").first().waitFor();
+    await table.getByText("Original AI score: 80 / 100.").waitFor();
+    await table.getByText("Recruiter-adjusted score: 75 / 100 (manual override).").waitFor();
+    await table.getByText("Design example missing").waitFor();
+    await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
+    mode = "unavailable"; await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await compare.getByText("The assessment service is unavailable or disabled.", { exact: false }).waitFor();
+    assert.equal(await table.count(), 0);
+    mode = "changed"; await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await compare.getByText("An assessment changed.", { exact: false }).waitFor();
+    assert.equal(await table.count(), 0);
+    // A new authenticated scope must never show an old delayed comparison.
+    mode = "scope"; prepareHold(); await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await held;
+    await page.evaluate(() => { sessionStorage.setItem("session", "fictional-recruiter-token-2"); window.dispatchEvent(new Event("pageshow")); });
+    await compare.getByText("0 of 4 candidates selected.").waitFor();
+    releaseHeld(); await page.waitForTimeout(200);
+    assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    assert.equal(await compare.getByText("Fictional Applicant 5").count(), 0);
+
+    // A hung request clears selection and fails closed after the bounded timeout.
+    mode = "ok";
+    await compare.getByRole("button", { name: "Load APPLY applications" }).click();
+    await compare.getByLabel("Fictional Applicant 5").check();
+    await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+    await compare.getByLabel("Unverified profile title (unverified profile title)").check();
+    mode = "timeout"; prepareHold(); await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await held;
+    await compare.getByText("The candidate request timed out.", { exact: false }).waitFor({ timeout: 22000 });
+    assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    releaseHeld(); await page.waitForTimeout(200); assert.equal(await table.count(), 0);
+
+    // Access denial wins over a different in-flight response and clears all data.
+    mode = "ok";
+    await compare.getByRole("button", { name: "Load APPLY applications" }).click();
+    await compare.getByLabel("Fictional Applicant 5").check();
+    await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+    await compare.getByLabel("Unverified profile title (unverified profile title)").check();
+    mode = "held"; prepareHold(); await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await held; await compare.getByText("Candidate access is unavailable.", { exact: false }).waitFor();
+    assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    releaseHeld(); await page.waitForTimeout(200);
+    assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    console.log("PASS: fictional comparison, pagination, missing data, failures, timeout, session change and denial race");
+  } finally { await browser.close(); }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

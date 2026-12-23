@@ -1,0 +1,155 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { getJobApplications, listHunt } from "./api";
+import { loadComparison } from "./comparisonData";
+
+const MAX_SELECTED = 4;
+const REQUEST_TIMEOUT_MS = 15000;
+const score = value => value === null ? "Not available" : `${value} / 100`;
+const candidateKey = candidate => `${candidate.kind}:${candidate.id}`;
+
+// Each column is a separate assessed record. Linked HUNT/APPLY records are
+// not merged: their recruiter-asserted identity link is not independently verified.
+export function CandidateComparison({ job, token, disabled, onAuthError }) {
+  const [pages, setPages] = useState({ apply: null, hunt: null });
+  const [selected, setSelected] = useState([]);
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [denied, setDenied] = useState(false);
+  const sequence = useRef(0), locked = useRef(false), controller = useRef(null);
+  const scope = `${job.client_id}:${job.id}:${token}`;
+  const scopeRef = useRef(scope); scopeRef.current = scope;
+  const [stateScope, setStateScope] = useState(scope);
+
+  useEffect(() => {
+    sequence.current++; locked.current = false;
+    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null);
+    setBusy(""); setError(""); setDenied(false); setStateScope(scope);
+    return () => { sequence.current++; controller.current?.abort(); controller.current = null; };
+  }, [scope]);
+
+  async function execute(label, action) {
+    if (locked.current || disabled || !token || denied) return;
+    locked.current = true; setBusy(label); setError("");
+    const activeController = new AbortController(); controller.current = activeController;
+    const version = ++sequence.current;
+    const current = () => sequence.current === version && scopeRef.current === scope;
+    let timer, onAbort;
+    try {
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => {
+        const err = new Error("Candidate request timed out."); err.code = "COMPARISON_TIMEOUT"; reject(err);
+      }, REQUEST_TIMEOUT_MS); });
+      const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(new Error("Candidate request cancelled."));
+        activeController.signal.addEventListener("abort", onAbort, { once: true });
+      });
+      await Promise.race([action(current, activeController.signal), timeout, aborted]);
+    }
+    catch (err) {
+      if (!current()) return;
+      if (err.code === "COMPARISON_TIMEOUT") {
+        activeController.abort();
+        sequence.current++; locked.current = false;
+        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+        setError("The candidate request timed out. Reload candidates and try again.");
+        return;
+      }
+      if ([401, 403, 404].includes(err.status)) {
+        activeController.abort();
+        sequence.current++; locked.current = false;
+        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy(""); setDenied(true);
+        setError("Candidate access is unavailable. Reload the workspace or sign in again.");
+        if (err.status === 401) onAuthError?.(err);
+        return;
+      }
+      setResult(null);
+      setError(err.status === 503 ? "The assessment service is unavailable or disabled. Try again when it is available." : err.status === 409 ? "An assessment changed. Reload the comparison before reviewing scores." : "The comparison could not be loaded. Try again.");
+    } finally { clearTimeout(timer); activeController.signal.removeEventListener("abort", onAbort); if (controller.current === activeController) controller.current = null; if (current()) { locked.current = false; setBusy(""); } }
+  }
+
+  async function loadPage(kind, offset = 0) {
+    await execute(`load-${kind}`, async current => {
+      const page = kind === "apply"
+        ? await getJobApplications(job.client_id, job.id, token, offset)
+        : await listHunt(job.client_id, job.id, token, offset);
+      if (!current()) return;
+      const items = kind === "apply"
+        ? page.applications.map(item => ({ kind, id: item.id, label: item.candidate_name }))
+        : page.candidates.map(item => ({ kind, id: item.id, label: item.source_title }));
+      setPages(old => ({ ...old, [kind]: { items, offset, has_more: page.has_more } }));
+    });
+  }
+
+  function toggle(candidate) {
+    if (busy || disabled || denied) return;
+    setResult(null); setError("");
+    setSelected(old => old.some(item => candidateKey(item) === candidateKey(candidate))
+      ? old.filter(item => candidateKey(item) !== candidateKey(candidate))
+      : old.length < MAX_SELECTED ? [...old, candidate] : old);
+  }
+
+  async function compare() {
+    if (selected.length < 2 || selected.length > MAX_SELECTED) return;
+    await execute("compare", async (current, signal) => {
+      setResult(null);
+      const data = await loadComparison(job.client_id, job.id, token, selected.map(({ kind, id }) => ({ kind, id })), { signal });
+      if (current()) setResult(data);
+    });
+  }
+
+  const competencies = result ? [...new Set(result.flatMap(item => item.framework?.competencies.map(c => c.name) || []))] : [];
+  // Effects clear the previous scope after render; never display it in between.
+  if (stateScope !== scope) return <section aria-label="Candidate comparison"><h3>Compare candidates</h3><p role="status">Loading comparison…</p></section>;
+  return <section aria-label="Candidate comparison" style={{ marginTop: 32 }}>
+    <h3>Compare candidates</h3>
+    <p>Select two to four saved HUNT profiles or applications. This comparison is a point-in-time view; reload it after a review or assessment changes. Recruiters make all decisions.</p>
+    <p>HUNT profile titles are unverified discovery metadata, not competency evidence. Linked HUNT and APPLY records remain separate; a recruiter-asserted identity link is not independent verification.</p>
+    <p>Captured frameworks, weights and definitions may differ. A matching competency name does not establish identical assessment criteria.</p>
+    {(["apply", "hunt"]).map(kind => {
+      const page = pages[kind], heading = kind === "apply" ? "APPLY applications" : "saved HUNT profiles";
+      return <section key={kind} aria-label={`Choose ${heading}`}>
+        <button type="button" disabled={Boolean(busy) || disabled || denied || !token} onClick={() => loadPage(kind)}>
+          {busy === `load-${kind}` ? "Loading candidates…" : `Load ${heading}`}
+        </button>
+        {page && <>
+          {page.items.length === 0 ? <p>No {heading} on this page.</p> : <ul>{page.items.map(item => {
+            const checked = selected.some(candidate => candidateKey(candidate) === candidateKey(item));
+            return <li key={item.id}><label><input type="checkbox" checked={checked} disabled={Boolean(busy) || disabled || denied || (!checked && selected.length >= MAX_SELECTED)} onChange={() => toggle(item)} /> {item.label}{kind === "hunt" ? " (unverified profile title)" : ""}</label></li>;
+          })}</ul>}
+          <button type="button" disabled={Boolean(busy) || disabled || denied || page.offset === 0} onClick={() => loadPage(kind, Math.max(0, page.offset - 25))}>Previous {heading}</button>{" "}
+          <button type="button" disabled={Boolean(busy) || disabled || denied || !page.has_more} onClick={() => loadPage(kind, page.offset + 25)}>More {heading}</button>
+        </>}
+      </section>;
+    })}
+    <p>{selected.length} of {MAX_SELECTED} candidates selected.</p>
+    {selected.length > 0 && <ul aria-label="Selected candidates">{selected.map(item => <li key={candidateKey(item)}>{item.kind === "apply" ? "APPLY" : "HUNT"}: {item.label}{" "}<button type="button" disabled={Boolean(busy) || disabled || denied} onClick={() => toggle(item)}>Remove {item.label}</button></li>)}</ul>}
+    <button type="button" disabled={Boolean(busy) || disabled || denied || !token || selected.length < 2} onClick={compare}>Compare selected candidates</button>
+    {busy && <p role="status">{busy === "compare" ? "Loading comparison…" : "Loading candidates…"}</p>}
+    {error && <p role="alert">{error}</p>}
+    {result && <div style={{ overflowX: "auto", marginTop: 16 }}>
+      <table><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => <th scope="col" key={candidateKey(item)}>{selected[index].label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}</th>)}</tr></thead>
+        <tbody><tr><th scope="row">Version and overall scores</th>{result.map(item => <td key={candidateKey(item)}>{item.assessment ? <>
+          <p>Assessment {item.assessment.assessment_id}{item.assessment.version ? `, version ${item.assessment.version}` : ""}; captured framework revision {item.assessment.competency_revision}.</p>
+          <p>Original AI overall: {score(item.assessment.overall_score)}; coverage: {item.assessment.coverage}%.</p>
+          <p>Recruiter-adjusted overall: {score(item.adjusted_overall_score)}; coverage: {item.adjusted_coverage}%.</p>
+        </> : <p>No saved assessment. Scores and evidence are unavailable.</p>}</td>)}</tr>
+        {competencies.map(name => <tr key={name}><th scope="row">{name}</th>{result.map(item => {
+          const competency = item.assessment?.assessment_result.competencies.find(c => c.competency_name === name);
+          const capturedCompetency = item.framework?.competencies.find(c => c.name === name);
+          const override = item.overrides.find(o => o.competency_name === name);
+          return <td key={candidateKey(item)}>{competency ? <>
+            <p>Captured weight: {capturedCompetency.weight}%.</p>
+            <p>Captured definition: {capturedCompetency.description}</p>
+            <p>Original AI score: {score(competency.score)}.</p>
+            <p>Recruiter-adjusted score: {score(override ? override.score : competency.score)}{override ? " (manual override)" : " (no manual override)"}.</p>
+            <p>Rationale: {competency.rationale}</p>
+            <strong>Supporting evidence</strong>{competency.evidence.length ? <ul>{competency.evidence.map((e, index) => <li key={index}>{e.source === "cv" ? "Submitted CV" : e.source === "screening" ? `Screening answer ${e.question_id}` : "Recruiter-submitted evidence (unverified)"}: “{e.quote}”</li>)}</ul> : <p>No supporting evidence.</p>}
+            <strong>Missing information</strong>{competency.missing_evidence.length ? <ul>{competency.missing_evidence.map((text, index) => <li key={index}>{text}</li>)}</ul> : <p>None reported.</p>}
+          </> : <p>{item.assessment ? "Not in this captured framework." : "No saved assessment."}</p>}</td>;
+        })}</tr>)}
+        </tbody></table>
+    </div>}
+  </section>;
+}

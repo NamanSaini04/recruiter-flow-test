@@ -4,6 +4,7 @@ import { useState, useRef } from "react";
 import { ApplicationLinkControls } from "./ApplicationLinkControls";
 import { CandidateApplicantList } from "./CandidateApplicantList";
 import { HuntWorkspace } from "./HuntWorkspace";
+import { CandidateComparison } from "./CandidateComparison";
 import {
   request,
   prepareScreeningQuestionnaire,
@@ -458,13 +459,14 @@ export function ScreeningQuestionnaireEditor({
   onAuthError={onAuthError}
 />
         <CandidateApplicantList
-  key={job.id}
+  key={`apply:${job.id}`}
   job={job}
   token={token}
   disabled={disabled}
   onAuthError={onAuthError}
 />
-        <HuntWorkspace key={job.id} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
+        <HuntWorkspace key={`hunt:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
+        <CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
       </section>
     );
   }
