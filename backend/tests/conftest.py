@@ -156,7 +156,7 @@ def staging_app(monkeypatch, tmp_path):
         shutil.copyfile(source, fixtures / source.name)
     web = fixtures / "web"
     web.mkdir()
-    for page in ("index", "login", "signup", "invitation", "workspace"):
+    for page in ("index", "login", "signup", "invitation", "workspace", "forgot-password", "reset-password"):
         (web / f"{page}.html").write_text(f"<h1>{page} test page</h1>")
     tester_ui = fixtures / "tester_ui"
     tester_ui.mkdir()

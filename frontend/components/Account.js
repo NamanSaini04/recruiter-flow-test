@@ -242,6 +242,7 @@ export default function Account({ signup = false }) {
             {signup ? "Already have an account?" : "New to the workspace?"}{" "}
             <a href={altUrl}>{signup ? "Log in" : "Sign up"}</a>
           </div>
+          {!signup && <p><a href="/forgot-password">Forgot password?</a></p>}
           {invitedStaging && !legacy && (
             <a
               className="passcode-link"

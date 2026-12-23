@@ -62,6 +62,7 @@ from pydantic import (
     Field,
     StringConstraints,
     EmailStr,
+    SecretStr,
     field_validator,
 )
 from typing import Annotated, Literal
@@ -887,7 +888,7 @@ class _AuthActionRateLimiter(_LoginRateLimiter):
 
 _auth_action_rate_limiters = {
     action: _AuthActionRateLimiter()
-    for action in ("signup", "invitation_accept", "invitation_password", "tester_access")
+    for action in ("signup", "invitation_accept", "invitation_password", "tester_access", "password_recovery_request", "password_recovery_reset")
 }
 
 
@@ -916,6 +917,75 @@ def enforce_auth_action_limit(request, action):
             429, "Too many attempts. Try again later.",
             headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
         )
+
+
+class RecoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr = Field(max_length=320)
+
+
+class RecoveryReset(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token_hash: SecretStr = Field(min_length=32, max_length=256)
+    password: SecretStr = Field(min_length=15, max_length=128)
+
+
+@app.post("/password-recovery/request", status_code=202)
+def request_password_recovery(data: RecoveryRequest, request: Request, response: Response):
+    enforce_auth_action_limit(request, "password_recovery_request")
+    response.headers["Cache-Control"] = "no-store"
+    if not LOCAL:
+        try:
+            # The redirect is fixed server-side and must be allowed by Supabase.
+            httpx.post(BASE + "/auth/v1/recover", headers={"apikey": KEY},
+                       params={"redirect_to": ORIGIN + "/reset-password"},
+                       json={"email": str(data.email)}, timeout=10, follow_redirects=False)
+        except httpx.RequestError:
+            pass
+    # Even provider errors must not reveal whether an address exists.
+    return {"status": "accepted"}
+
+
+@app.post("/password-recovery/reset")
+def reset_password(data: RecoveryReset, request: Request, response: Response):
+    enforce_auth_action_limit(request, "password_recovery_reset")
+    response.headers["Cache-Control"] = "no-store"
+    if LOCAL:
+        raise HTTPException(503, "Password recovery is unavailable.")
+    try:
+        verified = httpx.post(BASE + "/auth/v1/verify", headers={"apikey": KEY},
+                              json={"type": "recovery", "token_hash": data.token_hash.get_secret_value()},
+                              timeout=10, follow_redirects=False)
+    except httpx.RequestError:
+        raise HTTPException(503, "Recovery could not be confirmed. Request a new link.") from None
+    if verified.status_code in (400, 401, 403, 404, 410, 422):
+        raise HTTPException(410, "This recovery link is invalid, expired, or already used. Request a new link.")
+    if not verified.is_success:
+        raise HTTPException(503, "Recovery could not be confirmed. Request a new link.")
+    try:
+        payload = verified.json()
+        token = payload["access_token"]
+        if not isinstance(token, str) or not token.strip() or len(token) > 12000:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(502, "Recovery could not be confirmed. Request a new link.") from None
+    headers = {"apikey": KEY, "Authorization": "Bearer " + token}
+    try:
+        changed = httpx.put(BASE + "/auth/v1/user", headers=headers,
+                            json={"password": data.password.get_secret_value()},
+                            timeout=10, follow_redirects=False)
+    except httpx.RequestError:
+        raise HTTPException(503, "Password change could not be confirmed. Request a new link.") from None
+    if not changed.is_success:
+        raise HTTPException(422, "Password change was not accepted. Request a new link and choose a different password.")
+    # Password update may have succeeded even if revocation cannot be confirmed.
+    try:
+        logout = httpx.post(BASE + "/auth/v1/logout", headers=headers,
+                            params={"scope": "global"}, timeout=10, follow_redirects=False)
+        revoked = logout.status_code == 204
+    except httpx.RequestError:
+        revoked = False
+    return {"status": "updated", "sessions_revoked": revoked}
 
 
 # Per-recruiter AI dispatch admission control. This is a rolling request
