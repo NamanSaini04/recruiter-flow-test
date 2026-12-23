@@ -1249,3 +1249,78 @@ export async function downloadApplicationCV(
     }
   );
 }
+
+export const HUNT_TRANSITIONS = {
+  Hunted: ["Under Review", "Rejected"], "Under Review": ["Interview", "Rejected"],
+  Interview: ["Shortlist", "Rejected"], Shortlist: ["Offer", "Rejected"],
+  Offer: ["Hired", "Rejected"], Hired: [], Rejected: [],
+};
+const HUNT_URL = /^https:\/\/www\.linkedin\.com\/in\/[a-z0-9][a-z0-9_-]{0,99}\/$/;
+function huntPath(clientId, jobId, token) {
+  if (!token || !validApplicationToken(clientId) || !validApplicationToken(jobId)) throw new Error("Invalid HUNT request.");
+  return `/clients/${encodeURIComponent(clientId)}/jobs/${encodeURIComponent(jobId)}/hunt`;
+}
+function validHuntSource(x, provider = "serper") {
+  return x && typeof x.source_url === "string" && HUNT_URL.test(x.source_url) &&
+    x.source_provider === provider && typeof x.source_title === "string" &&
+    x.source_title.trim() === x.source_title && x.source_title.length > 0 && x.source_title.length <= 200 &&
+    !/[\p{Cc}\p{Cf}@]/u.test(x.source_title);
+}
+function validHuntCandidate(x, jobId) {
+  return validHuntSource(x, "recruiter_submitted") && validApplicationToken(x.id) && x.job_id === jobId &&
+    Object.hasOwn(HUNT_TRANSITIONS, x.status) && validApplicationToken(x.created_by) &&
+    (x.linked_application_id === null || validApplicationToken(x.linked_application_id)) && Number.isSafeInteger(x.link_revision) && x.link_revision >= 0 &&
+    typeof x.created_at === "string" && Number.isFinite(Date.parse(x.created_at));
+}
+export async function searchHunt(clientId, jobId, token, filters) {
+  const path = huntPath(clientId, jobId, token);
+  const result = await request(path + "/search", { token, body: filters });
+  if (!Array.isArray(result.results) || result.results.length > filters.limit || result.requested_limit !== filters.limit ||
+      !result.results.every(x => validHuntSource(x)) || new Set(result.results.map(x => x.source_url)).size !== result.results.length) throw new Error("Invalid search response.");
+  return result;
+}
+export async function listHunt(clientId, jobId, token, offset = 0) {
+  const path = huntPath(clientId, jobId, token);
+  if (!Number.isInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid offset.");
+  const result = await request(path + "/candidates?offset=" + offset, { token });
+  if (!Array.isArray(result.candidates) || result.candidates.length > 25 || typeof result.has_more !== "boolean" ||
+      !result.candidates.every(x => validHuntCandidate(x, jobId))) throw new Error("Invalid candidate response.");
+  return result;
+}
+export async function saveHunt(clientId, jobId, token, source) {
+  const path = huntPath(clientId, jobId, token);
+  if (!validHuntSource(source)) throw new Error("Invalid profile.");
+  const result = await request(path + "/candidates", { token, body: { source_url: source.source_url, source_title: source.source_title } });
+  if (typeof result.created !== "boolean" || !validHuntCandidate(result.candidate, jobId) || result.candidate.source_url !== source.source_url) throw new Error("Candidate save could not be confirmed.");
+  return result;
+}
+function huntCandidatePath(clientId, jobId, candidateId, token) {
+  if (!validApplicationToken(candidateId)) throw new Error("Invalid candidate.");
+  return huntPath(clientId, jobId, token) + "/candidates/" + encodeURIComponent(candidateId);
+}
+export async function changeHuntStage(clientId, jobId, candidateId, token, expected, next, reason) {
+  const path = huntCandidatePath(clientId, jobId, candidateId, token);
+  if (!HUNT_TRANSITIONS[expected]?.includes(next) || typeof reason !== "string" || !reason.trim() || reason.trim().length > 1000) throw new Error("Select a valid stage and provide a reason.");
+  const result = await request(path + "/stage", { token, body: { expected_stage: expected, new_stage: next, reason: reason.trim() } });
+  if (result.stage !== next || !Number.isSafeInteger(result.event_id) || result.event_id < 1) throw new Error("Stage change could not be confirmed.");
+  return result;
+}
+export async function linkHuntApplication(clientId, jobId, candidateId, token, expected, expectedRevision, applicationId, reason, confirmedSamePerson) {
+  const path = huntCandidatePath(clientId, jobId, candidateId, token);
+  if (!(expected === null || validApplicationToken(expected)) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || !(applicationId === null || validApplicationToken(applicationId)) ||
+      typeof confirmedSamePerson !== "boolean" || (applicationId !== null && !confirmedSamePerson) ||
+      typeof reason !== "string" || !reason.trim() || reason.trim().length > 1000) throw new Error("Choose an application, confirm the identity and provide a reason.");
+  const result = await request(path + "/application", { token, body: { expected_application_id: expected, expected_link_revision: expectedRevision, application_id: applicationId, reason: reason.trim(), confirmed_same_person: confirmedSamePerson } });
+  if (result.linked_application_id !== applicationId || result.link_revision !== expectedRevision + 1 || !Number.isSafeInteger(result.link_revision) || !Number.isSafeInteger(result.event_id) || result.event_id < 1) throw new Error("Application link could not be confirmed.");
+  return result;
+}
+export async function getHuntHistory(clientId, jobId, candidateId, token, offset = 0) {
+  const path = huntCandidatePath(clientId, jobId, candidateId, token);
+  if (!Number.isInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid offset.");
+  const result = await request(path + "/history?offset=" + offset, { token });
+  if (!Array.isArray(result.events) || result.events.length > 50 || typeof result.has_more !== "boolean" ||
+      !result.events.every(e => e && Number.isSafeInteger(e.id) && e.id > 0 && ["stage", "link_application"].includes(e.action) &&
+        (e.previous_value === null || typeof e.previous_value === "string") && (e.updated_value === null || typeof e.updated_value === "string") &&
+        typeof e.reason === "string" && e.reason.trim() && validApplicationToken(e.actor_id) && Number.isFinite(Date.parse(e.created_at)))) throw new Error("Invalid history response.");
+  return result;
+}

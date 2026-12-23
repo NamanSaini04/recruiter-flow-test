@@ -6,6 +6,7 @@ import os
 import secrets
 import sqlite3
 import time
+import unicodedata
 import json
 import logging
 from contextlib import closing
@@ -78,6 +79,7 @@ from candidate_applications import (
     download_candidate_cv,
 )
 from candidate_assessment import calculate_framework_score
+from hunt_search import HuntSearchInput, HuntProviderError, normalize_profile_url, search_profiles, valid_source_title
 
 from candidate_assessment import build_screening_evidence
 
@@ -126,6 +128,49 @@ def apply_security_headers(headers):
     headers["Referrer-Policy"] = "no-referrer"
 
 
+class HuntSearchBodyLimitMiddleware:
+    """Bound HUNT JSON before FastAPI reads or validates it, including chunked bodies."""
+    MAX_BYTES = 8192
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        parts = scope.get("path", "").split("/")
+        is_search = (scope["type"] == "http" and scope["method"] == "POST"
+                     and len(parts) == 7 and parts[1] == "clients" and parts[3] == "jobs"
+                     and parts[5:] == ["hunt", "search"])
+        if not is_search:
+            await self.app(scope, receive, send)
+            return
+        chunks = []
+        size = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > self.MAX_BYTES:
+                await JSONResponse({"detail": "Search request is too large."}, status_code=413)(scope, receive, send)
+                return
+            if chunk:
+                chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+        body = b"".join(chunks)
+        delivered = False
+        async def replay():
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+        await self.app(scope, replay, send)
+
+
 class SecurityHeadersMiddleware:
     def __init__(self, app):
         self.app = app
@@ -149,6 +194,7 @@ class SecurityHeadersMiddleware:
         )
 
 
+app.add_middleware(HuntSearchBodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 class SafeServerErrorFilter(logging.Filter):
     recruiter_safe_server_errors = True
@@ -600,7 +646,9 @@ def cloud(method, path, token=None, **kwargs):
         raise HTTPException(401, "Sign in again or check your credentials.")
 
     if path in {"/rest/v1/rpc/get_candidate_review", "/rest/v1/rpc/change_candidate_stage",
-                "/rest/v1/rpc/override_candidate_score"} and response.status_code in (401, 404, 409, 422):
+                "/rest/v1/rpc/override_candidate_score", "/rest/v1/rpc/list_hunt_candidates",
+                "/rest/v1/rpc/save_hunt_candidate", "/rest/v1/rpc/get_hunt_history",
+                "/rest/v1/rpc/change_hunt_stage", "/rest/v1/rpc/link_hunt_application"} and response.status_code in (401, 404, 409, 422):
         try:
             error = response.json()
         except ValueError:
@@ -4299,3 +4347,296 @@ def sign_up(data: Signup, request: Request):
         raise HTTPException(502, "Check the test project's Auth settings.")
 
     return {"status": "accepted"}
+
+# HUNT uses the same authenticated owner and active-session boundary as APPLY.
+# Source titles are unverified provider metadata, never assessment evidence.
+HuntStage = Literal["Hunted", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"]
+
+
+class HuntCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    job_id: UUID
+    source_url: str = Field(max_length=150)
+    source_title: str = Field(min_length=1, max_length=200)
+    source_provider: Literal["recruiter_submitted"]
+    status: HuntStage
+    linked_application_id: UUID | None
+    link_revision: int = Field(strict=True, ge=0, le=9007199254740991)
+    created_by: UUID
+    created_at: AwareDatetime
+
+    @field_validator("source_url")
+    @classmethod
+    def valid_url(cls, value):
+        if normalize_profile_url(value) != value:
+            raise ValueError("Invalid source URL.")
+        return value
+
+    @field_validator("source_title")
+    @classmethod
+    def valid_title(cls, value):
+        if not valid_source_title(value):
+            raise ValueError("Invalid source title.")
+        return value
+
+
+class HuntSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_url: str = Field(max_length=150)
+    source_title: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def validate_profile(self):
+        if normalize_profile_url(self.source_url) != self.source_url or not valid_source_title(self.source_title):
+            raise ValueError("Invalid public profile.")
+        return self
+
+
+class HuntStageChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_stage: HuntStage
+    new_stage: HuntStage
+    reason: ReviewReason
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def visible_reason(cls, value):
+        if isinstance(value, str) and any(unicodedata.category(c) in ("Cc", "Cf") for c in value):
+            raise ValueError("Reason must not contain invisible control characters.")
+        return value
+
+
+class HuntLinkChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_application_id: UUID | None
+    expected_link_revision: int = Field(strict=True, ge=0, le=9007199254740991)
+    application_id: UUID | None
+    confirmed_same_person: bool = Field(default=False, strict=True)
+    reason: ReviewReason
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def visible_reason(cls, value):
+        if isinstance(value, str) and any(unicodedata.category(c) in ("Cc", "Cf") for c in value):
+            raise ValueError("Reason must not contain invisible control characters.")
+        return value
+
+    @model_validator(mode="after")
+    def confirmed_link(self):
+        if self.application_id is not None and not self.confirmed_same_person:
+            raise ValueError("Confirm that the profile and application belong to the same person.")
+        return self
+
+
+class HuntEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(strict=True, ge=1, le=9007199254740991)
+    action: Literal["stage", "link_application"]
+    previous_value: str | None
+    updated_value: str | None
+    reason: ReviewReason
+    actor_id: UUID
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def valid_values(self):
+        if self.action == "stage":
+            stages = {"Hunted", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"}
+            if self.previous_value not in stages or self.updated_value not in stages:
+                raise ValueError("Invalid stage history.")
+        else:
+            for value in (self.previous_value, self.updated_value):
+                if value is not None:
+                    UUID(value)
+        return self
+
+
+class HuntList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    candidates: list[HuntCandidate] = Field(max_length=25)
+    has_more: bool = Field(strict=True)
+
+
+class HuntHistory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[HuntEvent] = Field(max_length=50)
+    has_more: bool = Field(strict=True)
+
+
+class _HuntSearchRateLimiter(_AIGenerationRateLimiter):
+    OPERATIONS = frozenset(("hunt",))
+    OPERATION_LIMIT = 5
+    COMBINED_LIMIT = 5
+
+
+_hunt_search_rate_limiter = _HuntSearchRateLimiter()
+
+
+class _HuntProviderDispatchLimiter:
+    """Per-process aggregate quota and in-flight bound; not a distributed spend budget."""
+    WINDOW = 60
+    LIMIT = 30
+    MAX_IN_FLIGHT = 4
+
+    def __init__(self, clock=None):
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._history = collections.deque()
+        self._in_flight = 0
+
+    def acquire(self):
+        with self._lock:
+            now = self._clock()
+            while self._history and self._history[0] <= now - self.WINDOW:
+                self._history.popleft()
+            if len(self._history) >= self.LIMIT:
+                return max(1, math.ceil(self._history[0] + self.WINDOW - now))
+            if self._in_flight >= self.MAX_IN_FLIGHT:
+                return 1
+            self._history.append(now)
+            self._in_flight += 1
+            return 0
+
+    def release(self):
+        with self._lock:
+            self._in_flight -= 1
+
+
+_hunt_provider_dispatch_limiter = _HuntProviderDispatchLimiter()
+
+
+def require_hunt_job(client_id, job_id, user):
+    if LOCAL or os.getenv("HUNT_ENABLED") != "true":
+        raise HTTPException(503, "HUNT is unavailable.")
+    client_access(client_id, user)
+    owner, token = user
+    rows_ = cloud("GET", "/rest/v1/talent_roles", token, params={
+        "select": "id,client_id,owner_id,status", "id": f"eq.{job_id}",
+        "client_id": f"eq.{client_id}", "owner_id": f"eq.{owner}", "limit": "1"})
+    if rows_ == []:
+        raise HTTPException(404, "Requisition unavailable.")
+    if not isinstance(rows_, list) or len(rows_) != 1 or not isinstance(rows_[0], dict):
+        raise HTTPException(502, "Invalid requisition response.")
+    role = rows_[0]
+    if role.get("id") != str(job_id) or role.get("client_id") != str(client_id) or role.get("owner_id") != str(owner):
+        raise HTTPException(404, "Requisition unavailable.")
+    if role.get("status") != "Active":
+        raise HTTPException(409, "Activate the requisition first.")
+    return token
+
+
+def hunt_rpc(name, client_id, job_id, user, extra):
+    token = require_hunt_job(client_id, job_id, user)
+    return cloud("POST", "/rest/v1/rpc/" + name, token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), **extra})
+
+
+def validate_hunt_candidate(value, job_id, owner):
+    result = HuntCandidate.model_validate(value)
+    if result.job_id != job_id or str(result.created_by) != str(owner):
+        raise ValueError("Candidate metadata mismatch.")
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/search")
+def hunt_search(client_id: UUID, job_id: UUID, data: HuntSearchInput, response: Response, user=Depends(identity)):
+    token = require_hunt_job(client_id, job_id, user)
+    retry = _hunt_search_rate_limiter.retry_after(user[0], "hunt")
+    if retry:
+        raise HTTPException(429, "Too many searches. Try again later.", headers={"Retry-After": str(retry), "Cache-Control": "no-store"})
+    retry = _hunt_provider_dispatch_limiter.acquire()
+    if retry:
+        raise HTTPException(429, "Search capacity is temporarily unavailable.", headers={"Retry-After": str(retry), "Cache-Control": "no-store"})
+    try:
+        try:
+            retry = cloud("POST", "/rest/v1/rpc/consume_hunt_search_quota", token, json={
+                "p_client_id": str(client_id), "p_job_id": str(job_id)})
+        except HTTPException:
+            raise HTTPException(503, "Candidate search is unavailable. Try again later.") from None
+        if type(retry) is not int or not 0 <= retry <= 60:
+            raise HTTPException(503, "Candidate search is unavailable. Try again later.")
+        if retry:
+            raise HTTPException(429, "Search capacity is temporarily unavailable.", headers={"Retry-After": str(retry), "Cache-Control": "no-store"})
+        try:
+            results = search_profiles(data)
+        except HuntProviderError:
+            raise HTTPException(503, "Candidate search is unavailable. Try again later.") from None
+    finally:
+        _hunt_provider_dispatch_limiter.release()
+    response.headers["Cache-Control"] = "no-store"
+    return {"results": results, "requested_limit": data.limit}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/hunt/candidates")
+def hunt_list(client_id: UUID, job_id: UUID, response: Response, offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    raw = hunt_rpc("list_hunt_candidates", client_id, job_id, user, {"p_offset": offset})
+    try:
+        result = HuntList.model_validate(raw)
+        for candidate in result.candidates:
+            validate_hunt_candidate(candidate, job_id, user[0])
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Invalid candidate response.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/candidates")
+def hunt_save(client_id: UUID, job_id: UUID, data: HuntSelection, response: Response, user=Depends(identity)):
+    raw = hunt_rpc("save_hunt_candidate", client_id, job_id, user,
+                   {"p_source_url": data.source_url, "p_source_title": data.source_title})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"candidate", "created"} or type(raw["created"]) is not bool:
+            raise ValueError("Invalid save result.")
+        candidate = validate_hunt_candidate(raw["candidate"], job_id, user[0])
+        if candidate.source_url != data.source_url:
+            raise ValueError("Candidate URL mismatch.")
+    except (ValidationError, ValueError, KeyError):
+        raise HTTPException(502, "Candidate save could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"candidate": candidate, "created": raw["created"]}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/history")
+def hunt_history(client_id: UUID, job_id: UUID, candidate_id: UUID, response: Response,
+                 offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    raw = hunt_rpc("get_hunt_history", client_id, job_id, user, {"p_candidate_id": str(candidate_id), "p_offset": offset})
+    try:
+        result = HuntHistory.model_validate(raw)
+    except ValidationError:
+        raise HTTPException(502, "Invalid history response.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/stage")
+def hunt_stage(client_id: UUID, job_id: UUID, candidate_id: UUID, data: HuntStageChange, response: Response, user=Depends(identity)):
+    raw = hunt_rpc("change_hunt_stage", client_id, job_id, user, {"p_candidate_id": str(candidate_id),
+                   "p_expected_stage": data.expected_stage, "p_new_stage": data.new_stage, "p_reason": data.reason})
+    try:
+        result = CandidateStageResult.model_validate(raw)
+        if result.stage != data.new_stage:
+            raise ValueError("Unexpected stage.")
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Stage change could not be confirmed. Reload before retrying.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/application")
+def hunt_link(client_id: UUID, job_id: UUID, candidate_id: UUID, data: HuntLinkChange, response: Response, user=Depends(identity)):
+    raw = hunt_rpc("link_hunt_application", client_id, job_id, user, {"p_candidate_id": str(candidate_id),
+        "p_expected_application_id": str(data.expected_application_id) if data.expected_application_id else None,
+        "p_expected_link_revision": data.expected_link_revision,
+        "p_application_id": str(data.application_id) if data.application_id else None, "p_reason": data.reason,
+        "p_confirmed_same_person": data.confirmed_same_person})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"linked_application_id", "link_revision", "event_id"} or type(raw["event_id"]) is not int or not 1 <= raw["event_id"] <= 9007199254740991 or type(raw["link_revision"]) is not int or raw["link_revision"] != data.expected_link_revision + 1 or raw["link_revision"] > 9007199254740991:
+            raise ValueError("Invalid link result.")
+        actual = UUID(raw["linked_application_id"]) if raw["linked_application_id"] is not None else None
+        if actual != data.application_id:
+            raise ValueError("Unexpected application.")
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(502, "Link could not be confirmed. Reload before retrying.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return raw

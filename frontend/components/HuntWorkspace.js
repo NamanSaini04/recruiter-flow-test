@@ -1,0 +1,161 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { AssessmentScorecard } from "./AssessmentScorecard";
+import { HUNT_TRANSITIONS, searchHunt, listHunt, saveHunt, changeHuntStage, linkHuntApplication, getHuntHistory, getJobApplications } from "./api";
+
+const EMPTY_FILTERS = { job_title: "", location: "", target_companies: "", keywords: "", relevant_experience: "", limit: 10 };
+
+export function HuntWorkspace({ job, token, disabled, onAuthError }) {
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [results, setResults] = useState(null);
+  const [saved, setSaved] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const sequence = useRef(0), lock = useRef(false);
+  const scope = `${job.client_id}:${job.id}:${token}`;
+  const scopeRef = useRef(scope); scopeRef.current = scope;
+  const visibleResults = results?.scope === scope ? results.data : null;
+  const visibleSaved = saved?.scope === scope ? saved : null;
+  useEffect(() => {
+    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS);
+    return () => { sequence.current++; };
+  }, [scope]);
+  async function run(label, action) {
+    if (lock.current || disabled || !token) return;
+    lock.current = true; setBusy(label); setError(""); setNotice("");
+    const version = ++sequence.current;
+    const current = () => sequence.current === version && scopeRef.current === scope;
+    try { await action(current); }
+    catch (err) {
+      if (!current()) return;
+      if (err.status === 401) onAuthError?.(err);
+      if ([401, 403, 404].includes(err.status)) {
+        sequence.current++; lock.current = false; setBusy(""); setSaved(null); setResults(null);
+        setError("Candidate access is unavailable. Reload the workspace."); return;
+      }
+      else if (label !== "search") setSaved(null);
+      setError(err.status === 409 ? "This candidate changed. Reload before trying again." : err.status === 429 ? "Search limit reached. Please try again later." : "The HUNT request could not be completed. Please try again.");
+    } finally { if (current()) { lock.current = false; setBusy(""); } }
+  }
+  async function load(offset = 0) {
+    await run("load", async current => {
+      const page = await listHunt(job.client_id, job.id, token, offset);
+      if (current()) setSaved({ ...page, offset, scope });
+    });
+  }
+  async function search(e) {
+    e.preventDefault();
+    await run("search", async current => {
+      setResults(null);
+      const page = await searchHunt(job.client_id, job.id, token, filters);
+      if (current()) setResults({ data: page.results, scope });
+    });
+  }
+  async function save(source) {
+    await run("save", async current => {
+      const result = await saveHunt(job.client_id, job.id, token, source);
+      if (!current()) return;
+      setSaved(null);
+      const page = await listHunt(job.client_id, job.id, token, 0);
+      if (current()) { setSaved({ ...page, offset: 0, scope }); setNotice(result.created ? "Candidate saved for recruiter review." : "This profile was already saved for this requisition."); }
+    });
+  }
+  async function runCandidate(action, refresh = false) {
+    await run("candidate", async current => {
+      await action(current);
+      if (refresh && current()) {
+        const offset = visibleSaved.offset;
+        // Do not keep a stale stage or identity visible while the refresh is pending.
+        setSaved(null);
+        const page = await listHunt(job.client_id, job.id, token, offset);
+        if (current()) setSaved({ ...page, offset, scope });
+      }
+    });
+  }
+  return <section aria-label="HUNT candidates" style={{ marginTop: 32 }}>
+    <h3>HUNT: source candidates</h3>
+    <p>Search public professional profiles using job-related terms. Search terms are sent to Serper; do not enter personal or confidential information. Filters are search terms, not verified employment or experience. Titles are unverified search results; source information is not automatically assessment evidence. Recruiters make decisions.</p>
+    <form onSubmit={search}>
+      {[["job_title", "Job title"], ["location", "Location"], ["target_companies", "Target companies (comma-separated)"], ["keywords", "Keywords"], ["relevant_experience", "Relevant experience"]].map(([key, label]) =>
+        <label key={key} style={{ display: "block", marginBottom: 8 }}>{label}<input value={filters[key]} maxLength={key === "target_companies" || key === "keywords" ? 160 : 120} disabled={Boolean(busy) || disabled} onChange={e => setFilters({ ...filters, [key]: e.target.value })} /></label>)}
+      <label>Maximum results<select value={filters.limit} disabled={Boolean(busy) || disabled} onChange={e => setFilters({ ...filters, limit: Number(e.target.value) })}>{[10,25,50,100].map(n => <option key={n} value={n}>{n}</option>)}</select></label>{" "}
+      <button disabled={Boolean(busy) || disabled || !token || !Object.keys(EMPTY_FILTERS).some(k => k !== "limit" && filters[k].trim())}>Search profiles</button>
+    </form>
+    {busy === "search" && <p role="status">Searching profiles… <progress aria-label="Search in progress" /></p>}
+    {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {visibleResults && <section><h4>Search results</h4>{visibleResults.length === 0 && <p>No matching public profiles returned.</p>}
+      <ul>{visibleResults.map(source => <li key={source.source_url}>
+        <a href={source.source_url} target="_blank" rel="noopener noreferrer">{source.source_title}</a> <small>Source: Serper search result; unverified.</small>{" "}
+        <button type="button" disabled={Boolean(busy) || disabled} onClick={() => save(source)}>Select and save</button>
+      </li>)}</ul></section>}
+    <button type="button" disabled={Boolean(busy) || disabled} onClick={() => load(0)}>{busy === "load" ? "Loading…" : "Load saved HUNT candidates"}</button>
+    {visibleSaved && <section><h4>Saved candidates</h4>{visibleSaved.candidates.length === 0 && <p>No saved candidates on this page.</p>}
+      {visibleSaved.candidates.map(candidate => <HuntCandidateCard key={candidate.id} candidate={candidate} job={job} token={token} disabled={disabled || Boolean(busy)} onAuthError={onAuthError} onRun={runCandidate} />)}
+      <button type="button" disabled={Boolean(busy) || disabled || visibleSaved.offset === 0} onClick={() => load(Math.max(0, visibleSaved.offset - 25))}>Previous</button>{" "}
+      <button type="button" disabled={Boolean(busy) || disabled || !visibleSaved.has_more} onClick={() => load(visibleSaved.offset + 25)}>Next</button>
+    </section>}
+  </section>;
+}
+
+function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onRun }) {
+  const [stage, setStage] = useState(""), [reason, setReason] = useState("");
+  const [history, setHistory] = useState(null), [applicants, setApplicants] = useState(null);
+  const [application, setApplication] = useState(""), [linkReason, setLinkReason] = useState(""), [confirmed, setConfirmed] = useState(false);
+  const generation = useRef(0);
+  const scope = `${job.client_id}:${job.id}:${candidate.id}:${token}`;
+  const scopeRef = useRef(scope); scopeRef.current = scope;
+  useEffect(() => {
+    generation.current++; setHistory(null); setApplicants(null); setApplication(""); setReason(""); setLinkReason(""); setConfirmed(false);
+    return () => { generation.current++; };
+  }, [scope]);
+  async function run(action, refresh = false) {
+    const version = generation.current;
+    await onRun(parentCurrent => action(() => parentCurrent() && generation.current === version && scopeRef.current === scope), refresh);
+  }
+  async function stageChange(e) {
+    e.preventDefault();
+    await run(async current => { await changeHuntStage(job.client_id, job.id, candidate.id, token, candidate.status, stage, reason); if (current()) { setStage(""); setReason(""); setHistory(null); } }, true);
+  }
+  async function loadHistory(offset = 0) {
+    await run(async current => { const page = await getHuntHistory(job.client_id, job.id, candidate.id, token, offset); if (current()) setHistory({ ...page, offset }); });
+  }
+  async function loadApplicants(offset = 0) {
+    await run(async current => { const page = await getJobApplications(job.client_id, job.id, token, offset); if (current()) { setApplicants({ ...page, offset }); setApplication(""); setConfirmed(false); } });
+  }
+  async function link(e) {
+    e.preventDefault(); if (!confirmed) return;
+    await run(async current => { await linkHuntApplication(job.client_id, job.id, candidate.id, token, candidate.linked_application_id, candidate.link_revision, application || null, linkReason, Boolean(application) && confirmed); if (current()) { setLinkReason(""); setConfirmed(false); setHistory(null); } }, true);
+  }
+  return <fieldset style={{ marginTop: 16 }}><legend>Saved profile</legend>
+    <a href={candidate.source_url} target="_blank" rel="noopener noreferrer">{candidate.source_title}</a>
+    <p>Source: recruiter-submitted profile URL and title; both are unverified. Stage: {candidate.status}.</p>
+    <p>Shortlist is a selection stage; releasing a shortlist is a separate action.</p>
+    {HUNT_TRANSITIONS[candidate.status].length > 0 && <form onSubmit={stageChange}>
+      <label>Next stage<select required value={stage} disabled={disabled} onChange={e => setStage(e.target.value)}><option value="">Select stage</option>{HUNT_TRANSITIONS[candidate.status].map(x => <option key={x}>{x}</option>)}</select></label>
+      <label>Reason<textarea required maxLength={1000} value={reason} disabled={disabled} onChange={e => setReason(e.target.value)} /></label>
+      <button disabled={disabled}>Save HUNT stage</button>
+    </form>}
+    <h5>Competency assessment</h5>
+    <p>Approved competencies: {(job.competency_framework?.competencies || []).map(x => `${x.name} (${x.weight}%)`).join(", ") || "Unavailable"}.</p>
+    <p>A public search result is not assessed evidence. Link an existing application only after confirming it is the same person; assessment generation restrictions remain unchanged.</p>
+    {candidate.linked_application_id && <><p>Linked application: {candidate.linked_application_id}. This identity link was asserted by a recruiter and is not independently verified. The scorecard and evidence below belong to that application.</p><AssessmentScorecard clientId={job.client_id} jobId={job.id} applicationId={candidate.linked_application_id} token={token} disabled={disabled} onAuthError={onAuthError} /></>}
+    {!candidate.linked_application_id && <p>No application is linked; no assessment is available for this profile.</p>}
+    <button type="button" disabled={disabled} onClick={() => loadApplicants(0)}>Choose an existing application</button>
+    {applicants && <form onSubmit={link}>
+      <label htmlFor={`hunt-application-${candidate.id}`}>Application</label><select id={`hunt-application-${candidate.id}`} value={application} disabled={disabled} onChange={e => { setApplication(e.target.value); setConfirmed(false); }}>
+        <option value="">{candidate.linked_application_id ? "Remove current link" : "Select an applicant"}</option>
+        {applicants.applications.map(a => <option key={a.id} value={a.id}>{a.candidate_name} ({a.candidate_email})</option>)}
+      </select>
+      <button type="button" disabled={disabled || applicants.offset === 0} onClick={() => loadApplicants(Math.max(0, applicants.offset - 25))}>Previous applicants</button>{" "}
+      <button type="button" disabled={disabled || !applicants.has_more} onClick={() => loadApplicants(applicants.offset + 25)}>More applicants</button>
+      <label>Link reason<textarea required maxLength={1000} value={linkReason} disabled={disabled} onChange={e => setLinkReason(e.target.value)} /></label>
+      <label><input type="checkbox" checked={confirmed} disabled={disabled} onChange={e => setConfirmed(e.target.checked)} /> {application ? "I confirmed the selected application and this profile represent the same person." : "I confirm removal of the existing application link."}</label>
+      <button disabled={disabled || !confirmed || (!application && !candidate.linked_application_id)}>Save application link</button>
+    </form>}
+    <button type="button" disabled={disabled} onClick={() => loadHistory(0)}>Load review history</button>
+    {history && <><ol>{history.events.map(event => <li key={event.id}>{event.action}: {event.previous_value ?? "None"} → {event.updated_value ?? "None"}; reason: {event.reason}; recruiter: {event.actor_id}; {new Date(event.created_at).toLocaleString()}</li>)}</ol>
+      <button type="button" disabled={disabled || history.offset === 0} onClick={() => loadHistory(Math.max(0, history.offset - 50))}>Previous history</button>{" "}
+      <button type="button" disabled={disabled || !history.has_more} onClick={() => loadHistory(history.offset + 50)}>More history</button></>}
+  </fieldset>;
+}

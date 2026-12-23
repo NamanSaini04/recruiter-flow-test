@@ -3,6 +3,7 @@
 import { useState, useRef } from "react";
 import { ApplicationLinkControls } from "./ApplicationLinkControls";
 import { CandidateApplicantList } from "./CandidateApplicantList";
+import { HuntWorkspace } from "./HuntWorkspace";
 import {
   request,
   prepareScreeningQuestionnaire,
@@ -463,6 +464,7 @@ export function ScreeningQuestionnaireEditor({
   disabled={disabled}
   onAuthError={onAuthError}
 />
+        <HuntWorkspace key={job.id} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
       </section>
     );
   }
