@@ -1,0 +1,77 @@
+name: Offline regression
+
+run-name: Offline regression for ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - codex/phase1-completion
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      OPENAI_API_KEY: ""
+      SERPER_API_KEY: ""
+      SUPABASE_URL: https://supabase.invalid
+      SUPABASE_SERVICE_ROLE_KEY: ""
+      HUNT_ENABLED: "false"
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Confirm checkout SHA
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install backend test dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+
+      - name: Run backend pytest suite
+        run: python -m pytest -q backend/tests
+
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: "true"
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:18080
+      NEXT_PUBLIC_INVITE_ONLY: "false"
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Confirm checkout SHA
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci --no-audit --no-fund
+
+      - name: Run frontend automated tests
+        run: node --test frontend/tests/*.test.mjs
+
+      - name: Build production frontend
+        run: npm --prefix frontend run build
