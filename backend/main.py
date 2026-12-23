@@ -63,6 +63,8 @@ from pydantic import (
     StringConstraints,
     EmailStr,
     SecretStr,
+    StrictInt,
+    StrictStr,
     field_validator,
 )
 from typing import Annotated, Literal
@@ -596,6 +598,19 @@ def cloud(method, path, token=None, **kwargs):
             raise HTTPException(502, "Upstream response was not valid JSON.")
     if response.status_code in (400,401,403) and path.startswith("/auth/"):
         raise HTTPException(401, "Sign in again or check your credentials.")
+
+    if path in {"/rest/v1/rpc/get_candidate_review", "/rest/v1/rpc/change_candidate_stage",
+                "/rest/v1/rpc/override_candidate_score"} and response.status_code in (401, 404, 409, 422):
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if isinstance(error, dict) and error.get("code") == f"PT{response.status_code}":
+            messages = {401: "Authentication required.", 404: "Application unavailable.",
+                        409: "The review changed or the requested change is invalid. Reload and try again.",
+                        422: "Invalid review request."}
+            raise HTTPException(response.status_code, messages[response.status_code])
+        raise HTTPException(502, "Invalid review service response.")
 
     if (
         path == "/rest/v1/rpc/get_latest_application_assessment"
@@ -3109,7 +3124,7 @@ class CandidateApplicantResponse(BaseModel):
         ge=1,
     )
 
-    status: Literal["Applied"]
+    status: Literal["Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"]
 
     submitted_at: AwareDatetime
 
@@ -3262,6 +3277,164 @@ def list_job_applications(
         "applications": applicants[:limit],
         "has_more": len(applicants) > limit,
     }
+
+
+CandidateStage = Literal["Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"]
+ReviewReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class CandidateStageChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_stage: CandidateStage
+    new_stage: CandidateStage
+    reason: ReviewReason
+
+
+class CandidateScoreOverride(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessment_id: UUID
+    competency_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    expected_score: int | None = Field(strict=True, ge=0, le=100)
+    expected_event_id: int | None = Field(strict=True, ge=1, le=9007199254740991)
+    new_score: int = Field(strict=True, ge=0, le=100)
+    reason: ReviewReason
+
+
+class CandidateReviewEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(strict=True, ge=1)
+    action: Literal["stage", "score_override"]
+    assessment_id: UUID | None
+    competency_name: str | None
+    previous_value: StrictStr | StrictInt | None
+    updated_value: StrictStr | StrictInt
+    reason: ReviewReason
+    actor_id: UUID
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_action(self):
+        stages = {"Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"}
+        if self.action == "stage":
+            if self.assessment_id is not None or self.competency_name is not None or self.previous_value not in stages or self.updated_value not in stages:
+                raise ValueError("Invalid stage event.")
+        elif (self.assessment_id is None or not self.competency_name or
+              type(self.updated_value) is not int or not 0 <= self.updated_value <= 100 or
+              (self.previous_value is not None and (type(self.previous_value) is not int or not 0 <= self.previous_value <= 100))):
+            raise ValueError("Invalid score event.")
+        return self
+
+
+class CandidateOverrideRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    competency_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    score: int = Field(strict=True, ge=0, le=100)
+    event_id: int = Field(strict=True, ge=1)
+
+
+class CandidateReviewResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    application_id: UUID
+    job_id: UUID
+    stage: CandidateStage
+    assessment_id: UUID | None
+    overrides: list[CandidateOverrideRecord] = Field(max_length=10)
+    events: list[CandidateReviewEvent] = Field(max_length=50)
+    has_more: bool = Field(strict=True)
+    adjusted_overall_score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    adjusted_coverage: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+
+
+class CandidateStageResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stage: CandidateStage
+    event_id: int = Field(strict=True, ge=1, le=9007199254740991)
+
+
+class CandidateOverrideResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessment_id: UUID
+    competency_name: str
+    score: int = Field(strict=True, ge=0, le=100)
+    event_id: int = Field(strict=True, ge=1, le=9007199254740991)
+
+
+def candidate_review_rpc(name, client_id, job_id, application_id, user, extra):
+    _, token = require_owned_application_job(client_id, job_id, user)
+    return cloud("POST", "/rest/v1/rpc/" + name, token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id),
+        "p_application_id": str(application_id), **extra,
+    })
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/applications/{application_id}/review")
+def get_candidate_review(client_id: UUID, job_id: UUID, application_id: UUID, response: Response,
+                         offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    result = candidate_review_rpc("get_candidate_review", client_id, job_id, application_id, user, {"p_offset": offset})
+    try:
+        # Adjusted values are calculated here from the captured assessment, never trusted from an RPC response.
+        if isinstance(result, dict) and ({"adjusted_overall_score", "adjusted_coverage"} & result.keys()):
+            raise ValueError("Unexpected calculated score.")
+        review = CandidateReviewResponse.model_validate(result)
+        if review.application_id != application_id or review.job_id != job_id:
+            raise ValueError("Invalid review identifiers.")
+        if (review.assessment_id is None and review.overrides) or len({o.competency_name for o in review.overrides}) != len(review.overrides):
+            raise ValueError("Invalid overrides.")
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(502, "Invalid candidate review response.") from exc
+    if review.assessment_id is not None:
+        # Use the immutable assessed snapshot and the existing deterministic
+        # scoring rules. Never replace the AI result or invent missing scores.
+        latest = get_latest_application_assessment(client_id, job_id, application_id, response, user)
+        assessment = latest.get("assessment") if isinstance(latest, dict) else None
+        if assessment is None or assessment.assessment_id != review.assessment_id:
+            raise HTTPException(409, "Assessment changed. Reload the review.")
+        context = get_application_assessment_context(client_id, job_id, application_id, response, user)
+        scores = {item.competency_name: item.score for item in assessment.assessment_result.competencies}
+        for override in review.overrides:
+            if override.competency_name not in scores:
+                raise HTTPException(502, "Invalid candidate review response.")
+            scores[override.competency_name] = override.score
+        try:
+            adjusted = calculate_framework_score(context.competency_framework, scores)
+        except ValueError as exc:
+            raise HTTPException(502, "Invalid candidate review response.") from exc
+        review.adjusted_overall_score = adjusted["score"]
+        review.adjusted_coverage = adjusted["coverage"]
+    response.headers["Cache-Control"] = "no-store"
+    return review
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/applications/{application_id}/stage")
+def change_candidate_stage(client_id: UUID, job_id: UUID, application_id: UUID,
+                           data: CandidateStageChange, response: Response, user=Depends(identity)):
+    result = candidate_review_rpc("change_candidate_stage", client_id, job_id, application_id, user,
+        {"p_expected_stage": data.expected_stage, "p_new_stage": data.new_stage, "p_reason": data.reason})
+    try:
+        result = CandidateStageResult.model_validate(result)
+        if result.stage != data.new_stage:
+            raise ValueError("Unexpected stage.")
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(502, "Stage change could not be confirmed. Reload before retrying.") from exc
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/applications/{application_id}/score-override")
+def override_candidate_score(client_id: UUID, job_id: UUID, application_id: UUID,
+                             data: CandidateScoreOverride, response: Response, user=Depends(identity)):
+    result = candidate_review_rpc("override_candidate_score", client_id, job_id, application_id, user,
+        {"p_assessment_id": str(data.assessment_id), "p_competency_name": data.competency_name,
+         "p_expected_score": data.expected_score, "p_expected_event_id": data.expected_event_id,
+         "p_new_score": data.new_score, "p_reason": data.reason})
+    try:
+        result = CandidateOverrideResult.model_validate(result)
+        if result.assessment_id != data.assessment_id or result.competency_name != data.competency_name or result.score != data.new_score:
+            raise ValueError("Unexpected score.")
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(502, "Score override could not be confirmed. Reload before retrying.") from exc
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 @app.get(
     "/clients/{client_id}/jobs/{job_id}/"

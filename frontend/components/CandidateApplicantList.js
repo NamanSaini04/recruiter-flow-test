@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import { AssessmentScorecard } from "./AssessmentScorecard";
+import { CandidateReview } from "./CandidateReview";
 
 import {
   getJobApplications,
@@ -197,6 +198,11 @@ export function CandidateApplicantList({
             disabled={busy || disabled}
             onAuthError={onAuthError}
           />
+          <CandidateReview job={job} application={application} token={token} disabled={busy || disabled}
+            onAuthError={onAuthError} onAccessDenied={() => { setLoaded(null); setError("Applicant access is unavailable. Reload the workspace."); }}
+            onStageChanged={(id, stage) => setLoaded(previous => previous && ({
+              ...previous, applications: previous.applications.map(item => item.id === id ? { ...item, status: stage } : item),
+            }))} />
         </fieldset>
       ))}
 

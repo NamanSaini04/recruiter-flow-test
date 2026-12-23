@@ -1098,7 +1098,7 @@ export async function getJobApplications(
       item.job_id !== jobId ||
       typeof item.candidate_name !== "string" ||
       typeof item.candidate_email !== "string" ||
-      item.status !== "Applied" ||
+      !["Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"].includes(item.status) ||
       !Array.isArray(item.answers) ||
       item.answers.length < 1 ||
       item.answers.length > 20 ||
@@ -1113,6 +1113,69 @@ export async function getJobApplications(
     }
   }
 
+  return result;
+}
+
+export const CANDIDATE_TRANSITIONS = {
+  Applied: ["Screening", "Rejected"], Screening: ["Under Review", "Rejected"],
+  "Under Review": ["Interview", "Rejected"], Interview: ["Shortlist", "Rejected"],
+  Shortlist: ["Offer", "Rejected"], Offer: ["Hired", "Rejected"], Hired: [], Rejected: [],
+};
+
+function candidateReviewPath(clientId, jobId, applicationId, token) {
+  if (!token) throw new Error("Authentication required.");
+  if (!validApplicationToken(applicationId)) throw new Error("Invalid application.");
+  return applicantPath(clientId, jobId) + "/" + encodeURIComponent(applicationId);
+}
+
+export async function getCandidateReview(clientId, jobId, applicationId, token, offset = 0) {
+  const path = candidateReviewPath(clientId, jobId, applicationId, token);
+  if (!Number.isInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid review offset.");
+  const data = await request(path + "/review?offset=" + offset, { token });
+  const validPercent = x => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 100;
+  if (data.application_id !== applicationId || data.job_id !== jobId ||
+      !Object.hasOwn(CANDIDATE_TRANSITIONS, data.stage) ||
+      !(data.assessment_id === null || validApplicationToken(data.assessment_id)) ||
+      (data.assessment_id === null ? data.adjusted_overall_score !== null || data.adjusted_coverage !== null :
+        !validPercent(data.adjusted_coverage) || !(data.adjusted_overall_score === null || validPercent(data.adjusted_overall_score)) ||
+        (data.adjusted_coverage === 100) !== (data.adjusted_overall_score !== null)) ||
+      !Array.isArray(data.overrides) || data.overrides.length > 10 ||
+      (data.assessment_id === null && data.overrides.length !== 0) ||
+      !data.overrides.every(x => x && typeof x.competency_name === "string" && x.competency_name.trim() &&
+        Number.isInteger(x.score) && x.score >= 0 && x.score <= 100 && Number.isSafeInteger(x.event_id) && x.event_id > 0) ||
+      new Set(data.overrides.map(x => x.competency_name)).size !== data.overrides.length ||
+      !Array.isArray(data.events) || data.events.length > 50 ||
+      !data.events.every(x => x && Number.isSafeInteger(x.id) && x.id > 0 && validApplicationToken(x.actor_id) &&
+        typeof x.reason === "string" && x.reason.trim() && typeof x.created_at === "string" && Number.isFinite(Date.parse(x.created_at)) &&
+        (x.action === "stage" ? x.assessment_id === null && x.competency_name === null &&
+          Object.hasOwn(CANDIDATE_TRANSITIONS, x.previous_value) && Object.hasOwn(CANDIDATE_TRANSITIONS, x.updated_value) :
+          x.action === "score_override" && validApplicationToken(x.assessment_id) && typeof x.competency_name === "string" && x.competency_name.trim() &&
+          (x.previous_value === null || (Number.isInteger(x.previous_value) && x.previous_value >= 0 && x.previous_value <= 100)) &&
+          Number.isInteger(x.updated_value) && x.updated_value >= 0 && x.updated_value <= 100)) ||
+      typeof data.has_more !== "boolean") throw new Error("Invalid candidate review response.");
+  return data;
+}
+
+export async function changeCandidateStage(clientId, jobId, applicationId, token, expectedStage, newStage, reason) {
+  const path = candidateReviewPath(clientId, jobId, applicationId, token);
+  if (!CANDIDATE_TRANSITIONS[expectedStage]?.includes(newStage) || typeof reason !== "string" || !reason.trim() || reason.trim().length > 1000) throw new Error("Select a valid stage and provide a reason.");
+  const result = await request(path + "/stage", { token, body: { expected_stage: expectedStage, new_stage: newStage, reason: reason.trim() } });
+  if (result.stage !== newStage || !Number.isSafeInteger(result.event_id) || result.event_id < 1) throw new Error("Stage change could not be confirmed. Reload before retrying.");
+  return result;
+}
+
+export async function overrideCandidateScore(clientId, jobId, applicationId, token, assessmentId, competency, expectedScore, expectedEventId, newScore, reason) {
+  const path = candidateReviewPath(clientId, jobId, applicationId, token);
+  const validScore = x => Number.isInteger(x) && x >= 0 && x <= 100;
+  if (!validApplicationToken(assessmentId) || typeof competency !== "string" || !competency.trim() ||
+      !(expectedScore === null || validScore(expectedScore)) ||
+      !(expectedEventId === null || (Number.isSafeInteger(expectedEventId) && expectedEventId > 0)) || !validScore(newScore) ||
+      typeof reason !== "string" || !reason.trim() || reason.trim().length > 1000) throw new Error("Provide a valid score and reason.");
+  const result = await request(path + "/score-override", { token, body: {
+    assessment_id: assessmentId, competency_name: competency, expected_score: expectedScore, expected_event_id: expectedEventId,
+    new_score: newScore, reason: reason.trim(),
+  } });
+  if (result.assessment_id !== assessmentId || result.competency_name !== competency || result.score !== newScore || !Number.isSafeInteger(result.event_id) || result.event_id < 1) throw new Error("Score override could not be confirmed. Reload before retrying.");
   return result;
 }
 
