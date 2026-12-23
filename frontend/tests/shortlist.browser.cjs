@@ -1,0 +1,184 @@
+// All candidate data is fictional and every API request is intercepted.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const CLIENT = "10000000-0000-4000-8000-000000000001", JOB = "10000000-0000-4000-8000-000000000002", HUNT = "10000000-0000-4000-8000-000000000003", OWNER = "10000000-0000-4000-8000-000000000004", APP = "10000000-0000-4000-8000-000000000005", APP2 = "10000000-0000-4000-8000-000000000006", AID = "10000000-0000-4000-8000-000000000007", HID = "10000000-0000-4000-8000-000000000008";
+const framework = { competencies: [{ name: "Python", description: "Programming", weight: 100 }] };
+const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }] };
+const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", submitted_at: "2026-12-23T10:00:00Z", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
+const hunt = { id: HUNT, job_id: JOB, source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Unverified profile title", source_provider: "recruiter_submitted", status: "Hunted", linked_application_id: null, link_revision: 0, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" };
+const captured = { assessment_id: AID, competency_revision: 1, framework, assessment_result: { competencies: [{ competency_name: "Python", score: 80, rationale: "Fictional rationale", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] }] }, overall_score: 80, coverage: 100, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], adjusted_overall_score: 75, adjusted_coverage: 100 };
+const huntCaptured = { assessment_id: HID, competency_revision: 1, framework, assessment_result: { competencies: [{ competency_name: "Python", score: 60, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: "Built a fictional Python service." }], missing_evidence: [] }] }, overall_score: 60, coverage: 100, overrides: [{ competency_name: "Python", score: 65, event_id: 2 }], adjusted_overall_score: 65, adjusted_coverage: 100 };
+const label = item => item.kind === "hunt" ? hunt.source_title : apply(item.id).candidate_name;
+async function main() {
+  const url = new URL(process.env.TEST_URL || "http://127.0.0.1:13041");
+  if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
+  const page = await browser.newPage({ acceptDownloads: true }); page.setDefaultTimeout(12000);
+  let mode = "ok", draft = { revision: 0, note: "", items: [] }, releases = [], events = [], cancelled = new Set(), exportPaths = [], held, releaseHeld, markHeld;
+  function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
+  const root = `/clients/${CLIENT}/jobs/${JOB}`, base = root + "/shortlist";
+  const withLabels = d => ({ ...d, items: d.items.map(item => ({ ...item, label: label(item) })) });
+  await page.route("**/*", route => { const req = route.request(); return new URL(req.url()).origin === url.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort(); });
+  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//, async route => {
+    const req = route.request(), parsed = new URL(req.url()), path = parsed.pathname, method = req.method();
+    if (method === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,PUT,OPTIONS", "access-control-allow-headers": "authorization,content-type" } });
+    assert.equal(req.headers().authorization, "Bearer fictional-recruiter-token");
+    let data, status = 200;
+    if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
+    else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Data Engineer", location: "Dubai", status: "Active", competency_framework: framework, competency_revision: 1, competency_approved_at: "2026-12-23T10:00:00Z", competency_approved_by: OWNER, screening_questionnaire: questionnaire, screening_revision: 1, screening_competency_revision: 1, screening_approved_at: "2026-12-23T10:00:00Z", screening_approved_by: OWNER }];
+    else if (path.endsWith("/application-link")) { data = {}; status = 404; }
+    else if (path === root + "/applications") data = { applications: [apply(APP), apply(APP2)], has_more: false };
+    else if (path === root + "/hunt/candidates") { if (mode === "source-denied") { status = 403; data = { detail: "Denied" }; } else data = { candidates: [hunt], has_more: false }; }
+    else if (path === root + `/applications/${APP}/review` && mode === "held-nested-401") { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); status = 401; data = { detail: "Expired" }; }
+    else if (path === base + "/draft" && method === "GET") { if (typeof mode === "number") { status = mode; data = { detail: "Unavailable" }; } else data = withLabels(draft); }
+    else if (path === base + "/draft" && method === "PUT") {
+      const body = req.postDataJSON(); assert.deepEqual(Object.keys(body).sort(), ["expected_revision", "items", "note"]); assert.ok(body.items.every(item => Object.keys(item).sort().join(",") === "id,kind,note"));
+      if (mode === "held-save") { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); mode = "ok"; }
+      if (mode === "save-conflict" || body.expected_revision !== draft.revision) { status = 409; data = { detail: "Changed" }; mode = "ok"; }
+      else { draft = { revision: draft.revision + 1, note: body.note, items: body.items }; data = withLabels(draft); events.push({ id: events.length + 1, action: "draft_saved", actor_id: OWNER, created_at: "2026-12-23T10:00:00Z", revision: draft.revision, version: null, details: { added: body.items.map(({kind,id})=>({kind,id})), removed: [], item_notes_changed: [], shortlist_note_changed: true } }); }
+    } else if (path === base + "/releases" && method === "POST") {
+      const body = req.postDataJSON();
+      const existing = releases.find(x => x.release_id === body.request_id);
+      if (existing) data = { revision: draft.revision, release: existing };
+      else if (mode === "stale-release" || cancelled.has(body.request_id) || body.expected_revision !== draft.revision) { status = 409; data = { detail: "Changed" }; mode = "ok"; }
+      else {
+        const snapshot = { client_id: CLIENT, job_id: JOB, version: releases.length + 1, release_id: body.request_id, released_by: OWNER, released_at: "2026-12-23T10:00:00Z", draft_revision: draft.revision, note: draft.note, items: draft.items.map(item => ({ ...item, label: label(item), assessment: item.id === APP ? structuredClone(captured) : item.id === HUNT ? structuredClone(huntCaptured) : null })) };
+        releases.push(snapshot); draft = { ...draft, revision: draft.revision + 1 }; data = { revision: draft.revision, release: snapshot };
+        events.push({ id: events.length + 1, action: "released", actor_id: OWNER, created_at: snapshot.released_at, revision: draft.revision, version: snapshot.version, details: {} });
+        if (mode === "ambiguous-release") { mode = "ok"; return route.abort(); }
+      }
+    } else if (path === base + "/releases/reconcile" && method === "POST") {
+      const body = req.postDataJSON(), existing = releases.find(x => x.release_id === body.request_id);
+      if (mode === "reconcile-full") { status = 429; data = { detail: "Capacity unavailable" }; }
+      else if (existing) data = { state: "completed", revision: draft.revision, release: existing };
+      else { cancelled.add(body.request_id); data = { state: "cancelled" }; events.push({ id: events.length + 1, action: "release_cancelled", actor_id: OWNER, created_at: "2026-12-23T10:00:00Z", revision: draft.revision, version: null, details: { request_id: body.request_id, expected_revision: body.expected_revision } }); }
+    } else if (path === base + "/releases" && method === "GET") data = { releases: releases.map(({version,release_id,released_at,released_by,draft_revision}) => ({version,release_id,released_at,released_by,draft_revision})), has_more: false };
+    else if (path === base + "/history") data = { events: [...events].reverse(), has_more: false };
+    else if (path.match(new RegExp(`^${base}/releases/[0-9]+/export$`))) {
+      if (typeof mode === "string" && mode.startsWith("export-")) return route.fulfill({ status: Number(mode.slice(7)), contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify({ detail: "Unavailable" }) });
+      exportPaths.push(path + parsed.search); const format = parsed.searchParams.get("format");
+      return route.fulfill({ status: 200, contentType: format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers: { "access-control-allow-origin": "*" }, body: `Fictional version ${path.split("/").at(-2)}` });
+    } else if (path.match(new RegExp(`^${base}/releases/[0-9]+$`))) data = releases.find(x => x.version === Number(path.split("/").at(-1))) || {};
+    else { status = 404; data = {}; }
+    return route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(data) }).catch(() => {});
+  });
+  async function openWorkspace() {
+    await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.evaluate(() => sessionStorage.setItem("session", "fictional-recruiter-token"));
+    await page.goto(new URL("/workspace", url).href, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.getByText("View requisition details").click();
+  }
+  try {
+    await openWorkspace();
+    const panel = page.getByRole("region", { name: "Shortlist management" });
+    await page.getByRole("button", { name: "Load applicants" }).click();
+    await page.getByRole("group", { name: "Fictional Applicant 5" }).getByRole("button", { name: "Select for shortlist draft" }).click();
+    const source = page.getByRole("region", { name: "HUNT candidates" });
+    await source.getByRole("button", { name: "Load saved HUNT candidates" }).click();
+    await source.getByRole("group", { name: "Saved profile" }).getByRole("button", { name: "Select for shortlist draft" }).click();
+    const comparison = page.getByRole("region", { name: "Candidate comparison" });
+    await comparison.getByRole("button", { name: "Load APPLY applications" }).click();
+    await comparison.getByLabel("Fictional Applicant 6").check();
+    await comparison.getByRole("button", { name: "Select these for shortlist draft" }).click();
+    await panel.getByText("Queued from the workspace: 3 / 25.", { exact: false }).waitFor();
+    await panel.getByRole("button", { name: "Load shortlist draft" }).click();
+    await panel.getByRole("button", { name: "Add queued candidates to draft" }).click();
+    await panel.getByLabel("Shortlist notes").fill("First fictional release");
+    await panel.getByRole("group", { name: "APPLY: Fictional Applicant 5" }).getByLabel("Recruiter note").fill("Fictional recruiter note");
+    await panel.getByRole("button", { name: "Save shortlist draft" }).click();
+    await panel.getByText("Shortlist draft saved.", { exact: false }).waitFor();
+    await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    await panel.getByText("Shortlist version 1 released.", { exact: false }).waitFor();
+    await panel.getByLabel("Shortlist notes").fill("Second fictional release"); await panel.getByRole("button", { name: "Save shortlist draft" }).click();
+    await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    await panel.getByText("Shortlist version 2 released.", { exact: false }).waitFor();
+    await panel.getByRole("button", { name: "Load released versions" }).click(); await panel.getByRole("button", { name: "View version 1", exact: false }).click();
+    const snapshot = panel.getByLabel("Released shortlist snapshot");
+    await snapshot.getByText("Shortlist notes: First fictional release").waitFor(); await snapshot.getByText("Recruiter note: Fictional recruiter note").waitFor();
+    await snapshot.getByText("Original AI score: 80 / 100.", { exact: false }).waitFor();
+    await snapshot.getByText("Recruiter-adjusted score: 75 / 100", { exact: false }).waitFor();
+    await snapshot.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
+    await snapshot.getByText("Original AI score: 60 / 100.", { exact: false }).waitFor();
+    for (const [button, extension] of [["Download this version as PDF", "pdf"], ["Download this version as Excel", "xlsx"]]) {
+      const waiting = page.waitForEvent("download"); await snapshot.getByRole("button", { name: button }).click(); const result = await waiting; assert.equal(result.suggestedFilename(), `shortlist-v1.${extension}`);
+    }
+    assert.deepEqual(exportPaths, [base + "/releases/1/export?format=pdf", base + "/releases/1/export?format=xlsx"]);
+    mode = "export-422"; await snapshot.getByRole("button", { name: "Download this version as PDF" }).click(); await panel.getByText("The PDF cannot represent some text", { exact: false }).waitFor();
+    mode = "export-413"; await snapshot.getByRole("button", { name: "Download this version as Excel" }).click(); await panel.getByText("This released snapshot is too large", { exact: false }).waitFor();
+    mode = "export-429"; await snapshot.getByRole("button", { name: "Download this version as PDF" }).click(); await panel.getByText("Export capacity is busy", { exact: false }).waitFor(); mode = "ok";
+    await panel.getByRole("button", { name: "Load shortlist audit history" }).click(); await panel.getByText("Draft saved", { exact: false }).first().waitFor();
+    mode = "stale-release"; await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    await panel.getByText("Release was not confirmed.", { exact: false }).waitFor(); mode = "reconcile-full"; await panel.getByRole("button", { name: "Resolve unconfirmed release" }).click();
+    await panel.getByText("Release reconciliation capacity is unavailable.", { exact: false }).waitFor(); mode = "ok"; await panel.getByRole("button", { name: "Resolve unconfirmed release" }).click();
+    await panel.getByText("The prior release request was cancelled", { exact: false }).waitFor();
+    await panel.getByRole("button", { name: "Load shortlist audit history" }).click(); await panel.getByText("Cancelled release request", { exact: false }).waitFor();
+    await panel.getByRole("button", { name: "I reviewed the assessments; refresh draft bindings" }).click();
+    await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); mode = "ambiguous-release"; await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    await panel.getByText("Release could not be confirmed.", { exact: false }).waitFor(); await panel.getByRole("button", { name: "Resolve unconfirmed release" }).click();
+    await panel.getByText("Previously requested shortlist version 3 was released.", { exact: false }).waitFor();
+    mode = 503; await panel.getByRole("button", { name: "Refresh shortlist draft" }).click(); await panel.getByText("Shortlist service is unavailable", { exact: false }).waitFor(); assert.equal(await panel.getByLabel("Released shortlist snapshot").count(), 0);
+    mode = "ok"; await panel.getByRole("button", { name: "Load shortlist draft" }).click(); await panel.getByText("Editable draft", { exact: false }).waitFor();
+    mode = "save-conflict"; await panel.getByLabel("Shortlist notes").fill("Conflicting note"); await panel.getByRole("button", { name: "Save shortlist draft" }).click(); await panel.getByText("The draft or assessment changed.", { exact: false }).waitFor();
+    await panel.getByRole("button", { name: "Discard unsaved edits and reload" }).click();
+    // A save may commit after the browser times out. Do not overwrite its late result.
+    mode = "held-save"; prepareHold(); await panel.getByLabel("Shortlist notes").fill("Late fictional save"); await panel.getByRole("button", { name: "Save shortlist draft" }).click(); await held;
+    await panel.getByText("The draft save could not be confirmed.", { exact: false }).waitFor({ timeout: 22000 });
+    releaseHeld(); await page.waitForTimeout(300); assert.equal(await panel.getByRole("button", { name: "Save shortlist draft" }).isDisabled(), true);
+    await panel.getByRole("button", { name: "Discard unsaved edits and reload" }).click(); await panel.getByLabel("Shortlist notes").waitFor();
+    assert.equal(await panel.getByLabel("Shortlist notes").inputValue(), "Late fictional save");
+    // An access denial from a source list also clears the shared queue and shortlist view.
+    await page.getByRole("button", { name: "Load applicants" }).click();
+    await source.getByRole("button", { name: "Load saved HUNT candidates" }).click();
+    await page.getByRole("group", { name: "Fictional Applicant 5" }).getByRole("button", { name: "Select for shortlist draft" }).click();
+    await panel.getByText("Queued from the workspace: 1 / 25.", { exact: false }).waitFor();
+    // An old nested assessment/review 401 must not sign out the current scope
+    // after a different panel invalidates the shared candidate view.
+    mode = "held-nested-401"; prepareHold();
+    await page.getByRole("group", { name: "Fictional Applicant 5" }).getByRole("button", { name: "Load or refresh review" }).click(); await held;
+    mode = "source-denied";
+    await page.evaluate(() => {
+      window.__shortlistFrameViolations = [];
+      window.__sampleShortlistFrames = true;
+      function sample() {
+        if (!window.__sampleShortlistFrames) return;
+        const huntArea = document.querySelector('section[aria-label="HUNT candidates"]');
+        const shortlistArea = document.querySelector('section[aria-label="Shortlist management"]');
+        if (huntArea?.textContent.includes("Candidate access is unavailable.") &&
+            (shortlistArea?.textContent.includes("Editable draft") || shortlistArea?.querySelector('[aria-label="Candidates queued for shortlist"]'))) {
+          window.__shortlistFrameViolations.push("stale shortlist content after denial");
+        }
+        requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+    });
+    await source.getByRole("button", { name: "Load saved HUNT candidates" }).click(); await panel.getByText("Shortlist access is unavailable.", { exact: false }).waitFor();
+    assert.equal(await panel.getByLabel("Candidates queued for shortlist").count(), 0); assert.equal(await panel.getByText("Editable draft", { exact: false }).count(), 0);
+    releaseHeld(); await page.waitForTimeout(200);
+    assert.ok(new URL(page.url()).pathname.endsWith("/workspace")); assert.equal(await page.evaluate(() => sessionStorage.getItem("session")), "fictional-recruiter-token");
+    await page.waitForTimeout(200);
+    assert.deepEqual(await page.evaluate(() => { window.__sampleShortlistFrames = false; return window.__shortlistFrameViolations; }), []);
+    // Each authorization denial clears previously loaded shortlist data.
+    for (const status of [401, 403, 404]) {
+      mode = "ok"; await openWorkspace(); const area = page.getByRole("region", { name: "Shortlist management" });
+      await page.getByRole("button", { name: "Load applicants" }).click();
+      await page.getByRole("region", { name: "HUNT candidates" }).getByRole("button", { name: "Load saved HUNT candidates" }).click();
+      const candidateComparison = page.getByRole("region", { name: "Candidate comparison" });
+      await candidateComparison.getByRole("button", { name: "Load APPLY applications" }).click();
+      await candidateComparison.getByLabel("Fictional Applicant 6").check();
+      await candidateComparison.getByRole("button", { name: "Select these for shortlist draft" }).click();
+      await area.getByRole("button", { name: "Load shortlist draft" }).click(); await area.getByText("Editable draft", { exact: false }).waitFor();
+      mode = status; await area.getByRole("button", { name: "Refresh shortlist draft" }).click();
+      if (status === 401) await page.waitForURL(/\/login(?:\?|$)/);
+      else {
+        await area.getByText("Shortlist access is unavailable.", { exact: false }).waitFor();
+        assert.equal(await area.getByText("Editable draft", { exact: false }).count(), 0);
+        assert.equal(await page.getByRole("group", { name: "Fictional Applicant 5" }).count(), 0);
+        assert.equal(await page.getByRole("group", { name: "Saved profile" }).count(), 0);
+        assert.equal(await candidateComparison.getByLabel("Selected candidates").count(), 0);
+        assert.equal(await area.getByLabel("Candidates queued for shortlist").count(), 0);
+      }
+    }
+    console.log("PASS: fictional shortlist selection, notes, releases, selected-version exports, conflicts, recovery, audit, late save and authorization clearing");
+  } finally { await browser.close(); }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -5,6 +5,7 @@ import { ApplicationLinkControls } from "./ApplicationLinkControls";
 import { CandidateApplicantList } from "./CandidateApplicantList";
 import { HuntWorkspace } from "./HuntWorkspace";
 import { CandidateComparison } from "./CandidateComparison";
+import { ShortlistPanel } from "./ShortlistPanel";
 import {
   request,
   prepareScreeningQuestionnaire,
@@ -47,6 +48,26 @@ export function ScreeningQuestionnaireEditor({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
+  const [shortlistSelection, setShortlistSelection] = useState({ scope: "", items: [], message: "" });
+  const [shortlistAccessEpoch, setShortlistAccessEpoch] = useState({ version: 0, reason: "" });
+
+  const shortlistScope = `${job.client_id}:${job.id}:${token}`;
+  const visibleShortlistSelection = shortlistSelection.scope === shortlistScope ? shortlistSelection.items : [];
+  function selectForShortlist(candidates) {
+    setShortlistSelection(previous => {
+      const items = previous.scope === shortlistScope ? [...previous.items] : [];
+      let full = false;
+      for (const candidate of candidates) {
+        if (items.some(item => item.kind === candidate.kind && item.id === candidate.id)) continue;
+        if (items.length < 25) items.push(candidate); else full = true;
+      }
+      return { scope: shortlistScope, items, message: full ? "The shortlist selection limit is 25 candidates; some were not selected." : "" };
+    });
+  }
+  function clearShortlistAccess(reason = "denied") {
+    setShortlistSelection({ scope: shortlistScope, items: [], message: "" });
+    setShortlistAccessEpoch(value => ({ version: value.version + 1, reason }));
+  }
 
   const inFlight = useRef(false);
 
@@ -464,9 +485,13 @@ export function ScreeningQuestionnaireEditor({
   token={token}
   disabled={disabled}
   onAuthError={onAuthError}
+  onSelectForShortlist={selectForShortlist}
+  onShortlistAccessDenied={clearShortlistAccess}
+  accessEpoch={shortlistAccessEpoch}
 />
-        <HuntWorkspace key={`hunt:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
-        <CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
+        <HuntWorkspace key={`hunt:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
+        <CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
+        <ShortlistPanel key={`shortlist:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} selected={visibleShortlistSelection} selectionMessage={shortlistSelection.scope === shortlistScope ? shortlistSelection.message : ""} accessEpoch={shortlistAccessEpoch} onAccessDenied={clearShortlistAccess} onRemoveSelected={(kind, id) => setShortlistSelection(previous => previous.scope === shortlistScope ? { ...previous, items: previous.items.filter(item => item.kind !== kind || item.id !== id), message: "" } : previous)} onClearSelected={() => setShortlistSelection({ scope: shortlistScope, items: [], message: "" })} />
       </section>
     );
   }

@@ -6,32 +6,43 @@ import { HUNT_TRANSITIONS, searchHunt, listHunt, saveHunt, changeHuntStage, link
 
 const EMPTY_FILTERS = { job_title: "", location: "", target_companies: "", keywords: "", relevant_experience: "", limit: 10 };
 
-export function HuntWorkspace({ job, token, disabled, onAuthError }) {
+export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuthError, onSelectForShortlist, onShortlistAccessDenied, accessEpoch }) {
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [results, setResults] = useState(null);
   const [saved, setSaved] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [accessBlocked, setAccessBlocked] = useState(false), [visibleEpoch, setVisibleEpoch] = useState(accessEpoch);
+  const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
+  const disabled = externallyDisabled || accessBlocked;
   const sequence = useRef(0), lock = useRef(false);
   const scope = `${job.client_id}:${job.id}:${token}`;
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const visibleResults = results?.scope === scope ? results.data : null;
   const visibleSaved = saved?.scope === scope ? saved : null;
   useEffect(() => {
-    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS);
+    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS); setAccessBlocked(false);
     return () => { sequence.current++; };
   }, [scope]);
+  useEffect(() => {
+    if (visibleEpoch === accessEpoch) return;
+    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setNotice("");
+    setAccessBlocked(accessEpoch?.reason !== "unavailable");
+    setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
+    setVisibleEpoch(accessEpoch);
+  }, [accessEpoch, visibleEpoch]);
   function clearAccess() {
-    if (scopeRef.current !== scope) return;
+    if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return;
     sequence.current++; lock.current = false; setBusy(""); setSaved(null); setResults(null);
     setError("Candidate access is unavailable. Reload the workspace.");
+    onShortlistAccessDenied?.();
   }
   async function run(label, action) {
-    if (lock.current || disabled || !token) return;
+    if (lock.current || disabled || !token || latestEpoch.current !== accessEpoch) return;
     lock.current = true; setBusy(label); setError(""); setNotice("");
     const version = ++sequence.current;
-    const current = () => sequence.current === version && scopeRef.current === scope;
+    const current = () => sequence.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch;
     try { await action(current); }
     catch (err) {
       if (!current()) return;
@@ -39,6 +50,7 @@ export function HuntWorkspace({ job, token, disabled, onAuthError }) {
       if ([401, 403, 404].includes(err.status)) {
         clearAccess(); return;
       }
+      if (err.status === 503) { setSaved(null); setResults(null); onShortlistAccessDenied?.("unavailable"); }
       else if (label !== "search") setSaved(null);
       setError(err.status === 409 ? "This candidate changed. Reload before trying again." : err.status === 429 ? "Search limit reached. Please try again later." : "The HUNT request could not be completed. Please try again.");
     } finally { if (current()) { lock.current = false; setBusy(""); } }
@@ -78,6 +90,7 @@ export function HuntWorkspace({ job, token, disabled, onAuthError }) {
       }
     });
   }
+  if (visibleEpoch !== accessEpoch) return <section aria-label="HUNT candidates"><h3>HUNT: source candidates</h3><p role="status">Refreshing candidate access…</p></section>;
   return <section aria-label="HUNT candidates" style={{ marginTop: 32 }}>
     <h3>HUNT: source candidates</h3>
     <p>Search public professional profiles using job-related terms. Search terms are sent to Serper; do not enter personal or confidential information. Filters are search terms, not verified employment or experience. Titles are unverified search results; source information is not automatically assessment evidence. Recruiters make decisions.</p>
@@ -96,14 +109,14 @@ export function HuntWorkspace({ job, token, disabled, onAuthError }) {
       </li>)}</ul></section>}
     <button type="button" disabled={Boolean(busy) || disabled} onClick={() => load(0)}>{busy === "load" ? "Loading…" : "Load saved HUNT candidates"}</button>
     {visibleSaved && <section><h4>Saved candidates</h4>{visibleSaved.candidates.length === 0 && <p>No saved candidates on this page.</p>}
-      {visibleSaved.candidates.map(candidate => <HuntCandidateCard key={candidate.id} candidate={candidate} job={job} token={token} disabled={disabled || Boolean(busy)} onAuthError={onAuthError} onAccessDenied={clearAccess} onRun={runCandidate} />)}
+      {visibleSaved.candidates.map(candidate => <HuntCandidateCard key={candidate.id} candidate={candidate} job={job} token={token} disabled={disabled || Boolean(busy)} onAuthError={error => { if (scopeRef.current === scope && latestEpoch.current === accessEpoch) onAuthError?.(error); }} onAccessDenied={clearAccess} onRun={runCandidate} onSelectForShortlist={onSelectForShortlist} />)}
       <button type="button" disabled={Boolean(busy) || disabled || visibleSaved.offset === 0} onClick={() => load(Math.max(0, visibleSaved.offset - 25))}>Previous</button>{" "}
       <button type="button" disabled={Boolean(busy) || disabled || !visibleSaved.has_more} onClick={() => load(visibleSaved.offset + 25)}>Next</button>
     </section>}
   </section>;
 }
 
-function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAccessDenied, onRun }) {
+function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAccessDenied, onRun, onSelectForShortlist }) {
   const [stage, setStage] = useState(""), [reason, setReason] = useState("");
   const [history, setHistory] = useState(null), [applicants, setApplicants] = useState(null);
   const [application, setApplication] = useState(""), [linkReason, setLinkReason] = useState(""), [confirmed, setConfirmed] = useState(false);
@@ -135,6 +148,7 @@ function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAcc
   return <fieldset style={{ marginTop: 16 }}><legend>Saved profile</legend>
     <a href={candidate.source_url} target="_blank" rel="noopener noreferrer">{candidate.source_title}</a>
     <p>Source: recruiter-submitted profile URL and title; both are unverified. Stage: {candidate.status}.</p>
+    <button type="button" disabled={disabled} onClick={() => onSelectForShortlist?.([{ kind: "hunt", id: candidate.id, label: candidate.source_title }])}>Select for shortlist draft</button>
     <p>Shortlist is a selection stage; releasing a shortlist is a separate action.</p>
     {HUNT_TRANSITIONS[candidate.status].length > 0 && <form onSubmit={stageChange}>
       <label>Next stage<select required value={stage} disabled={disabled} onChange={e => setStage(e.target.value)}><option value="">Select stage</option>{HUNT_TRANSITIONS[candidate.status].map(x => <option key={x}>{x}</option>)}</select></label>

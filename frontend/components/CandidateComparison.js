@@ -11,7 +11,7 @@ const candidateKey = candidate => `${candidate.kind}:${candidate.id}`;
 
 // Each column is a separate assessed record. Linked HUNT/APPLY records are
 // not merged: their recruiter-asserted identity link is not independently verified.
-export function CandidateComparison({ job, token, disabled, onAuthError }) {
+export function CandidateComparison({ job, token, disabled, onAuthError, onSelectForShortlist, onShortlistAccessDenied, accessEpoch }) {
   const [pages, setPages] = useState({ apply: null, hunt: null });
   const [selected, setSelected] = useState([]);
   const [result, setResult] = useState(null);
@@ -22,6 +22,8 @@ export function CandidateComparison({ job, token, disabled, onAuthError }) {
   const scope = `${job.client_id}:${job.id}:${token}`;
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const [stateScope, setStateScope] = useState(scope);
+  const [visibleEpoch, setVisibleEpoch] = useState(accessEpoch);
+  const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
 
   useEffect(() => {
     sequence.current++; locked.current = false;
@@ -29,13 +31,21 @@ export function CandidateComparison({ job, token, disabled, onAuthError }) {
     setBusy(""); setError(""); setDenied(false); setStateScope(scope);
     return () => { sequence.current++; controller.current?.abort(); controller.current = null; };
   }, [scope]);
+  useEffect(() => {
+    if (visibleEpoch === accessEpoch) return;
+    sequence.current++; locked.current = false; controller.current?.abort(); controller.current = null;
+    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+    setDenied(accessEpoch?.reason !== "unavailable");
+    setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
+    setVisibleEpoch(accessEpoch);
+  }, [accessEpoch, visibleEpoch]);
 
   async function execute(label, action) {
-    if (locked.current || disabled || !token || denied) return;
+    if (locked.current || disabled || !token || denied || latestEpoch.current !== accessEpoch) return;
     locked.current = true; setBusy(label); setError("");
     const activeController = new AbortController(); controller.current = activeController;
     const version = ++sequence.current;
-    const current = () => sequence.current === version && scopeRef.current === scope;
+    const current = () => sequence.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch;
     let timer, onAbort;
     try {
       const timeout = new Promise((_, reject) => { timer = setTimeout(() => {
@@ -61,9 +71,11 @@ export function CandidateComparison({ job, token, disabled, onAuthError }) {
         sequence.current++; locked.current = false;
         setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy(""); setDenied(true);
         setError("Candidate access is unavailable. Reload the workspace or sign in again.");
+        onShortlistAccessDenied?.();
         if (err.status === 401) onAuthError?.(err);
         return;
       }
+      if (err.status === 503) onShortlistAccessDenied?.("unavailable");
       setResult(null);
       setError(err.status === 503 ? "The assessment service is unavailable or disabled. Try again when it is available." : err.status === 409 ? "An assessment changed. Reload the comparison before reviewing scores." : "The comparison could not be loaded. Try again.");
     } finally { clearTimeout(timer); activeController.signal.removeEventListener("abort", onAbort); if (controller.current === activeController) controller.current = null; if (current()) { locked.current = false; setBusy(""); } }
@@ -101,7 +113,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError }) {
 
   const competencies = result ? [...new Set(result.flatMap(item => item.framework?.competencies.map(c => c.name) || []))] : [];
   // Effects clear the previous scope after render; never display it in between.
-  if (stateScope !== scope) return <section aria-label="Candidate comparison"><h3>Compare candidates</h3><p role="status">Loading comparison…</p></section>;
+  if (stateScope !== scope || visibleEpoch !== accessEpoch) return <section aria-label="Candidate comparison"><h3>Compare candidates</h3><p role="status">Loading comparison…</p></section>;
   return <section aria-label="Candidate comparison" style={{ marginTop: 32 }}>
     <h3>Compare candidates</h3>
     <p>Select two to four saved HUNT profiles or applications. This comparison is a point-in-time view; reload it after a review or assessment changes. Recruiters make all decisions.</p>
@@ -125,6 +137,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError }) {
     })}
     <p>{selected.length} of {MAX_SELECTED} candidates selected.</p>
     {selected.length > 0 && <ul aria-label="Selected candidates">{selected.map(item => <li key={candidateKey(item)}>{item.kind === "apply" ? "APPLY" : "HUNT"}: {item.label}{" "}<button type="button" disabled={Boolean(busy) || disabled || denied} onClick={() => toggle(item)}>Remove {item.label}</button></li>)}</ul>}
+    <button type="button" disabled={Boolean(busy) || disabled || denied || selected.length === 0} onClick={() => onSelectForShortlist?.(selected)}>Select these for shortlist draft</button>{" "}
     <button type="button" disabled={Boolean(busy) || disabled || denied || !token || selected.length < 2} onClick={compare}>Compare selected candidates</button>
     {busy && <p role="status">{busy === "compare" ? "Loading comparison…" : "Loading candidates…"}</p>}
     {error && <p role="alert">{error}</p>}

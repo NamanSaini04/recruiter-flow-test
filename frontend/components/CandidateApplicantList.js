@@ -12,13 +12,19 @@ import {
 export function CandidateApplicantList({
   job,
   token,
-  disabled,
+  disabled: externallyDisabled,
   onAuthError,
+  onSelectForShortlist,
+  onShortlistAccessDenied,
+  accessEpoch,
 }) {
   const [loaded, setLoaded] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [assessmentRuns, setAssessmentRuns] = useState({});
+  const [accessBlocked, setAccessBlocked] = useState(false), [visibleEpoch, setVisibleEpoch] = useState(accessEpoch);
+  const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
+  const disabled = externallyDisabled || accessBlocked;
 
   const locked = useRef(false);
   const generation = useRef(0);
@@ -38,6 +44,7 @@ export function CandidateApplicantList({
     setBusy(false);
     setError("");
     setAssessmentRuns({});
+    setAccessBlocked(false);
     locked.current = false;
 
     return () => {
@@ -46,8 +53,17 @@ export function CandidateApplicantList({
     };
   }, [job.id, job.client_id, token]);
 
+  useEffect(() => {
+    if (visibleEpoch === accessEpoch) return;
+    generation.current++; locked.current = false;
+    setLoaded(null); setBusy(false); setAssessmentRuns({});
+    setAccessBlocked(accessEpoch?.reason !== "unavailable");
+    setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
+    setVisibleEpoch(accessEpoch);
+  }, [accessEpoch, visibleEpoch]);
+
   async function run(action) {
-    if (locked.current || generationActive || disabled || !token) return;
+    if (locked.current || generationActive || disabled || !token || latestEpoch.current !== accessEpoch) return;
 
     locked.current = true;
     setBusy(true);
@@ -56,13 +72,15 @@ export function CandidateApplicantList({
     const version = ++generation.current;
 
     try {
-      await action(() => generation.current === version && scopeRef.current === scope);
+      await action(() => generation.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch);
     } catch (err) {
-      if (generation.current !== version || scopeRef.current !== scope) return;
+      if (generation.current !== version || scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return;
 
       if ([401, 403, 404].includes(err.status)) {
         setLoaded(null);
+        onShortlistAccessDenied?.();
       }
+      if (err.status === 503) { setLoaded(null); onShortlistAccessDenied?.("unavailable"); }
 
       if (err.status === 401) {
         onAuthError?.(err);
@@ -70,7 +88,7 @@ export function CandidateApplicantList({
 
       setError("Could not complete the applicant request.");
     } finally {
-      if (generation.current === version && scopeRef.current === scope) {
+      if (generation.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch) {
         locked.current = false;
         setBusy(false);
       }
@@ -78,9 +96,13 @@ export function CandidateApplicantList({
   }
 
   function clearAccess() {
-    if (scopeRef.current !== scope) return;
+    if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return;
     generation.current++; locked.current = false; setBusy(false);
     setLoaded(null); setError("Applicant access is unavailable. Reload the workspace.");
+    onShortlistAccessDenied?.();
+  }
+  function reportCurrentAuthError(error) {
+    if (scopeRef.current === scope && latestEpoch.current === accessEpoch) onAuthError?.(error);
   }
 
   async function load(offset = 0) {
@@ -132,6 +154,7 @@ export function CandidateApplicantList({
     });
   }
 
+  if (visibleEpoch !== accessEpoch) return <section aria-label="Candidate applications"><h3>Candidate applications</h3><p role="status">Refreshing candidate access…</p></section>;
   return (
     <section style={{ marginTop: 32 }}>
       <h3>Candidate applications</h3>
@@ -164,6 +187,7 @@ export function CandidateApplicantList({
           <p>{application.candidate_email}</p>
 
           <p>Status: {application.status}</p>
+          <button type="button" disabled={busy || disabled || generationActive} onClick={() => onSelectForShortlist?.([{ kind: "apply", id: application.id, label: application.candidate_name }])}>Select for shortlist draft</button>
 
           <p>
             Submitted:{" "}
@@ -208,19 +232,19 @@ export function CandidateApplicantList({
             applicationId={application.id}
             token={token}
             disabled={busy || disabled}
-            onAuthError={onAuthError}
+            onAuthError={reportCurrentAuthError}
             onAccessDenied={clearAccess}
-            onGenerationStateChange={(isBusy, runId) => setAssessmentRuns(previous => {
+            onGenerationStateChange={(isBusy, runId) => { if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return; setAssessmentRuns(previous => {
               const current = previous[application.id];
               if (!isBusy && current?.runId !== runId) return previous;
               return { ...previous, [application.id]: { busy: isBusy, runId: isBusy ? runId : null, version: (current?.version || 0) + (isBusy ? 1 : 0) } };
-            })}
+            }); }}
           />
           <CandidateReview key={`${application.id}:${assessmentRuns[application.id]?.version || 0}`} job={job} application={application} token={token} disabled={busy || disabled || Boolean(assessmentRuns[application.id]?.busy)}
-            onAuthError={onAuthError} onAccessDenied={clearAccess}
-            onStageChanged={(id, stage) => setLoaded(previous => previous && ({
+            onAuthError={reportCurrentAuthError} onAccessDenied={clearAccess}
+            onStageChanged={(id, stage) => { if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return; setLoaded(previous => previous && ({
               ...previous, applications: previous.applications.map(item => item.id === id ? { ...item, status: stage } : item),
-            }))} />
+            })); }} />
         </fieldset>
       ))}
 

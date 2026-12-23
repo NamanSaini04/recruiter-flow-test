@@ -91,8 +91,12 @@ async function main() {
     await table.getByText("Design example missing").waitFor();
     await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
     mode = "unavailable"; await compare.getByRole("button", { name: "Compare selected candidates" }).click();
-    await compare.getByText("The assessment service is unavailable or disabled.", { exact: false }).waitFor();
+    await compare.getByText("Candidate service is unavailable.", { exact: false }).waitFor();
     assert.equal(await table.count(), 0);
+    await compare.getByRole("button", { name: "Load APPLY applications" }).click();
+    await compare.getByLabel("Fictional Applicant 5").check();
+    await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+    await compare.getByLabel("Unverified profile title (unverified profile title)").check();
     mode = "changed"; await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     await compare.getByText("An assessment changed.", { exact: false }).waitFor();
     assert.equal(await table.count(), 0);

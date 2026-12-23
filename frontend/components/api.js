@@ -68,6 +68,29 @@ export async function request(
     return blob;
   }
 
+  if (response.ok && (responseType === "shortlist-pdf" || responseType === "xlsx")) {
+    const expected = responseType === "shortlist-pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const contentType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const cancelBody = () => { try { void response.body?.cancel().catch(() => {}); } catch {} };
+    if (contentType !== expected) { cancelBody(); throw new Error("Invalid shortlist export response."); }
+    const limit = 5 * 1024 * 1024, length = response.headers.get("content-length");
+    if (length !== null && (!/^\d+$/.test(length) || Number(length) < 1 || Number(length) > limit)) { cancelBody(); throw new Error("Invalid shortlist export size."); }
+    if (!response.body?.getReader) throw new Error("Shortlist export cannot be safely read.");
+    const reader = response.body.getReader(), chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > limit) { void reader.cancel().catch(() => {}); throw new Error("Invalid shortlist export size."); }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    if (total === 0) throw new Error("Invalid shortlist export size.");
+    return new Blob(chunks, { type: expected });
+  }
+
   const result = await response.json().catch(() => null);
 
   if (!response.ok) {

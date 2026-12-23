@@ -87,7 +87,7 @@ export function CandidateReview({ job, application, token, disabled, onAuthError
   return <section aria-label="Recruiter review" style={{ marginTop: 16 }}>
     <h4>Recruiter review</h4>
     <p>Recruiters make decisions. Manual scores do not change the original AI assessment or its evidence.</p>
-    <p>Shortlist is a selection stage; releasing a shortlist is a separate future action.</p>
+    <p>Shortlist is a selection stage; releasing a shortlist is a separate action in shortlist management.</p>
     <button type="button" disabled={busy || disabled || !token} onClick={() => load(0)}>{busy ? "Loading review..." : "Load or refresh review"}</button>
     {current.status === "error" && <p role="alert">{current.message}</p>}
     {current.status === "ready" && <>

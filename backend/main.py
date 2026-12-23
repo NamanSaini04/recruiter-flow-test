@@ -74,6 +74,9 @@ from typing import Annotated, Literal
 from fastapi import Query
 from pydantic import AwareDatetime
 from typing import Literal
+from shortlist import (Draft as ShortlistDraft, Release as ShortlistRelease,
+                       ShortlistSave, ShortlistReleaseInput, ExportError,
+                       export_pdf, export_xlsx)
 
 from candidate_applications import (
     CandidateAnswer,
@@ -140,7 +143,7 @@ else:
 
 app = FastAPI(title="AI by AI | Requisitions")
 app.add_middleware(CORSMiddleware, allow_origins=[ORIGIN], allow_headers=["Authorization","Content-Type"],
-                   allow_methods=["GET","POST","PATCH"])
+                   allow_methods=["GET","POST","PUT","PATCH"])
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 bearer = HTTPBearer(auto_error=False)
@@ -171,10 +174,15 @@ class HuntSearchBodyLimitMiddleware:
                               and parts[5:7] == ["hunt", "candidates"] and parts[8] == "assessment")
         is_apply_assessment = (is_post and len(parts) == 9 and parts[1] == "clients" and parts[3] == "jobs"
                                and parts[5] == "applications" and parts[7:] == ["assessment", "generate"])
-        if not (is_search or is_hunt_assessment or is_apply_assessment):
+        is_shortlist_draft = (scope["type"] == "http" and scope["method"] == "PUT" and len(parts) == 7
+                              and parts[1] == "clients" and parts[3] == "jobs" and parts[5:] == ["shortlist", "draft"])
+        is_shortlist_release = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
+                                and ((len(parts) == 7 and parts[5:] == ["shortlist", "releases"]) or
+                                     (len(parts) == 8 and parts[5:] == ["shortlist", "releases", "reconcile"])))
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release):
             await self.app(scope, receive, send)
             return
-        max_bytes = 65536 if is_hunt_assessment else self.MAX_BYTES
+        max_bytes = 65536 if is_hunt_assessment or is_shortlist_draft else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -674,6 +682,26 @@ def cloud(method, path, token=None, **kwargs):
             return response.json()
         except ValueError:
             raise HTTPException(502, "Upstream response was not valid JSON.")
+    if path in {"/rest/v1/rpc/get_shortlist_draft", "/rest/v1/rpc/save_shortlist_draft",
+                "/rest/v1/rpc/release_shortlist", "/rest/v1/rpc/list_shortlist_releases",
+                "/rest/v1/rpc/get_shortlist_release", "/rest/v1/rpc/get_shortlist_history",
+                "/rest/v1/rpc/reconcile_shortlist_release"}:
+        # PostgREST/JWT authorization failures need not have an application
+        # PT code. Preserve their status without exposing upstream details.
+        if response.status_code in (401, 403):
+            raise HTTPException(response.status_code, "Shortlist access is unavailable.")
+        if response.status_code in (404, 409, 422, 429, 503):
+            try:
+                error = response.json()
+            except ValueError:
+                error = None
+            if isinstance(error, dict) and error.get("code") == f"PT{response.status_code}":
+                messages = {401: "Authentication required.", 404: "Shortlist unavailable.",
+                            409: "Shortlist or assessment changed. Reload before retrying.",
+                            422: "Invalid or oversized shortlist.", 429: "Shortlist capacity is temporarily unavailable.",
+                            503: "Shortlist functionality is unavailable."}
+                raise HTTPException(response.status_code, messages[response.status_code])
+        raise HTTPException(502, "Invalid shortlist service response.")
     assessment_rpcs = {
         "/rest/v1/rpc/reserve_hunt_assessment", "/rest/v1/rpc/get_hunt_assessment",
         "/rest/v1/rpc/list_hunt_assessments", "/rest/v1/rpc/override_hunt_competency_score",
@@ -4564,6 +4592,255 @@ def generate_recruiter_application_assessment(client_id: UUID, job_id: UUID, app
         raise
     finally:
         _assessment_dispatch_limiter.release()
+
+
+# A shortlist is assembled only by owner/session-checked database functions.
+# The browser supplies candidate IDs and notes, never scores or evidence.
+def shortlist_rpc(name, client_id, job_id, user, extra=None):
+    _, token = require_owned_application_job(client_id, job_id, user)
+    return cloud("POST", "/rest/v1/rpc/" + name, token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), **(extra or {})})
+
+
+def shortlist_hunt_guard(items):
+    if any(item.kind == "hunt" for item in items):
+        if os.getenv("HUNT_ENABLED") != "true":
+            raise HTTPException(503, "HUNT shortlist functionality is unavailable.")
+        require_isolated_recruiter_assessment_access()
+
+
+def validate_shortlist_draft(raw):
+    try:
+        draft = ShortlistDraft.model_validate(raw)
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Invalid shortlist service response.") from None
+    shortlist_hunt_guard(draft.items)
+    return draft
+
+
+def validate_shortlist_release(raw, client_id, job_id, owner, version=None):
+    try:
+        release = ShortlistRelease.model_validate(raw)
+        if (release.client_id != client_id or release.job_id != job_id or release.released_by != UUID(str(owner)) or
+                (version is not None and release.version != version)):
+            raise ValueError("Invalid shortlist scope.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Invalid shortlist service response.") from None
+    shortlist_hunt_guard(release.items)
+    return release
+
+
+class ShortlistReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(strict=True, ge=1, le=2147483647)
+    release: ShortlistRelease
+
+
+class ShortlistSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(strict=True, ge=1, le=2147483647)
+    release_id: UUID
+    released_at: AwareDatetime
+    released_by: UUID
+    draft_revision: int = Field(strict=True, ge=1, le=2147483647)
+
+
+class ShortlistReleaseList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    releases: list[ShortlistSummary] = Field(max_length=25)
+    has_more: bool = Field(strict=True)
+
+
+class ShortlistEventCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["apply", "hunt"]
+    id: UUID
+
+
+class ShortlistEventDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    added: list[ShortlistEventCandidate] = Field(max_length=25)
+    removed: list[ShortlistEventCandidate] = Field(max_length=25)
+    item_notes_changed: list[ShortlistEventCandidate] = Field(max_length=25)
+    shortlist_note_changed: bool = Field(strict=True)
+
+
+class ShortlistCancellationDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    expected_revision: int = Field(strict=True, ge=0, le=2147483646)
+
+
+class ShortlistReleaseDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ShortlistEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(strict=True, ge=1, le=9007199254740991)
+    action: Literal["draft_saved", "released", "release_cancelled"]
+    actor_id: UUID
+    created_at: AwareDatetime
+    revision: int = Field(strict=True, ge=1, le=2147483647)
+    version: int | None = Field(ge=1, le=2147483647, strict=True)
+    details: ShortlistEventDetails | ShortlistCancellationDetails | ShortlistReleaseDetails
+
+    @model_validator(mode="after")
+    def validate_event_details(self):
+        if self.action == "draft_saved":
+            if self.version is not None or not isinstance(self.details, ShortlistEventDetails):
+                raise ValueError("Invalid draft event.")
+        elif self.action == "released":
+            if self.version is None or not isinstance(self.details, ShortlistReleaseDetails):
+                raise ValueError("Invalid release event.")
+        elif self.version is not None or not isinstance(self.details, ShortlistCancellationDetails):
+            raise ValueError("Invalid cancellation event.")
+        return self
+
+
+class ShortlistHistory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    events: list[ShortlistEvent] = Field(max_length=50)
+    has_more: bool = Field(strict=True)
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/shortlist/draft")
+def read_shortlist_draft(client_id: UUID, job_id: UUID, response: Response, user=Depends(identity)):
+    draft = validate_shortlist_draft(shortlist_rpc("get_shortlist_draft", client_id, job_id, user))
+    response.headers["Cache-Control"] = "no-store"
+    return draft
+
+
+@app.put("/clients/{client_id}/jobs/{job_id}/shortlist/draft")
+def save_shortlist_draft(client_id: UUID, job_id: UUID, data: ShortlistSave, response: Response, user=Depends(identity)):
+    shortlist_hunt_guard(data.items)
+    # Enforce the runtime gate on the existing draft too: an APPLY-only
+    # replacement must not overwrite HUNT data while HUNT is disabled. The
+    # database checks the same expected revision under lock during the write.
+    existing = validate_shortlist_draft(shortlist_rpc("get_shortlist_draft", client_id, job_id, user))
+    if existing.revision != data.expected_revision:
+        raise HTTPException(409, "Shortlist changed. Reload before saving.")
+    # The RPC takes only explicit inputs; labels, evidence and scores are server-derived.
+    raw = shortlist_rpc("save_shortlist_draft", client_id, job_id, user, {
+        "p_expected_revision": data.expected_revision, "p_note": data.note,
+        "p_items": [item.model_dump(mode="json") for item in data.items]})
+    draft = validate_shortlist_draft(raw)
+    if (draft.revision != data.expected_revision + 1 or draft.note != data.note or
+        [(x.kind, x.id, x.note) for x in draft.items] != [(x.kind, x.id, x.note) for x in data.items]):
+        raise HTTPException(502, "Shortlist save could not be confirmed. Reload before retrying.")
+    response.headers["Cache-Control"] = "no-store"
+    return draft
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/shortlist/releases")
+def release_shortlist(client_id: UUID, job_id: UUID, data: ShortlistReleaseInput, response: Response, user=Depends(identity)):
+    # Check local HUNT restrictions before invoking the write. The expected
+    # revision prevents any candidate-list change between this read and write.
+    validate_shortlist_draft(shortlist_rpc("get_shortlist_draft", client_id, job_id, user))
+    raw = shortlist_rpc("release_shortlist", client_id, job_id, user, {
+        "p_expected_revision": data.expected_revision, "p_request_id": str(data.request_id)})
+    try:
+        receipt = ShortlistReceipt.model_validate(raw)
+        release = validate_shortlist_release(receipt.release.model_dump(mode="json"), client_id, job_id, user[0])
+        if (release.release_id != data.request_id or release.draft_revision != data.expected_revision or
+                receipt.revision != data.expected_revision + 1):
+            raise ValueError("Invalid release revision.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Shortlist release could not be confirmed. Reload before retrying.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return receipt
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/shortlist/releases/reconcile")
+def reconcile_shortlist_release(client_id: UUID, job_id: UUID, data: ShortlistReleaseInput, response: Response, user=Depends(identity)):
+    validate_shortlist_draft(shortlist_rpc("get_shortlist_draft", client_id, job_id, user))
+    raw = shortlist_rpc("reconcile_shortlist_release", client_id, job_id, user, {
+        "p_expected_revision": data.expected_revision, "p_request_id": str(data.request_id)})
+    if not isinstance(raw, dict):
+        raise HTTPException(502, "Release status could not be confirmed.")
+    if raw == {"state": "cancelled"}:
+        response.headers["Cache-Control"] = "no-store"
+        return raw
+    try:
+        if set(raw) != {"state", "revision", "release"} or raw["state"] != "completed":
+            raise ValueError("Invalid reconciliation response.")
+        receipt = ShortlistReceipt.model_validate({"revision": raw["revision"], "release": raw["release"]})
+        release = validate_shortlist_release(receipt.release.model_dump(mode="json"), client_id, job_id, user[0])
+        if (release.release_id != data.request_id or release.draft_revision != data.expected_revision or
+                receipt.revision != data.expected_revision + 1):
+            raise ValueError("Invalid release revision.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Release status could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"state": "completed", "revision": receipt.revision, "release": receipt.release}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/shortlist/releases")
+def list_shortlist_releases(client_id: UUID, job_id: UUID, response: Response,
+                            offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    raw = shortlist_rpc("list_shortlist_releases", client_id, job_id, user, {"p_offset": offset})
+    try:
+        result = ShortlistReleaseList.model_validate(raw)
+        if (len({x.version for x in result.releases}) != len(result.releases) or
+                any(x.released_by != UUID(str(user[0])) for x in result.releases)):
+            raise ValueError("Duplicate version.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Invalid shortlist service response.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/shortlist/history")
+def list_shortlist_history(client_id: UUID, job_id: UUID, response: Response,
+                           offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    raw = shortlist_rpc("get_shortlist_history", client_id, job_id, user, {"p_offset": offset})
+    try:
+        result = ShortlistHistory.model_validate(raw)
+        if any(x.actor_id != UUID(str(user[0])) for x in result.events):
+            raise ValueError("Invalid shortlist actor.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Invalid shortlist service response.") from None
+    for event in result.events:
+        if isinstance(event.details, ShortlistEventDetails):
+            shortlist_hunt_guard(event.details.added + event.details.removed + event.details.item_notes_changed)
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+def read_shortlist_release(client_id, job_id, version, user):
+    raw = shortlist_rpc("get_shortlist_release", client_id, job_id, user, {"p_version": version})
+    return validate_shortlist_release(raw, client_id, job_id, user[0], version)
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/shortlist/releases/{version}")
+def get_shortlist_release(client_id: UUID, job_id: UUID, version: int, response: Response, user=Depends(identity)):
+    if not 1 <= version <= 2147483647:
+        raise HTTPException(422, "Invalid shortlist version.")
+    result = read_shortlist_release(client_id, job_id, version, user)
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+_shortlist_export_capacity = threading.BoundedSemaphore(2)
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/shortlist/releases/{version}/export")
+def export_shortlist_release(client_id: UUID, job_id: UUID, version: int, format: Literal["pdf", "xlsx"], user=Depends(identity)):
+    if not 1 <= version <= 2147483647:
+        raise HTTPException(422, "Invalid shortlist version.")
+    if not _shortlist_export_capacity.acquire(blocking=False):
+        raise HTTPException(429, "Shortlist export capacity is busy. Try again later.", headers={"Cache-Control": "no-store"})
+    try:
+        snapshot = read_shortlist_release(client_id, job_id, version, user)
+        try:
+            data = export_pdf(snapshot) if format == "pdf" else export_xlsx(snapshot)
+        except ExportError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+    finally:
+        _shortlist_export_capacity.release()
+    mime = "application/pdf" if format == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                    "Content-Disposition": f'attachment; filename="shortlist-v{version}.{format}"'})
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")

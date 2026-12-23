@@ -39,7 +39,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
       try { await action(current); }
       catch (err) {
         if (!current()) return;
-        if ([401, 403, 404].includes(err.status)) throw err;
+        if ([401, 403, 404, 503].includes(err.status)) throw err;
         if (label === "generating") setTerminalAttempt(err.status === 409 && err.message === "Assessment request failed before dispatch. Reload before starting a new attempt.");
         setSnapshot(null);
         setError(err.status === 409
