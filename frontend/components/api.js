@@ -1180,11 +1180,35 @@ export async function overrideCandidateScore(clientId, jobId, applicationId, tok
 }
 
 // Weights must come from the captured assessment context, not the current job.
-export async function getApplicationAssessment(clientId, jobId, applicationId, token) {
+export async function generateApplicationAssessment(clientId, jobId, applicationId, token, requestId) {
+  if (!token || !validApplicationToken(applicationId) || !validApplicationToken(requestId)) throw new Error("Invalid assessment request.");
+  const path = applicantPath(clientId, jobId) + "/" + encodeURIComponent(applicationId) + "/assessment/generate";
+  const result = await request(path, { token, body: { request_id: requestId } });
+  if (result.assessment?.application_id !== applicationId || result.assessment?.job_id !== jobId ||
+      result.assessment?.assessment_id !== requestId) throw new Error("Assessment generation could not be confirmed.");
+  return result;
+}
+
+function validateAssessmentHistory(result) {
+  if (!Array.isArray(result.assessments) || result.assessments.length > 25 || typeof result.has_more !== "boolean" ||
+      !result.assessments.every(a => a && validApplicationToken(a.assessment_id) && validApplicationToken(a.generated_by) &&
+        typeof a.model_id === "string" && a.model_id.trim() && typeof a.rubric_version === "string" && a.rubric_version.trim() &&
+        typeof a.generated_at === "string" && Number.isFinite(Date.parse(a.generated_at)) &&
+        typeof a.coverage === "number" && Number.isFinite(a.coverage) && a.coverage >= 0 && a.coverage <= 100 &&
+        (a.overall_score === null || typeof a.overall_score === "number" && Number.isFinite(a.overall_score) && a.overall_score >= 0 && a.overall_score <= 100))) throw new Error("Invalid assessment history.");
+  return result;
+}
+export async function getApplicationAssessmentHistory(clientId, jobId, applicationId, token, offset = 0) {
+  if (!token || !validApplicationToken(applicationId) || !Number.isInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid assessment request.");
+  const path = applicantPath(clientId, jobId) + "/" + encodeURIComponent(applicationId);
+  return validateAssessmentHistory(await request(path + "/assessment/history?offset=" + offset, { token }));
+}
+export async function getApplicationAssessment(clientId, jobId, applicationId, token, assessmentId = null) {
   if (!token) throw new Error("Authentication required.");
   if (!validApplicationToken(applicationId)) throw new Error("Invalid application.");
   const path = applicantPath(clientId, jobId) + "/" + encodeURIComponent(applicationId);
-  const result = await request(path + "/assessment", { token });
+  if (assessmentId !== null && !validApplicationToken(assessmentId)) throw new Error("Invalid assessment.");
+  const result = await request(path + "/assessment" + (assessmentId ? "/versions/" + encodeURIComponent(assessmentId) : ""), { token });
   if (!Object.hasOwn(result, "assessment")) throw new Error("Invalid assessment response.");
   const assessment = result.assessment;
   if (assessment === null) return null;
@@ -1193,7 +1217,7 @@ export async function getApplicationAssessment(clientId, jobId, applicationId, t
   const framework = validateCompetencyFramework(context?.competency_framework);
   const validScore = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
   if (
-    assessment.application_id !== applicationId || assessment.job_id !== jobId ||
+    assessment.application_id !== applicationId || assessment.job_id !== jobId || (assessmentId && assessment.assessment_id !== assessmentId) ||
     context.application_id !== applicationId || context.job_id !== jobId ||
     !Number.isInteger(assessment.competency_revision) ||
     !Number.isInteger(assessment.screening_revision) ||
@@ -1297,6 +1321,70 @@ export async function saveHunt(clientId, jobId, token, source) {
 function huntCandidatePath(clientId, jobId, candidateId, token) {
   if (!validApplicationToken(candidateId)) throw new Error("Invalid candidate.");
   return huntPath(clientId, jobId, token) + "/candidates/" + encodeURIComponent(candidateId);
+}
+export async function generateHuntAssessment(clientId, jobId, candidateId, token, requestId, evidenceText, attested, notSearchSnippet) {
+  const path = huntCandidatePath(clientId, jobId, candidateId, token);
+  if (!validApplicationToken(requestId) || typeof evidenceText !== "string" || !evidenceText.trim() || evidenceText.length > 10000 || attested !== true || notSearchSnippet !== true) throw new Error("Provide and attest the independent evidence.");
+  const result = await request(path + "/assessment", { token, body: { request_id: requestId, evidence_text: evidenceText, evidence_attested: true, not_search_snippet: true } });
+  if (result.assessment?.assessment_id !== requestId || result.assessment?.candidate_id !== candidateId || result.assessment?.job_id !== jobId) throw new Error("Assessment generation could not be confirmed.");
+  return result;
+}
+export async function getHuntAssessmentHistory(clientId, jobId, candidateId, token, offset = 0) {
+  const path = huntCandidatePath(clientId, jobId, candidateId, token);
+  if (!Number.isInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid offset.");
+  return validateAssessmentHistory(await request(path + "/assessment/history?offset=" + offset, { token }));
+}
+export async function getHuntAssessment(clientId, jobId, candidateId, token, offset = 0, assessmentId = null) {
+  const path = huntCandidatePath(clientId, jobId, candidateId, token);
+  if (!Number.isInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid offset.");
+  if (assessmentId !== null && !validApplicationToken(assessmentId)) throw new Error("Invalid assessment.");
+  const result = await request(path + "/assessment?offset=" + offset + (assessmentId ? "&assessment_id=" + encodeURIComponent(assessmentId) : ""), { token });
+  const assessment = result.assessment;
+  const validScore = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+  if (!Object.hasOwn(result, "assessment") || !Array.isArray(result.overrides) || !Array.isArray(result.events) || result.events.length > 50 || typeof result.has_more !== "boolean" || typeof result.is_latest !== "boolean") throw new Error("Invalid HUNT assessment response.");
+  if (assessment === null) {
+    if (result.overrides.length || result.is_latest || result.adjusted_overall_score !== null || result.adjusted_coverage !== null) throw new Error("Invalid HUNT assessment response.");
+    return result;
+  }
+  const framework = validateCompetencyFramework(assessment.competency_framework);
+  const entries = assessment.assessment_result?.competencies;
+  if (!validApplicationToken(assessment.assessment_id) || (assessmentId && assessment.assessment_id !== assessmentId) || assessment.candidate_id !== candidateId || assessment.job_id !== jobId ||
+      !Number.isInteger(assessment.competency_revision) || assessment.competency_revision < 0 ||
+      !Number.isInteger(assessment.version) || assessment.version < 1 || !validApplicationToken(assessment.generated_by) ||
+      typeof assessment.generated_at !== "string" || !Number.isFinite(Date.parse(assessment.generated_at)) ||
+      typeof assessment.model_id !== "string" || !assessment.model_id.trim() || typeof assessment.rubric_version !== "string" || !assessment.rubric_version.trim() ||
+      assessment.evidence_source !== "recruiter_submitted_unverified" || typeof assessment.evidence_text !== "string" || !assessment.evidence_text.trim() || assessment.evidence_text.length > 10000 ||
+      !validScore(assessment.coverage) || !(assessment.overall_score === null || validScore(assessment.overall_score)) ||
+      (assessment.coverage === 100) !== (assessment.overall_score !== null) ||
+      !Array.isArray(entries) || entries.length !== framework.competencies.length ||
+      !validScore(result.adjusted_coverage) || !(result.adjusted_overall_score === null || validScore(result.adjusted_overall_score)) ||
+      (result.adjusted_coverage === 100) !== (result.adjusted_overall_score !== null)) throw new Error("Invalid HUNT assessment data.");
+  const names = new Set();
+  for (const item of entries) {
+    if (!item || typeof item.competency_name !== "string" || names.has(item.competency_name) || !framework.competencies.some(c => c.name === item.competency_name) ||
+        !(item.score === null || Number.isInteger(item.score) && validScore(item.score)) || typeof item.rationale !== "string" || !item.rationale.trim() ||
+        !Array.isArray(item.evidence) || !Array.isArray(item.missing_evidence) || !item.missing_evidence.every(x => typeof x === "string" && x.trim()) ||
+        !item.evidence.every(e => e && e.source === "recruiter_submitted_unverified" && e.question_id === null && typeof e.quote === "string" && e.quote.trim() && assessment.evidence_text.includes(e.quote)) ||
+        (item.score !== null && item.evidence.length === 0) || (item.score === null && item.missing_evidence.length === 0)) throw new Error("Invalid HUNT assessment data.");
+    names.add(item.competency_name);
+  }
+  if (result.overrides.length > entries.length || !result.overrides.every(o => o && names.has(o.competency_name) && Number.isInteger(o.score) && validScore(o.score) && Number.isSafeInteger(o.event_id) && o.event_id > 0) ||
+      new Set(result.overrides.map(o => o.competency_name)).size !== result.overrides.length ||
+      !result.events.every(e => e && Number.isSafeInteger(e.id) && e.id > 0 && validApplicationToken(e.assessment_id) && validApplicationToken(e.actor_id) &&
+        typeof e.competency_name === "string" && e.competency_name.trim() && (e.previous_value === null || Number.isInteger(e.previous_value) && validScore(e.previous_value)) &&
+        Number.isInteger(e.updated_value) && validScore(e.updated_value) && typeof e.reason === "string" && e.reason.trim() &&
+        typeof e.created_at === "string" && Number.isFinite(Date.parse(e.created_at)))) throw new Error("Invalid HUNT assessment overrides.");
+  return { ...result, framework };
+}
+export async function overrideHuntScore(clientId, jobId, candidateId, token, assessmentId, competency, expectedScore, expectedEventId, newScore, reason) {
+  const path = huntCandidatePath(clientId, jobId, candidateId, token);
+  if (!validApplicationToken(assessmentId) || typeof competency !== "string" || !competency.trim() ||
+      !(expectedScore === null || Number.isInteger(expectedScore) && expectedScore >= 0 && expectedScore <= 100) ||
+      !(expectedEventId === null || Number.isSafeInteger(expectedEventId) && expectedEventId > 0) ||
+      !Number.isInteger(newScore) || newScore < 0 || newScore > 100 || typeof reason !== "string" || !reason.trim() || reason.trim().length > 1000) throw new Error("Provide a valid score and reason.");
+  const result = await request(path + "/score-override", { token, body: { assessment_id: assessmentId, competency_name: competency, expected_score: expectedScore, expected_event_id: expectedEventId, new_score: newScore, reason: reason.trim() } });
+  if (result.assessment_id !== assessmentId || result.competency_name !== competency || result.score !== newScore || !Number.isSafeInteger(result.event_id) || result.event_id < 1) throw new Error("Score override could not be confirmed.");
+  return result;
 }
 export async function changeHuntStage(clientId, jobId, candidateId, token, expected, next, reason) {
   const path = huntCandidatePath(clientId, jobId, candidateId, token);

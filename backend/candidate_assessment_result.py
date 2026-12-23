@@ -35,7 +35,7 @@ ShortText = Annotated[
 class AssessmentEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["cv", "screening"]
+    source: Literal["cv", "screening", "recruiter_submitted_unverified"]
     question_id: QuestionId | None
     quote: ShortText
 
@@ -51,6 +51,9 @@ class AssessmentEvidence(BaseModel):
             raise ValueError(
                 "Screening evidence requires a question ID."
             )
+
+        if self.source == "recruiter_submitted_unverified" and self.question_id is not None:
+            raise ValueError("Recruiter-submitted evidence cannot reference a screening question.")
 
         return self
 
@@ -131,6 +134,7 @@ class CandidateAssessmentResult(BaseModel):
 def validate_assessment_for_framework(
     assessment: CandidateAssessmentResult,
     framework: CompetencyFramework,
+    *, allowed_sources=frozenset(("cv", "screening")),
 ) -> CandidateAssessmentResult:
 
     expected = {
@@ -147,6 +151,10 @@ def validate_assessment_for_framework(
         raise ValueError(
             "Assessment must match the approved competency framework."
         )
+
+    if any(evidence.source not in allowed_sources
+           for competency in assessment.competencies for evidence in competency.evidence):
+        raise ValueError("Assessment contains an unsupported evidence source.")
 
     return assessment
 

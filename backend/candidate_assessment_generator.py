@@ -287,6 +287,7 @@ def generate_candidate_assessment(
 
         with OpenAI(
             api_key=api_key,
+            base_url="https://api.openai.com/v1",
             timeout=30,
             max_retries=0,
         ) as client:
@@ -328,7 +329,8 @@ def generate_candidate_assessment(
                             "not independently verified facts. "
 
                             "Recognise equivalent relevant skills. "
-                            "Exclude protected characteristics "
+                            "Never infer or guess protected characteristics, "
+                            "or use proxies for them. Exclude protected characteristics "
                             "and irrelevant personal information. "
 
                             "Use the provisional scoring rubric: "

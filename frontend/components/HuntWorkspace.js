@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { AssessmentScorecard } from "./AssessmentScorecard";
+import { HuntAssessment } from "./HuntAssessment";
 import { HUNT_TRANSITIONS, searchHunt, listHunt, saveHunt, changeHuntStage, linkHuntApplication, getHuntHistory, getJobApplications } from "./api";
 
 const EMPTY_FILTERS = { job_title: "", location: "", target_companies: "", keywords: "", relevant_experience: "", limit: 10 };
@@ -21,6 +22,11 @@ export function HuntWorkspace({ job, token, disabled, onAuthError }) {
     sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS);
     return () => { sequence.current++; };
   }, [scope]);
+  function clearAccess() {
+    if (scopeRef.current !== scope) return;
+    sequence.current++; lock.current = false; setBusy(""); setSaved(null); setResults(null);
+    setError("Candidate access is unavailable. Reload the workspace.");
+  }
   async function run(label, action) {
     if (lock.current || disabled || !token) return;
     lock.current = true; setBusy(label); setError(""); setNotice("");
@@ -31,8 +37,7 @@ export function HuntWorkspace({ job, token, disabled, onAuthError }) {
       if (!current()) return;
       if (err.status === 401) onAuthError?.(err);
       if ([401, 403, 404].includes(err.status)) {
-        sequence.current++; lock.current = false; setBusy(""); setSaved(null); setResults(null);
-        setError("Candidate access is unavailable. Reload the workspace."); return;
+        clearAccess(); return;
       }
       else if (label !== "search") setSaved(null);
       setError(err.status === 409 ? "This candidate changed. Reload before trying again." : err.status === 429 ? "Search limit reached. Please try again later." : "The HUNT request could not be completed. Please try again.");
@@ -91,14 +96,14 @@ export function HuntWorkspace({ job, token, disabled, onAuthError }) {
       </li>)}</ul></section>}
     <button type="button" disabled={Boolean(busy) || disabled} onClick={() => load(0)}>{busy === "load" ? "Loading…" : "Load saved HUNT candidates"}</button>
     {visibleSaved && <section><h4>Saved candidates</h4>{visibleSaved.candidates.length === 0 && <p>No saved candidates on this page.</p>}
-      {visibleSaved.candidates.map(candidate => <HuntCandidateCard key={candidate.id} candidate={candidate} job={job} token={token} disabled={disabled || Boolean(busy)} onAuthError={onAuthError} onRun={runCandidate} />)}
+      {visibleSaved.candidates.map(candidate => <HuntCandidateCard key={candidate.id} candidate={candidate} job={job} token={token} disabled={disabled || Boolean(busy)} onAuthError={onAuthError} onAccessDenied={clearAccess} onRun={runCandidate} />)}
       <button type="button" disabled={Boolean(busy) || disabled || visibleSaved.offset === 0} onClick={() => load(Math.max(0, visibleSaved.offset - 25))}>Previous</button>{" "}
       <button type="button" disabled={Boolean(busy) || disabled || !visibleSaved.has_more} onClick={() => load(visibleSaved.offset + 25)}>Next</button>
     </section>}
   </section>;
 }
 
-function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onRun }) {
+function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAccessDenied, onRun }) {
   const [stage, setStage] = useState(""), [reason, setReason] = useState("");
   const [history, setHistory] = useState(null), [applicants, setApplicants] = useState(null);
   const [application, setApplication] = useState(""), [linkReason, setLinkReason] = useState(""), [confirmed, setConfirmed] = useState(false);
@@ -139,8 +144,9 @@ function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onRun
     <h5>Competency assessment</h5>
     <p>Approved competencies: {(job.competency_framework?.competencies || []).map(x => `${x.name} (${x.weight}%)`).join(", ") || "Unavailable"}.</p>
     <p>A public search result is not assessed evidence. Link an existing application only after confirming it is the same person; assessment generation restrictions remain unchanged.</p>
-    {candidate.linked_application_id && <><p>Linked application: {candidate.linked_application_id}. This identity link was asserted by a recruiter and is not independently verified. The scorecard and evidence below belong to that application.</p><AssessmentScorecard clientId={job.client_id} jobId={job.id} applicationId={candidate.linked_application_id} token={token} disabled={disabled} onAuthError={onAuthError} /></>}
-    {!candidate.linked_application_id && <p>No application is linked; no assessment is available for this profile.</p>}
+    {candidate.linked_application_id && <><p>Linked application: {candidate.linked_application_id}. This identity link was asserted by a recruiter and is not independently verified. The scorecard and evidence below belong to that application.</p><AssessmentScorecard ownerId={job.owner_id} clientId={job.client_id} jobId={job.id} applicationId={candidate.linked_application_id} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={onAccessDenied} /></>}
+    {!candidate.linked_application_id && <p>No application is linked; an application scorecard is unavailable.</p>}
+    <HuntAssessment job={job} candidate={candidate} token={token} disabled={disabled} onRun={onRun} />
     <button type="button" disabled={disabled} onClick={() => loadApplicants(0)}>Choose an existing application</button>
     {applicants && <form onSubmit={link}>
       <label htmlFor={`hunt-application-${candidate.id}`}>Application</label><select id={`hunt-application-${candidate.id}`} value={application} disabled={disabled} onChange={e => { setApplication(e.target.value); setConfirmed(false); }}>

@@ -8,13 +8,15 @@ const JOB = "10000000-0000-4000-8000-000000000002";
 const APP = "10000000-0000-4000-8000-000000000003";
 const LINK = "10000000-0000-4000-8000-000000000004";
 const OWNER = "10000000-0000-4000-8000-000000000005";
+const ASSESSMENT = "10000000-0000-4000-8000-000000000006";
+const APP2 = "10000000-0000-4000-8000-000000000007";
 const questions = [{ competency_name: "Python", question: "Describe a Python project.", evaluation_guidance: "Look for examples." }];
 const framework = { competencies: [
   { name: "Python", description: "Programming", weight: 60 },
   { name: "SQL", description: "Data", weight: 40 },
 ] };
 const context = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
-const assessment = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 60,
+const assessment = { assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 60,
   assessment_result: { competencies: [
     { competency_name: "Python", score: 80, rationale: "Relevant example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
     { competency_name: "SQL", score: null, rationale: "Insufficient evidence", evidence: [], missing_evidence: ["A SQL example"] },
@@ -31,6 +33,13 @@ async function main() {
   page.setDefaultTimeout(10000);
   let assessmentMode = "saved";
   let submitted = false;
+  let generationRequest = null, generationAttempts = 0, terminalMode = false, addSecond = false, gatedMode = false, gatedCount = 0, releaseFirst, releaseSecond;
+  let holdList = false, releaseList, releaseDenied, markListStarted, markDeniedStarted;
+  const listStarted = new Promise(resolve => { markListStarted = resolve; });
+  const deniedStarted = new Promise(resolve => { markDeniedStarted = resolve; });
+  let markFirstStarted, markSecondStarted;
+  const firstStarted = new Promise(resolve => { markFirstStarted = resolve; });
+  const secondStarted = new Promise(resolve => { markSecondStarted = resolve; });
   const calls = [];
   // Fail closed if the frontend is accidentally configured for another API.
   await page.route("**/*", route => {
@@ -51,11 +60,31 @@ async function main() {
     else if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
     else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Fictional Data Engineer", location: "Dubai", status: "Active", competency_framework: framework, competency_revision: 1, competency_approved_at: "2026-12-23T10:00:00Z", competency_approved_by: OWNER, screening_questionnaire: { questions }, screening_revision: 1, screening_competency_revision: 1, screening_approved_at: "2026-12-23T10:00:00Z", screening_approved_by: OWNER }];
     else if (path.endsWith("/application-link")) data = { detail: "No link" }, status = 404;
-    else if (path === `/clients/${CLIENT}/jobs/${JOB}/applications`) data = { applications: submitted ? [{ id: APP, job_id: JOB, candidate_name: "Demo Candidate", candidate_email: "demo@example.test", status: "Applied", submitted_at: "2026-12-23T10:00:00Z", answers: [{ question_id: 1, answer: "Built a fictional report." }] }] : [], has_more: false };
+    else if (path === `/clients/${CLIENT}/jobs/${JOB}/applications`) {
+      if (holdList) await new Promise(resolve => { releaseList = resolve; markListStarted(); });
+      const first = { id: APP, job_id: JOB, candidate_name: "Demo Candidate", candidate_email: "demo@example.test", status: "Applied", submitted_at: "2026-12-23T10:00:00Z", answers: [{ question_id: 1, answer: "Built a fictional report." }] };
+      data = { applications: submitted ? [first, ...(addSecond ? [{ ...first, id: APP2, candidate_name: "Another Candidate", candidate_email: "another@example.test" }] : [])] : [], has_more: false };
+    }
+    else if (path.endsWith(`/${APP2}/review`)) { status = 403; data = { detail: "Denied" }; }
+    else if (path.endsWith("/review")) data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
     else if (path.endsWith("/assessment-context")) data = context;
+    else if (path.endsWith("/assessment/generate")) {
+      const body = request.postDataJSON();
+      if (gatedMode) {
+        const first = ++gatedCount === 1;
+        await new Promise(resolve => { if (first) { releaseFirst = resolve; markFirstStarted(); } else { releaseSecond = resolve; markSecondStarted(); } });
+        status = 503; data = { detail: "Unconfirmed" };
+      }
+      else if (terminalMode) { status = 409; data = { detail: "Assessment request failed before dispatch. Reload before starting a new attempt." }; }
+      else { if (generationRequest) assert.equal(body.request_id, generationRequest); else generationRequest = body.request_id;
+        if (++generationAttempts === 1) { status = 503; data = { detail: "Unconfirmed" }; } else { assessment.assessment_id = body.request_id; data = { assessment }; } }
+    }
+    else if (path.endsWith("/assessment/history")) data = { assessments: [{ assessment_id: assessment.assessment_id, generated_at: "2026-12-23T10:00:00Z", generated_by: OWNER, model_id: "fixture", rubric_version: "v1", overall_score: null, coverage: 60 }], has_more: false };
+    else if (path.endsWith(`/assessment/versions/${assessment.assessment_id}`)) data = { assessment };
     else if (path.endsWith("/assessment")) {
       if (assessmentMode === "slow") await new Promise(resolve => setTimeout(resolve, 300));
-      if (assessmentMode === "denied") { status = 403; data = { detail: "Denied" }; }
+      if (assessmentMode === "denied-held") { await new Promise(resolve => { releaseDenied = resolve; markDeniedStarted(); }); status = 403; data = { detail: "Denied" }; }
+      else if (assessmentMode === "denied") { status = 403; data = { detail: "Denied" }; }
       else if (assessmentMode === "error") { status = 503; data = { detail: "Unavailable" }; }
       else if (assessmentMode === "complete") {
         const complete = structuredClone(assessment);
@@ -81,8 +110,9 @@ async function main() {
     await page.getByText("View requisition details").click();
     await page.getByRole("button", { name: "Load applicants" }).click();
     await page.getByText("Demo Candidate").waitFor();
+    await page.getByText("Generating sends this application's CV and screening answers to OpenAI for assessment.").waitFor();
     assessmentMode = "slow";
-    await page.getByRole("button", { name: "Load assessment" }).click();
+    await page.getByRole("button", { name: "Load assessment", exact: true }).click();
     await page.getByRole("status").getByText("Loading assessment...").waitFor();
     await page.getByText("Evidence coverage: 60%").waitFor();
     for (const text of ["Python (60% weight)", "SQL (40% weight)", "Built a fictional report.", "A SQL example", "Overall score: Not available", "AI recommendations require recruiter review."]) {
@@ -96,16 +126,76 @@ async function main() {
     await page.getByRole("button", { name: "Refresh assessment" }).click();
     await page.getByText("No saved assessment is available for this application.").waitFor();
     assessmentMode = "error";
-    await page.getByRole("button", { name: "Load assessment" }).click();
+    await page.getByRole("button", { name: "Load assessment", exact: true }).click();
     await page.getByRole("alert").getByText("Could not load the assessment. Please try again.").waitFor();
     assessmentMode = "saved";
-    await page.getByRole("button", { name: "Load assessment" }).click();
+    await page.getByRole("button", { name: "Load assessment", exact: true }).click();
     await page.getByText("Evidence coverage: 60%").waitFor();
-    assessmentMode = "denied";
+    await page.getByRole("button", { name: "Load or refresh review" }).click();
+    await page.getByText("Current stage: Applied").waitFor();
+    await page.getByRole("button", { name: "Generate assessment", exact: true }).click();
+    await page.getByText("Assessment generation could not be confirmed", { exact: false }).waitFor();
+    assert.equal(await page.getByText("Current stage: Applied").count(), 0);
+    const storedBeforeReload = await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith("assessment-attempt:v1:")));
+    assert.equal(storedBeforeReload.length, 1); assert.equal(storedBeforeReload[0][1], generationRequest);
+    assert.equal(JSON.stringify(storedBeforeReload).includes("fictional-recruiter-token"), false);
+    await page.reload(); await page.getByText("View requisition details").click();
+    await page.getByRole("button", { name: "Load applicants" }).click(); await page.getByText("Demo Candidate").waitFor();
+    await page.getByText("A request ID is saved for this recruiter and application", { exact: false }).waitFor();
+    await page.getByRole("button", { name: "Generate assessment", exact: true }).click();
+    await page.getByText("Evidence coverage: 60%").waitFor();
+    assert.equal(generationAttempts, 2);
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("assessment-attempt:v1:")).length), 0);
+    terminalMode = true;
+    await page.getByRole("button", { name: "Generate assessment", exact: true }).click();
+    await page.getByText("The service confirmed this request failed before dispatch.", { exact: false }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Start a new assessment request" }).count(), 0);
+    await page.getByRole("button", { name: "Load assessment", exact: true }).click();
+    await page.getByLabel("I checked the latest assessment before starting a new request.").check();
+    await page.getByRole("button", { name: "Start a new assessment request" }).click();
+    await page.getByRole("button", { name: "Load assessment versions" }).click();
+    await page.getByRole("button", { name: new RegExp(assessment.assessment_id) }).click();
+    await page.getByText("Historical assessment view.", { exact: false }).waitFor();
+    assessmentMode = "denied-held";
     await page.getByRole("button", { name: "Refresh assessment" }).click();
-    await page.getByText("Assessment access is unavailable.", { exact: false }).waitFor();
+    await deniedStarted; holdList = true; await page.getByRole("button", { name: "Refresh applicants" }).click(); await listStarted;
+    releaseDenied();
+    await page.getByText("Applicant access is unavailable.", { exact: false }).waitFor();
+    holdList = false; releaseList(); await page.waitForTimeout(250);
     assert.equal(await page.getByRole("heading", { name: "Assessment scorecard" }).count(), 0);
+    assert.equal(await page.getByText("Demo Candidate", { exact: true }).count(), 0);
     assert.ok(calls.filter(c => c.path.endsWith("/assessment") || c.path.endsWith("/assessment-context")).every(c => c.authorization === "Bearer fictional-recruiter-token"));
+    assessmentMode = "saved"; addSecond = true; gatedMode = true;
+    await page.getByRole("button", { name: "Load applicants" }).click();
+    const first = page.getByRole("group", { name: "Demo Candidate" });
+    const second = page.getByRole("group", { name: "Another Candidate" });
+    await second.waitFor();
+    await first.getByRole("button", { name: "Generate assessment", exact: true }).click();
+    await first.getByText("Generating assessment for this application...").waitFor();
+    await firstStarted;
+    assert.equal(await page.getByRole("button", { name: "Refresh applicants" }).isDisabled(), true);
+    await second.getByRole("button", { name: "Load or refresh review" }).click();
+    await page.getByText("Applicant access is unavailable.", { exact: false }).waitFor();
+    await page.getByRole("button", { name: "Load applicants" }).click();
+    await first.waitFor();
+    await first.getByRole("button", { name: "Generate assessment", exact: true }).click();
+    await first.getByText("Generating assessment for this application...").waitFor();
+    await secondStarted;
+    releaseFirst();
+    await page.waitForTimeout(250);
+    assert.equal(await first.getByRole("button", { name: "Load or refresh review" }).isDisabled(), true);
+    releaseSecond();
+    await first.getByText("Assessment generation could not be confirmed", { exact: false }).waitFor();
+    assert.equal(await first.getByRole("button", { name: "Load or refresh review" }).isDisabled(), false);
+    await page.addInitScript(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) { if (String(key).startsWith("assessment-attempt:v1:")) throw new DOMException("Blocked", "SecurityError"); return original.call(this, key, value); };
+    });
+    await page.reload(); await page.getByText("View requisition details").click();
+    await page.getByRole("button", { name: "Load applicants" }).click();
+    const blocked = page.getByRole("group", { name: "Demo Candidate" });
+    await blocked.getByText("Assessment request recovery is unavailable.", { exact: false }).waitFor();
+    assert.equal(await blocked.getByRole("button", { name: "Generate assessment", exact: true }).isDisabled(), true);
     console.log("PASS mocked fictional application-to-scorecard browser workflow, empty, failure and access-denied states");
   } catch (error) {
     console.error("Browser URL:", page.url(), "Mocked request paths:", calls.map(c => `${c.method} ${c.path}`));

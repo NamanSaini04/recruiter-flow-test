@@ -1,4 +1,5 @@
 from copy import deepcopy
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -923,3 +924,55 @@ def test_assessment_combined_rate_limit(cloud_app):
     assert limiter.retry_after(
         other_owner, "assessment"
     ) == 0
+
+
+@pytest.mark.parametrize("scenario", ["unchanged", "changed_answers", "changed_answer_whitespace", "changed_pdf", "missing_source"])
+def test_isolated_apply_rechecks_original_sources_before_saving(generation_api, monkeypatch, scenario):
+    client, state, module = generation_api
+    monkeypatch.setattr(module, "require_recruiter_assessment_mode", lambda: "test-model")
+    monkeypatch.setattr(module, "assessment_service_rpc", lambda name, payload: True)
+    monkeypatch.setattr(module, "_assessment_dispatch_limiter", module._HuntProviderDispatchLimiter())
+    original_cloud = module.cloud
+    original_download = module.download_candidate_cv
+    reads = {"application": 0, "pdf": 0}
+    def cloud(method, path, token=None, **kwargs):
+        if path.endswith("/reserve_recruiter_application_assessment"):
+            return {"state": "created", "assessment_id": None}
+        result = original_cloud(method, path, token, **kwargs)
+        if path == "/rest/v1/talent_applications":
+            reads["application"] += 1
+            if reads["application"] == 2 and scenario == "changed_answers":
+                result[0]["answers"][0]["answer"] = "Changed fictional Python response."
+            if reads["application"] == 2 and scenario == "changed_answer_whitespace":
+                result[0]["answers"][0]["answer"] = " " + result[0]["answers"][0]["answer"] + " "
+            if reads["application"] == 2 and scenario == "missing_source":
+                return []
+        return result
+    def download(*args):
+        value = original_download(*args)
+        reads["pdf"] += 1
+        if reads["pdf"] == 2 and scenario == "changed_pdf":
+            return value.replace(b"Synthetic CV", b"Synthetic XX")
+        return value
+    def save(headers, payload, rpc_name):
+        assert rpc_name == "finalize_recruiter_application_assessment"
+        return {"id": payload["p_assessment_id"], "application_id": APP, "generated_by": OWNER,
+                "model_id": payload["p_model_id"], "rubric_version": payload["p_rubric_version"],
+                "assessment_result": payload["p_assessment_result"], "overall_score": 76,
+                "coverage": 100, "cv_text_available": True, "generated_at": "2026-12-22T11:00:00Z"}
+    save_mock = Mock(side_effect=save)
+    failure_release = Mock()
+    monkeypatch.setattr(module, "cloud", cloud)
+    monkeypatch.setattr(module, "download_candidate_cv", download)
+    monkeypatch.setattr(module, "save_generated_application_assessment", save_mock)
+    monkeypatch.setattr(module, "fail_assessment_request", failure_release)
+    result = client.post(URL + "/generate", json={"request_id": str(uuid4())})
+    assert reads["application"] == 2
+    if scenario == "unchanged":
+        assert result.status_code == 201 and reads["pdf"] == 2
+        save_mock.assert_called_once()
+    else:
+        assert result.status_code == 409
+        save_mock.assert_not_called()
+    # A dispatch happened; an uncertain request is never automatically released.
+    failure_release.assert_not_called()

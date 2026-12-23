@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, mock } from "node:test";
 // Keep this module instance separate from suites configuring the API at import time.
-import { getApplicationAssessment } from "../components/api.js?assessment-test";
+import { generateApplicationAssessment, getApplicationAssessment } from "../components/api.js?assessment-test";
 
 const client = "10000000-0000-4000-8000-000000000001";
 const job = "10000000-0000-4000-8000-000000000002";
@@ -18,6 +18,17 @@ const assessment = { application_id: app, job_id: job, competency_revision: 1, s
   ] } };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 afterEach(() => mock.restoreAll());
+
+test("application generation uses a request ID and verifies the returned identity", async () => {
+  const id = "10000000-0000-4000-8000-000000000004";
+  const fetch = mock.method(globalThis, "fetch", async () => json({ assessment: { ...assessment, assessment_id: id } }));
+  await generateApplicationAssessment(client, job, app, "demo-token", id);
+  const [path, options] = fetch.mock.calls[0].arguments;
+  assert.ok(path.endsWith(`/applications/${app}/assessment/generate`));
+  assert.deepEqual(JSON.parse(options.body), { request_id: id });
+  fetch.mock.mockImplementation(async () => json({ assessment: { ...assessment, assessment_id: id, application_id: id } }));
+  await assert.rejects(generateApplicationAssessment(client, job, app, "demo-token", id), /could not be confirmed/);
+});
 
 test("assessment and captured context use authenticated scoped requests", async () => {
   const fetch = mock.method(globalThis, "fetch", async url => url.endsWith("assessment-context") ? json(context) : json({ assessment }));

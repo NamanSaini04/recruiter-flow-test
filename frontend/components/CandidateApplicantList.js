@@ -18,9 +18,13 @@ export function CandidateApplicantList({
   const [loaded, setLoaded] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [assessmentRuns, setAssessmentRuns] = useState({});
 
   const locked = useRef(false);
   const generation = useRef(0);
+  const scope = `${job.client_id}:${job.id}:${token}`;
+  const scopeRef = useRef(scope); scopeRef.current = scope;
+  const generationActive = Object.values(assessmentRuns).some(run => run.busy);
 
   const page =
     loaded?.token === token &&
@@ -33,6 +37,7 @@ export function CandidateApplicantList({
     setLoaded(null);
     setBusy(false);
     setError("");
+    setAssessmentRuns({});
     locked.current = false;
 
     return () => {
@@ -42,7 +47,7 @@ export function CandidateApplicantList({
   }, [job.id, job.client_id, token]);
 
   async function run(action) {
-    if (locked.current || disabled || !token) return;
+    if (locked.current || generationActive || disabled || !token) return;
 
     locked.current = true;
     setBusy(true);
@@ -51,9 +56,9 @@ export function CandidateApplicantList({
     const version = ++generation.current;
 
     try {
-      await action(() => generation.current === version);
+      await action(() => generation.current === version && scopeRef.current === scope);
     } catch (err) {
-      if (generation.current !== version) return;
+      if (generation.current !== version || scopeRef.current !== scope) return;
 
       if ([401, 403, 404].includes(err.status)) {
         setLoaded(null);
@@ -65,11 +70,17 @@ export function CandidateApplicantList({
 
       setError("Could not complete the applicant request.");
     } finally {
-      if (generation.current === version) {
+      if (generation.current === version && scopeRef.current === scope) {
         locked.current = false;
         setBusy(false);
       }
     }
+  }
+
+  function clearAccess() {
+    if (scopeRef.current !== scope) return;
+    generation.current++; locked.current = false; setBusy(false);
+    setLoaded(null); setError("Applicant access is unavailable. Reload the workspace.");
   }
 
   async function load(offset = 0) {
@@ -127,7 +138,7 @@ export function CandidateApplicantList({
 
       <button
         type="button"
-        disabled={busy || disabled}
+        disabled={busy || disabled || generationActive}
         onClick={() => load(0)}
       >
         {busy
@@ -163,7 +174,7 @@ export function CandidateApplicantList({
 
           <button
             type="button"
-            disabled={busy || disabled}
+            disabled={busy || disabled || generationActive}
             onClick={() => downloadCV(application.id)}
           >
             Download CV
@@ -191,15 +202,22 @@ export function CandidateApplicantList({
             ))}
           </details>
           <AssessmentScorecard
+            ownerId={job.owner_id}
             clientId={job.client_id}
             jobId={job.id}
             applicationId={application.id}
             token={token}
             disabled={busy || disabled}
             onAuthError={onAuthError}
+            onAccessDenied={clearAccess}
+            onGenerationStateChange={(isBusy, runId) => setAssessmentRuns(previous => {
+              const current = previous[application.id];
+              if (!isBusy && current?.runId !== runId) return previous;
+              return { ...previous, [application.id]: { busy: isBusy, runId: isBusy ? runId : null, version: (current?.version || 0) + (isBusy ? 1 : 0) } };
+            })}
           />
-          <CandidateReview job={job} application={application} token={token} disabled={busy || disabled}
-            onAuthError={onAuthError} onAccessDenied={() => { setLoaded(null); setError("Applicant access is unavailable. Reload the workspace."); }}
+          <CandidateReview key={`${application.id}:${assessmentRuns[application.id]?.version || 0}`} job={job} application={application} token={token} disabled={busy || disabled || Boolean(assessmentRuns[application.id]?.busy)}
+            onAuthError={onAuthError} onAccessDenied={clearAccess}
             onStageChanged={(id, stage) => setLoaded(previous => previous && ({
               ...previous, applications: previous.applications.map(item => item.id === id ? { ...item, status: stage } : item),
             }))} />
@@ -216,7 +234,7 @@ export function CandidateApplicantList({
         >
           <button
             type="button"
-            disabled={busy || disabled || page.offset === 0}
+            disabled={busy || disabled || generationActive || page.offset === 0}
             onClick={() => load(page.offset - 25)}
           >
             Previous
@@ -224,7 +242,7 @@ export function CandidateApplicantList({
 
           <button
             type="button"
-            disabled={busy || disabled || !page.has_more}
+            disabled={busy || disabled || generationActive || !page.has_more}
             onClick={() => load(page.offset + 25)}
           >
             Next

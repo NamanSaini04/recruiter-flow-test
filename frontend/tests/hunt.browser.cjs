@@ -14,7 +14,13 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
-  let saved = false, stage = "Hunted", linked = null, revision = 0, failSearch = false, denyHistory = false, stageWrites = 0;
+  let saved = false, stage = "Hunted", linked = null, revision = 0, failSearch = false, denyHistory = false, denyLinked = false, stageWrites = 0;
+  let huntAssessment = null, generationRequest = null, generationAttempts = 0, override = null, terminalMode = false;
+  let holdSearch = false, releaseSearch, releaseLinked, markSearchStarted, markLinkedStarted;
+  const searchStarted = new Promise(resolve => { markSearchStarted = resolve; });
+  const linkedStarted = new Promise(resolve => { markLinkedStarted = resolve; });
+  const huntEvidence = "Built a fictional Python report.";
+  const huntAssessmentFixture = { assessment_id: ASSESSMENT, candidate_id: CANDIDATE, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fixture", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: 80, coverage: 100, assessment_result: { competencies: [{ competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] }] } };
   const root = `/clients/${CLIENT}/jobs/${JOB}/hunt`;
   const candidate = () => ({ ...source, source_provider: "recruiter_submitted", id: CANDIDATE, job_id: JOB, status: stage, linked_application_id: linked, link_revision: revision, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" });
   await page.route("**/*", route => {
@@ -31,6 +37,7 @@ async function main() {
     else if (path.endsWith("/application-link")) { data = {}; status = 404; }
     else if (path === root + "/search") {
       const body = req.postDataJSON(); assert.equal(body.job_title, "Data Engineer"); assert.equal(body.limit, 25);
+      if (holdSearch) await new Promise(resolve => { releaseSearch = resolve; markSearchStarted(); });
       await new Promise(resolve => setTimeout(resolve, 250));
       if (failSearch) { status = 503; data = { detail: "Unavailable" }; } else data = { results: [source], requested_limit: 25 };
     } else if (path === root + "/candidates" && req.method() === "POST") {
@@ -48,8 +55,18 @@ async function main() {
     else if (path === root + `/candidates/${CANDIDATE}/application`) {
       const body = req.postDataJSON(); assert.deepEqual(body, { expected_application_id: null, expected_link_revision: 0, application_id: APP, reason: "Confirmed same person", confirmed_same_person: true });
       linked = APP; revision = 1; data = { linked_application_id: APP, link_revision: 1, event_id: 2 };
+    } else if (path === root + `/candidates/${CANDIDATE}/assessment` && req.method() === "POST") {
+      const body = req.postDataJSON(); assert.equal(body.evidence_text, huntEvidence); assert.equal(body.evidence_attested, true); assert.equal(body.not_search_snippet, true);
+      if (terminalMode) { status = 409; data = { detail: "Assessment request failed before dispatch. Reload before starting a new attempt." }; }
+      else { if (generationRequest) assert.equal(body.request_id, generationRequest); else generationRequest = body.request_id;
+        if (++generationAttempts === 1) { status = 503; data = { detail: "Unconfirmed" }; } else { huntAssessment = { ...huntAssessmentFixture, assessment_id: body.request_id }; data = { assessment: huntAssessment }; } }
+    } else if (path === root + `/candidates/${CANDIDATE}/assessment/history`) data = { assessments: [{ assessment_id: huntAssessment.assessment_id, version: 1, generated_at: "2026-12-23T10:00:00Z", generated_by: OWNER, model_id: "fixture", rubric_version: "v1", overall_score: 80, coverage: 100 }], has_more: false };
+    else if (path === root + `/candidates/${CANDIDATE}/assessment`) data = { assessment: huntAssessment, overrides: override ? [{ competency_name: "Python", score: 70, event_id: 2 }] : [], events: override ? [{ id: 2, assessment_id: huntAssessment.assessment_id, competency_name: "Python", previous_value: 80, updated_value: 70, reason: "Reviewed fictional evidence", actor_id: OWNER, created_at: "2026-12-23T10:00:00Z" }] : [], has_more: false, is_latest: Boolean(huntAssessment), adjusted_overall_score: huntAssessment ? (override ? 70 : 80) : null, adjusted_coverage: huntAssessment ? 100 : null };
+    else if (path === root + `/candidates/${CANDIDATE}/score-override`) {
+      const body = req.postDataJSON(); assert.deepEqual(body, { assessment_id: huntAssessment.assessment_id, competency_name: "Python", expected_score: 80, expected_event_id: null, new_score: 70, reason: "Reviewed fictional evidence" });
+      override = true; data = { assessment_id: huntAssessment.assessment_id, competency_name: "Python", score: 70, event_id: 2 };
     } else if (path === `/clients/${CLIENT}/jobs/${JOB}/applications`) data = { applications: [{ id: APP, job_id: JOB, candidate_name: "Fictional Applicant", candidate_email: "fixture@example.test", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] }], has_more: false };
-    else if (path.endsWith(`/${APP}/assessment`)) data = { assessment };
+    else if (path.endsWith(`/${APP}/assessment`)) { if (denyLinked === "held") { await new Promise(resolve => { releaseLinked = resolve; markLinkedStarted(); }); status = 403; data = { detail: "Denied" }; } else if (denyLinked) { status = 403; data = { detail: "Denied" }; } else data = { assessment }; }
     else if (path.endsWith(`/${APP}/assessment-context`)) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
     else { status = 404; data = {}; }
     return route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(data) });
@@ -81,8 +98,62 @@ async function main() {
     await hunt.getByText(`Linked application: ${APP}`, { exact: false }).waitFor();
     await hunt.getByText("This identity link was asserted by a recruiter and is not independently verified.", { exact: false }).waitFor();
     await hunt.getByText("Source: recruiter-submitted profile URL and title; both are unverified.", { exact: false }).waitFor();
-    await hunt.getByRole("button", { name: "Load assessment" }).click();
+    await hunt.getByRole("button", { name: "Load assessment", exact: true }).click();
     await hunt.getByText("Overall score: 80 / 100").waitFor();
+    const independent = hunt.getByRole("region", { name: "Independent HUNT assessment" });
+    await independent.getByText("Generating sends the supplied text to OpenAI for assessment.").waitFor();
+    await independent.getByLabel("Recruiter-supplied evidence").fill(huntEvidence);
+    await independent.getByLabel("I attest this is separately supplied, job-relevant evidence for this candidate.").check();
+    await independent.getByLabel("I confirm this evidence is not a search snippet or profile title.").check();
+    await independent.getByRole("button", { name: "Generate HUNT assessment" }).click();
+    await independent.getByRole("alert").waitFor();
+    const savedRequest = await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith("assessment-attempt:v1:")));
+    assert.equal(savedRequest.length, 1); assert.equal(savedRequest[0][1], generationRequest);
+    assert.equal(JSON.stringify(savedRequest).includes(huntEvidence), false);
+    assert.equal(JSON.stringify(savedRequest).includes("fictional-recruiter-token"), false);
+    await page.reload(); await page.getByText("View requisition details").click();
+    await hunt.getByRole("button", { name: "Load saved HUNT candidates" }).click();
+    await independent.getByText("Re-enter the exact evidence supplied", { exact: false }).waitFor();
+    await independent.getByLabel("Recruiter-supplied evidence").fill(huntEvidence);
+    await independent.getByLabel("I attest this is separately supplied, job-relevant evidence for this candidate.").check();
+    await independent.getByLabel("I confirm this evidence is not a search snippet or profile title.").check();
+    await independent.getByRole("button", { name: "Retry HUNT assessment" }).click();
+    await independent.getByText("Original overall score: 80 / 100", { exact: false }).waitFor();
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("assessment-attempt:v1:")).length), 0);
+    terminalMode = true;
+    await independent.getByLabel("Recruiter-supplied evidence").fill(huntEvidence);
+    await independent.getByLabel("I attest this is separately supplied, job-relevant evidence for this candidate.").check();
+    await independent.getByLabel("I confirm this evidence is not a search snippet or profile title.").check();
+    await independent.getByRole("button", { name: "Generate HUNT assessment" }).click();
+    await independent.getByText("The service confirmed this request failed before dispatch.", { exact: false }).waitFor();
+    assert.equal(await independent.getByRole("button", { name: "Start a new HUNT assessment request" }).count(), 0);
+    await independent.getByRole("button", { name: "Load HUNT assessment", exact: true }).click();
+    await independent.getByLabel("I checked the latest HUNT assessment before starting a new request.").check();
+    await independent.getByRole("button", { name: "Start a new HUNT assessment request" }).click();
+    assert.equal(await independent.getByLabel("Recruiter-supplied evidence").isDisabled(), false);
+    await independent.getByText("Recruiter-supplied, unverified:", { exact: false }).waitFor();
+    await independent.getByLabel("Competency to override").selectOption("Python");
+    await independent.getByLabel("Override score").fill("70");
+    await independent.getByLabel("Override reason").fill("Reviewed fictional evidence");
+    await independent.getByRole("button", { name: "Save HUNT score override" }).click();
+    await independent.getByText("Recruiter-adjusted overall score: 70 / 100", { exact: false }).waitFor();
+    await independent.getByText("Original overall score: 80 / 100", { exact: false }).waitFor();
+    await independent.getByRole("button", { name: "Load HUNT assessment versions" }).click();
+    await independent.getByRole("button", { name: new RegExp(huntAssessment.assessment_id) }).click();
+    await independent.getByText("Historical assessment view.", { exact: false }).waitFor();
+    assert.equal(await independent.getByRole("button", { name: "Save HUNT score override" }).count(), 0);
+    await hunt.getByRole("button", { name: "Load assessment", exact: true }).click();
+    await hunt.getByText("Overall score: 80 / 100").waitFor();
+    await hunt.getByLabel("Job title").fill("Data Engineer"); await hunt.getByLabel("Maximum results").selectOption("25");
+    denyLinked = "held"; await hunt.getByRole("button", { name: "Refresh assessment" }).click(); await linkedStarted;
+    holdSearch = true; await hunt.getByRole("button", { name: "Search profiles" }).click(); await searchStarted; releaseLinked();
+    await hunt.getByRole("alert").filter({ hasText: "Candidate access is unavailable" }).waitFor();
+    holdSearch = false; releaseSearch(); await page.waitForTimeout(400);
+    assert.equal(await independent.count(), 0);
+    assert.equal(await hunt.getByRole("heading", { name: "Search results" }).count(), 0);
+    denyLinked = false; await hunt.getByRole("button", { name: "Load saved HUNT candidates" }).click();
+    await hunt.getByText("Stage: Under Review", { exact: false }).waitFor();
+    await hunt.getByLabel("Job title").fill("Data Engineer"); await hunt.getByLabel("Maximum results").selectOption("25");
     failSearch = true; await hunt.getByRole("button", { name: "Search profiles" }).click();
     await hunt.getByRole("alert").filter({ hasText: "HUNT request could not be completed" }).waitFor();
     failSearch = false; await hunt.getByRole("button", { name: "Search profiles" }).click();

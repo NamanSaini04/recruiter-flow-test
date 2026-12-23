@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from fastapi import Response
 from fastapi.exceptions import RequestValidationError
 from competency_framework import CompetencyApprovalInput
@@ -80,6 +81,8 @@ from candidate_applications import (
 )
 from candidate_assessment import calculate_framework_score
 from hunt_search import HuntSearchInput, HuntProviderError, normalize_profile_url, search_profiles, valid_source_title
+from hunt_assessment import (EVIDENCE_SOURCE, normalize_hunt_evidence,
+                             validate_hunt_assessment, generate_hunt_assessment)
 
 from candidate_assessment import build_screening_evidence
 
@@ -100,6 +103,29 @@ from candidate_assessment_result import (
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
 ORIGIN = os.environ["FRONTEND_ORIGIN"]
+
+
+def is_isolated_assessment_runtime(base, origin):
+    """Explicit, loopback-only development mode; never enable on a hosted service."""
+    if (os.getenv("RECRUITER_ASSESSMENT_DEV_ENABLED") != "true"
+            or os.getenv("ASSESSMENT_ISOLATED_LOCAL_ONLY") != "true"
+            or any(value for key, value in os.environ.items() if key.startswith(("RAILWAY_", "VERCEL_", "RENDER_"))
+                   or key in ("RENDER", "VERCEL", "K_SERVICE", "DYNO", "AWS_LAMBDA_FUNCTION_NAME",
+                              "FLY_APP_NAME", "GAE_ENV", "FUNCTION_TARGET", "AZURE_FUNCTIONS_ENVIRONMENT"))
+            or any(os.getenv(key) for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"))):
+        return False
+    try:
+        backend = urlsplit(base)
+        frontend = urlsplit(origin)
+        return (backend.scheme == "http" and backend.hostname == "127.0.0.1" and backend.port is not None and backend.port > 0
+                and str(backend.port) == os.getenv("ASSESSMENT_LOCAL_SUPABASE_PORT")
+                and frontend.scheme == "http" and frontend.hostname in ("localhost", "127.0.0.1") and frontend.port is not None and frontend.port > 0
+                and all(not (url.username or url.password or url.query or url.fragment or url.path not in ("", "/"))
+                        for url in (backend, frontend)))
+    except ValueError:
+        return False
+
+
 if LOCAL and (os.getenv("RAILWAY_ENVIRONMENT") or ORIGIN != "http://localhost:3000"):
     raise RuntimeError("Local mode requires the localhost frontend.")
 if LOCAL:
@@ -109,7 +135,7 @@ if LOCAL:
 else:
     BASE = os.environ["SUPABASE_URL"].rstrip("/")
     KEY = os.environ["SUPABASE_PUBLISHABLE_KEY"]
-    if not BASE.startswith("https://"):
+    if not BASE.startswith("https://") and not is_isolated_assessment_runtime(BASE, ORIGIN):
         raise RuntimeError("SUPABASE_URL must use HTTPS.")
 
 app = FastAPI(title="AI by AI | Requisitions")
@@ -137,12 +163,18 @@ class HuntSearchBodyLimitMiddleware:
 
     async def __call__(self, scope, receive, send):
         parts = scope.get("path", "").split("/")
-        is_search = (scope["type"] == "http" and scope["method"] == "POST"
+        is_post = scope["type"] == "http" and scope["method"] == "POST"
+        is_search = (is_post
                      and len(parts) == 7 and parts[1] == "clients" and parts[3] == "jobs"
                      and parts[5:] == ["hunt", "search"])
-        if not is_search:
+        is_hunt_assessment = (is_post and len(parts) == 9 and parts[1] == "clients" and parts[3] == "jobs"
+                              and parts[5:7] == ["hunt", "candidates"] and parts[8] == "assessment")
+        is_apply_assessment = (is_post and len(parts) == 9 and parts[1] == "clients" and parts[3] == "jobs"
+                               and parts[5] == "applications" and parts[7:] == ["assessment", "generate"])
+        if not (is_search or is_hunt_assessment or is_apply_assessment):
             await self.app(scope, receive, send)
             return
+        max_bytes = 65536 if is_hunt_assessment else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -153,8 +185,8 @@ class HuntSearchBodyLimitMiddleware:
                 continue
             chunk = message.get("body", b"")
             size += len(chunk)
-            if size > self.MAX_BYTES:
-                await JSONResponse({"detail": "Search request is too large."}, status_code=413)(scope, receive, send)
+            if size > max_bytes:
+                await JSONResponse({"detail": "Request is too large."}, status_code=413)(scope, receive, send)
                 return
             if chunk:
                 chunks.append(chunk)
@@ -642,6 +674,25 @@ def cloud(method, path, token=None, **kwargs):
             return response.json()
         except ValueError:
             raise HTTPException(502, "Upstream response was not valid JSON.")
+    assessment_rpcs = {
+        "/rest/v1/rpc/reserve_hunt_assessment", "/rest/v1/rpc/get_hunt_assessment",
+        "/rest/v1/rpc/list_hunt_assessments", "/rest/v1/rpc/override_hunt_competency_score",
+        "/rest/v1/rpc/reserve_recruiter_application_assessment",
+        "/rest/v1/rpc/list_recruiter_application_assessments",
+        "/rest/v1/rpc/get_recruiter_application_assessment_version",
+    }
+    if path in assessment_rpcs and response.status_code in (401, 404, 409, 422, 429, 503):
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if not isinstance(error, dict) or error.get("code") != f"PT{response.status_code}":
+            raise HTTPException(502, "Invalid assessment service response.")
+        messages = {401: "Recruiter session expired or invalid.", 404: "Assessment unavailable.",
+                    409: "Assessment changed or is already in progress. Reload before retrying.",
+                    422: "Invalid assessment request.", 429: "Assessment limit reached. Try again later.",
+                    503: "Assessment functionality is unavailable."}
+        raise HTTPException(response.status_code, messages[response.status_code])
     if response.status_code in (400,401,403) and path.startswith("/auth/"):
         raise HTTPException(401, "Sign in again or check your credentials.")
 
@@ -3888,6 +3939,21 @@ def require_assessment_generation_mode(application_id):
 
     return model_id
 
+
+def require_isolated_recruiter_assessment_access():
+    if LOCAL or not is_isolated_assessment_runtime(BASE, ORIGIN):
+        raise HTTPException(503, "Assessment functionality is unavailable.")
+
+
+def require_recruiter_assessment_mode():
+    require_isolated_recruiter_assessment_access()
+    if os.getenv("CANDIDATE_ASSESSMENT_AI_ENABLED") != "true":
+        raise HTTPException(503, "Assessment generation is unavailable.")
+    model = os.getenv("OPENAI_MODEL", "")
+    if not os.getenv("OPENAI_API_KEY", "").strip() or not model or model != model.strip() or len(model) > 120:
+        raise HTTPException(503, "Assessment generation is unavailable.")
+    return model
+
 def verified_assessment_session_id(owner, token):
 
     # The same token must already have been verified
@@ -3931,13 +3997,14 @@ def verified_assessment_session_id(owner, token):
 def save_generated_application_assessment(
             headers,
             payload,
+            rpc_name="save_application_assessment",
     ):
 
         try:
 
             upstream = httpx.request(
                 "POST",
-                BASE + "/rest/v1/rpc/save_application_assessment",
+                BASE + "/rest/v1/rpc/" + rpc_name,
                 headers={
                     **headers,
                     "Prefer": "return=representation",
@@ -3967,6 +4034,10 @@ def save_generated_application_assessment(
             ) from None
 
         if not upstream.is_success:
+
+            if (rpc_name == "finalize_recruiter_application_assessment" and upstream.status_code == 503
+                    and isinstance(result, dict) and result.get("code") == "PT503"):
+                raise HTTPException(503, "Assessment functionality is unavailable.")
 
             if (
                     upstream.status_code in (401, 404, 409)
@@ -4017,9 +4088,17 @@ def create_application_assessment(
             user=Depends(identity),
     ):
 
-        model_id = require_assessment_generation_mode(
-            application_id
-        )
+        # The legacy demo route has no database-wide reservation. Never allow
+        # it to bypass the shared quota when the expanded local mode is enabled.
+        if (os.getenv("RECRUITER_ASSESSMENT_DEV_ENABLED") == "true"
+                or os.getenv("ASSESSMENT_ISOLATED_LOCAL_ONLY") == "true"):
+            raise HTTPException(503, "Use the isolated recruiter assessment action.")
+        model_id = require_assessment_generation_mode(application_id)
+        return _create_application_assessment_impl(client_id, job_id, application_id, response, user, model_id)
+
+
+def _create_application_assessment_impl(client_id, job_id, application_id, response, user, model_id,
+                                        request_id=None, on_dispatch=None):
 
         _, token = require_owned_application_job(
             client_id,
@@ -4150,6 +4229,8 @@ def create_application_assessment(
 
                 raise ValueError("Invalid CV extraction status.")
 
+            if on_dispatch is not None:
+                on_dispatch()
             generated = generate_candidate_assessment(
                 context.competency_framework,
                 context.screening_questionnaire,
@@ -4243,7 +4324,27 @@ def create_application_assessment(
                 "Assessment context changed.",
             )
 
-        assessment_id = uuid4()
+        if request_id is not None:
+            # This recheck is not an atomic Storage/Postgres snapshot. A
+            # fully atomic guarantee requires immutable CV object versions.
+            current_records = cloud(
+                "GET", "/rest/v1/talent_applications", token,
+                params={"select": "id,job_id,answers,screening_revision,cv_object_path,cv_size_bytes",
+                        "id": f"eq.{application_id}", "job_id": f"eq.{job_id}", "limit": "1"},
+            )
+            try:
+                if not isinstance(current_records, list) or len(current_records) != 1 or not isinstance(current_records[0], dict):
+                    raise ValueError("Application source unavailable.")
+                current_source = AssessmentSourceRecord.model_validate(current_records[0])
+                if current_source != source or current_records[0] != records[0]:
+                    raise ValueError("Application source changed.")
+            except (ValidationError, ValueError):
+                raise HTTPException(409, "Application source changed or could not be confirmed. Reload before retrying.") from None
+            current_pdf = download_candidate_cv(BASE, headers, application_id, current_source.cv_size_bytes)
+            if hashlib.sha256(current_pdf).digest() != hashlib.sha256(pdf).digest():
+                raise HTTPException(409, "Application source changed or could not be confirmed. Reload before retrying.")
+
+        assessment_id = request_id or uuid4()
 
         payload = {
             "p_assessment_id": str(assessment_id),
@@ -4263,10 +4364,10 @@ def create_application_assessment(
             "p_cv_text_available": cv_text is not None,
         }
 
-        saved = save_generated_application_assessment(
-            headers,
-            payload,
-        )
+        if request_id is None:
+            saved = save_generated_application_assessment(headers, payload)
+        else:
+            saved = save_generated_application_assessment(headers, payload, "finalize_recruiter_application_assessment")
 
         try:
 
@@ -4310,6 +4411,159 @@ def create_application_assessment(
         response.headers["Cache-Control"] = "no-store"
 
         return {"assessment": result}
+
+
+class RecruiterAssessmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+
+
+def assessment_service_rpc(name, payload):
+    try:
+        upstream = httpx.request("POST", BASE + "/rest/v1/rpc/" + name,
+                                 headers=candidate_service_headers(), json=payload,
+                                 timeout=10, follow_redirects=False, trust_env=False)
+    except httpx.RequestError:
+        raise HTTPException(503, "Assessment save could not be confirmed. Reload before retrying.") from None
+    try:
+        value = upstream.json()
+    except ValueError:
+        raise HTTPException(502, "Invalid assessment service response.") from None
+    if not upstream.is_success:
+        if upstream.status_code in (401, 404, 409, 422, 503) and isinstance(value, dict) and value.get("code") == f"PT{upstream.status_code}":
+            raise HTTPException(upstream.status_code, "Assessment could not be confirmed. Reload before retrying.")
+        raise HTTPException(502, "Assessment could not be confirmed. Reload before retrying.")
+    return value
+
+
+def fail_assessment_request(name, request_id, owner, session_id):
+    try:
+        assessment_service_rpc(name, {"p_request_id": str(request_id), "p_recruiter_id": str(owner),
+                                      "p_session_id": str(session_id)})
+    except Exception:
+        # A failed cleanup never permits the same request ID to dispatch twice.
+        pass
+
+
+def require_assessment_service_ready():
+    # Verify both the configuration and the actual local service-role grant
+    # before consuming a reservation or sending candidate evidence upstream.
+    try:
+        candidate_service_headers()
+        ready = assessment_service_rpc("check_recruiter_assessment_service", {})
+    except HTTPException:
+        raise HTTPException(503, "Assessment service is unavailable.") from None
+    if ready is not True:
+        raise HTTPException(503, "Assessment service is unavailable.")
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/applications/{application_id}/assessment/versions/{assessment_id}")
+def get_application_assessment_version(client_id: UUID, job_id: UUID, application_id: UUID,
+                                       assessment_id: UUID, response: Response, user=Depends(identity)):
+    require_isolated_recruiter_assessment_access()
+    _, token = require_owned_application_job(client_id, job_id, user)
+    records = cloud("POST", "/rest/v1/rpc/get_recruiter_application_assessment_version", token,
+                    json={"p_client_id": str(client_id), "p_job_id": str(job_id),
+                          "p_application_id": str(application_id), "p_assessment_id": str(assessment_id)})
+    if records == []:
+        raise HTTPException(404, "Assessment unavailable.")
+    try:
+        if not isinstance(records, list) or len(records) != 1:
+            raise ValueError("Invalid assessment response.")
+        result = LatestApplicationAssessmentResponse.model_validate(records[0])
+        context = ApplicationAssessmentContextResponse.model_validate(get_application_assessment_context(
+            client_id, job_id, application_id, response, user))
+        if (result.assessment_id != assessment_id or result.application_id != application_id or result.job_id != job_id
+                or str(result.generated_by) != str(user[0]) or result.competency_revision != context.competency_revision
+                or result.screening_revision != context.screening_revision or not result.model_id.strip()
+                or not result.rubric_version.strip()):
+            raise ValueError("Invalid assessment metadata.")
+        validate_assessment_for_framework(result.assessment_result, context.competency_framework)
+        weighted = calculate_framework_score(context.competency_framework,
+                   {item.competency_name: item.score for item in result.assessment_result.competencies})
+        if result.overall_score != weighted["score"] or result.coverage != weighted["coverage"]:
+            raise ValueError("Invalid assessment score.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Saved assessment could not be verified.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"assessment": result}
+
+
+class AssessmentVersionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessment_id: UUID
+    generated_at: AwareDatetime
+    model_id: str = Field(min_length=1, max_length=120)
+    rubric_version: str = Field(min_length=1, max_length=64)
+    overall_score: float | None = Field(ge=0, le=100, allow_inf_nan=False)
+    coverage: float = Field(ge=0, le=100, allow_inf_nan=False)
+    generated_by: UUID
+
+
+class AssessmentVersionList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessments: list[AssessmentVersionSummary] = Field(max_length=25)
+    has_more: bool = Field(strict=True)
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/applications/{application_id}/assessment/history")
+def list_application_assessment_versions(client_id: UUID, job_id: UUID, application_id: UUID, response: Response,
+                                         offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    require_isolated_recruiter_assessment_access()
+    _, token = require_owned_application_job(client_id, job_id, user)
+    raw = cloud("POST", "/rest/v1/rpc/list_recruiter_application_assessments", token,
+                json={"p_client_id": str(client_id), "p_job_id": str(job_id),
+                      "p_application_id": str(application_id), "p_offset": offset})
+    try:
+        result = AssessmentVersionList.model_validate(raw)
+        if any(str(item.generated_by) != str(user[0]) for item in result.assessments):
+            raise ValueError("Invalid owner.")
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Invalid assessment history response.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/applications/{application_id}/assessment/generate", status_code=201)
+def generate_recruiter_application_assessment(client_id: UUID, job_id: UUID, application_id: UUID,
+                                              data: RecruiterAssessmentRequest, response: Response,
+                                              user=Depends(identity)):
+    model = require_recruiter_assessment_mode()
+    _, token = require_owned_application_job(client_id, job_id, user)
+    owner = user[0]
+    session_id = verified_assessment_session_id(owner, token)
+    require_assessment_service_ready()
+    context = ApplicationAssessmentContextResponse.model_validate(get_application_assessment_context(
+        client_id, job_id, application_id, response, user))
+    retry = _assessment_dispatch_limiter.acquire()
+    if retry:
+        raise HTTPException(429, "Assessment capacity is temporarily unavailable.", headers={"Retry-After": str(retry)})
+    created = False
+    dispatch = {"started": False}
+    try:
+        reservation = cloud("POST", "/rest/v1/rpc/reserve_recruiter_application_assessment", token,
+            json={"p_client_id": str(client_id), "p_job_id": str(job_id), "p_application_id": str(application_id),
+                  "p_request_id": str(data.request_id), "p_expected_competency_revision": context.competency_revision,
+                  "p_expected_screening_revision": context.screening_revision})
+        if not isinstance(reservation, dict) or set(reservation) != {"state", "assessment_id"}:
+            raise HTTPException(503, "Assessment could not be confirmed. Reload before retrying.")
+        if reservation["state"] == "complete" and reservation["assessment_id"] == str(data.request_id):
+            return get_application_assessment_version(client_id, job_id, application_id, data.request_id, response, user)
+        if reservation["state"] == "pending" and reservation["assessment_id"] is None:
+            raise HTTPException(409, "Assessment request is still pending. Reload or contact the local operator.")
+        if reservation["state"] == "failed" and reservation["assessment_id"] is None:
+            raise HTTPException(409, "Assessment request failed before dispatch. Reload before starting a new attempt.")
+        if reservation["state"] != "created" or reservation["assessment_id"] is not None:
+            raise HTTPException(503, "Assessment could not be confirmed. Reload before retrying.")
+        created = True
+        return _create_application_assessment_impl(client_id, job_id, application_id, response, user, model,
+            data.request_id, lambda: dispatch.__setitem__("started", True))
+    except Exception:
+        if created and not dispatch["started"]:
+            fail_assessment_request("fail_recruiter_application_assessment", data.request_id, owner, session_id)
+        raise
+    finally:
+        _assessment_dispatch_limiter.release()
 
 class Signup(Login):
     email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -4504,6 +4758,7 @@ class _HuntProviderDispatchLimiter:
 
 
 _hunt_provider_dispatch_limiter = _HuntProviderDispatchLimiter()
+_assessment_dispatch_limiter = _HuntProviderDispatchLimiter()
 
 
 def require_hunt_job(client_id, job_id, user):
@@ -4640,3 +4895,259 @@ def hunt_link(client_id: UUID, job_id: UUID, candidate_id: UUID, data: HuntLinkC
         raise HTTPException(502, "Link could not be confirmed. Reload before retrying.") from None
     response.headers["Cache-Control"] = "no-store"
     return raw
+
+
+class HuntAssessmentRequest(RecruiterAssessmentRequest):
+    evidence_text: str = Field(strict=True, min_length=1, max_length=10000)
+    evidence_attested: bool = Field(strict=True)
+    not_search_snippet: bool = Field(strict=True)
+
+    @field_validator("evidence_text", mode="before")
+    @classmethod
+    def normalize_evidence(cls, value):
+        return normalize_hunt_evidence(value)
+
+    @model_validator(mode="after")
+    def require_attestation(self):
+        if not self.evidence_attested or not self.not_search_snippet:
+            raise ValueError("Confirm the independent, unverified evidence source.")
+        return self
+
+
+class HuntScoreOverride(CandidateScoreOverride):
+    @field_validator("reason", mode="before")
+    @classmethod
+    def visible_hunt_reason(cls, value):
+        if isinstance(value, str) and any(unicodedata.category(c) in ("Cc", "Cf") for c in value):
+            raise ValueError("Reason must not contain invisible control characters.")
+        return value
+
+
+class HuntAssessmentRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessment_id: UUID
+    candidate_id: UUID
+    job_id: UUID
+    version: int = Field(strict=True, ge=1, le=2147483647)
+    competency_revision: int = Field(strict=True, ge=0, le=2147483647)
+    competency_framework: CompetencyFramework
+    evidence_text: str = Field(strict=True, min_length=1, max_length=10000)
+    evidence_source: Literal["recruiter_submitted_unverified"]
+    model_id: str = Field(strict=True, min_length=1, max_length=120)
+    rubric_version: str = Field(strict=True, min_length=1, max_length=64)
+    assessment_result: CandidateAssessmentResult
+    overall_score: float | None = Field(ge=0, le=100, allow_inf_nan=False)
+    coverage: float = Field(ge=0, le=100, allow_inf_nan=False)
+    generated_by: UUID
+    generated_at: AwareDatetime
+
+
+class HuntAssessmentEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(strict=True, ge=1, le=9007199254740991)
+    assessment_id: UUID
+    competency_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    previous_value: StrictInt | None
+    updated_value: StrictInt
+    reason: ReviewReason
+    actor_id: UUID
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_scores(self):
+        if (self.previous_value is not None and not 0 <= self.previous_value <= 100) or not 0 <= self.updated_value <= 100:
+            raise ValueError("Invalid override score.")
+        return self
+
+
+class HuntAssessmentReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessment: HuntAssessmentRecord | None
+    overrides: list[CandidateOverrideRecord] = Field(max_length=10)
+    events: list[HuntAssessmentEvent] = Field(max_length=50)
+    has_more: bool = Field(strict=True)
+    is_latest: bool = Field(strict=True)
+    adjusted_overall_score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    adjusted_coverage: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+
+
+def validate_hunt_assessment_record(raw, candidate_id, job_id, owner):
+    if not isinstance(raw, dict) or "id" not in raw or "assessment_id" in raw:
+        raise ValueError("Invalid assessment record.")
+    raw = dict(raw)
+    raw["assessment_id"] = raw.pop("id")
+    record = HuntAssessmentRecord.model_validate(raw)
+    if (record.candidate_id != candidate_id or record.job_id != job_id or str(record.generated_by) != str(owner)
+            or record.evidence_text != normalize_hunt_evidence(record.evidence_text)
+            or not record.model_id.strip() or not record.rubric_version.strip()):
+        raise ValueError("Invalid assessment metadata.")
+    validate_hunt_assessment(record.assessment_result, record.competency_framework, record.evidence_text)
+    weighted = calculate_framework_score(record.competency_framework,
+               {item.competency_name: item.score for item in record.assessment_result.competencies})
+    if record.overall_score != weighted["score"] or record.coverage != weighted["coverage"]:
+        raise ValueError("Invalid assessment scores.")
+    return record
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/assessment")
+def get_hunt_assessment(client_id: UUID, job_id: UUID, candidate_id: UUID, response: Response,
+                        assessment_id: UUID | None = None, offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    require_isolated_recruiter_assessment_access()
+    raw = hunt_rpc("get_hunt_assessment", client_id, job_id, user, {"p_candidate_id": str(candidate_id),
+                   "p_offset": offset, "p_assessment_id": str(assessment_id) if assessment_id else None})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"assessment", "overrides", "events", "has_more", "is_latest"}:
+            raise ValueError("Invalid assessment response.")
+        raw = dict(raw)
+        if raw["assessment"] is not None:
+            raw["assessment"] = validate_hunt_assessment_record(raw["assessment"], candidate_id, job_id, user[0])
+            if assessment_id and raw["assessment"].assessment_id != assessment_id:
+                raise ValueError("Assessment mismatch.")
+        review = HuntAssessmentReview.model_validate(raw)
+        if any(str(event.actor_id) != str(user[0]) for event in review.events):
+            raise ValueError("Invalid event actor.")
+        if review.assessment is None:
+            if review.overrides or review.is_latest:
+                raise ValueError("Invalid empty review.")
+        else:
+            scores = {item.competency_name: item.score for item in review.assessment.assessment_result.competencies}
+            if len({item.competency_name for item in review.overrides}) != len(review.overrides):
+                raise ValueError("Duplicate overrides.")
+            for item in review.overrides:
+                if item.competency_name not in scores:
+                    raise ValueError("Unknown override.")
+                scores[item.competency_name] = item.score
+            adjusted = calculate_framework_score(review.assessment.competency_framework, scores)
+            review.adjusted_overall_score = adjusted["score"]
+            review.adjusted_coverage = adjusted["coverage"]
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Saved HUNT assessment could not be verified.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return review
+
+
+class HuntVersionSummary(AssessmentVersionSummary):
+    version: int = Field(strict=True, ge=1, le=2147483647)
+
+
+class HuntVersionList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assessments: list[HuntVersionSummary] = Field(max_length=25)
+    has_more: bool = Field(strict=True)
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/assessment/history")
+def list_hunt_assessment_versions(client_id: UUID, job_id: UUID, candidate_id: UUID, response: Response,
+                                  offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    require_isolated_recruiter_assessment_access()
+    raw = hunt_rpc("list_hunt_assessments", client_id, job_id, user, {"p_candidate_id": str(candidate_id), "p_offset": offset})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"assessments", "has_more"} or not isinstance(raw["assessments"], list):
+            raise ValueError("Invalid history.")
+        values = []
+        for item in raw["assessments"]:
+            if not isinstance(item, dict) or "id" not in item or "assessment_id" in item:
+                raise ValueError("Invalid history item.")
+            item = dict(item)
+            item["assessment_id"] = item.pop("id")
+            values.append(item)
+        result = HuntVersionList.model_validate({"assessments": values, "has_more": raw["has_more"]})
+        if any(str(item.generated_by) != str(user[0]) for item in result.assessments):
+            raise ValueError("Invalid history owner.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Invalid assessment history response.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/score-override")
+def override_hunt_score(client_id: UUID, job_id: UUID, candidate_id: UUID, data: HuntScoreOverride,
+                        response: Response, user=Depends(identity)):
+    require_isolated_recruiter_assessment_access()
+    if any(unicodedata.category(c) in ("Cc", "Cf") for c in data.reason):
+        raise HTTPException(422, "Invalid override reason.")
+    raw = hunt_rpc("override_hunt_competency_score", client_id, job_id, user, {
+        "p_candidate_id": str(candidate_id), "p_expected_assessment_id": str(data.assessment_id),
+        "p_competency_name": data.competency_name, "p_expected_score": data.expected_score,
+        "p_expected_event_id": data.expected_event_id, "p_new_score": data.new_score, "p_reason": data.reason})
+    try:
+        result = CandidateOverrideResult.model_validate(raw)
+        if result.assessment_id != data.assessment_id or result.competency_name != data.competency_name or result.score != data.new_score:
+            raise ValueError("Invalid override.")
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Override could not be confirmed. Reload before retrying.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/assessment", status_code=201)
+def create_hunt_assessment(client_id: UUID, job_id: UUID, candidate_id: UUID, data: HuntAssessmentRequest,
+                           response: Response, user=Depends(identity)):
+    model = require_recruiter_assessment_mode()
+    token = require_hunt_job(client_id, job_id, user)
+    owner = user[0]
+    session_id = verified_assessment_session_id(owner, token)
+    require_assessment_service_ready()
+    retry = _assessment_dispatch_limiter.acquire()
+    if retry:
+        raise HTTPException(429, "Assessment capacity is temporarily unavailable.", headers={"Retry-After": str(retry)})
+    created = False
+    dispatched = False
+    try:
+        reservation = cloud("POST", "/rest/v1/rpc/reserve_hunt_assessment", token, json={
+            "p_client_id": str(client_id), "p_job_id": str(job_id), "p_candidate_id": str(candidate_id),
+            "p_request_id": str(data.request_id), "p_evidence_text": data.evidence_text,
+            "p_evidence_attested": data.evidence_attested, "p_not_search_snippet": data.not_search_snippet})
+        if not isinstance(reservation, dict):
+            raise HTTPException(503, "Assessment could not be confirmed. Reload before retrying.")
+        state = reservation.get("state")
+        if state == "pending" and set(reservation) == {"state"}:
+            raise HTTPException(409, "Assessment request is still pending. Reload or contact the local operator.")
+        if state == "failed" and set(reservation) == {"state"}:
+            raise HTTPException(409, "Assessment request failed before dispatch. Reload before starting a new attempt.")
+        if state == "complete" and set(reservation) == {"state", "assessment"}:
+            try:
+                previous = validate_hunt_assessment_record(reservation["assessment"], candidate_id, job_id, owner)
+            except (ValidationError, ValueError, TypeError):
+                raise HTTPException(502, "Saved assessment could not be verified.") from None
+            if previous.assessment_id != data.request_id or previous.evidence_text != data.evidence_text:
+                raise HTTPException(502, "Assessment could not be confirmed.")
+            review = get_hunt_assessment(client_id, job_id, candidate_id, response, data.request_id, 0, user)
+            if review.assessment != previous:
+                raise HTTPException(502, "Assessment could not be confirmed.")
+            return {"assessment": review.assessment}
+        expected = {"state", "request_id", "competency_revision", "competency_framework", "evidence_text", "evidence_source"}
+        if state != "created" or set(reservation) != expected or reservation["request_id"] != str(data.request_id) or reservation["evidence_text"] != data.evidence_text or reservation["evidence_source"] != EVIDENCE_SOURCE or type(reservation["competency_revision"]) is not int or not 0 <= reservation["competency_revision"] <= 2147483647:
+            raise HTTPException(503, "Assessment could not be confirmed. Reload before retrying.")
+        created = True
+        try:
+            framework = CompetencyFramework.model_validate(reservation["competency_framework"])
+            dispatched = True
+            generated = generate_hunt_assessment(framework, data.evidence_text)
+            if not isinstance(generated, CandidateAssessmentResult):
+                raise ValueError("Invalid assessment.")
+            validate_hunt_assessment(generated, framework, data.evidence_text)
+        except (CandidateAssessmentGenerationError, ValidationError, ValueError):
+            raise HTTPException(502, "Candidate assessment could not be generated.") from None
+        profile = cloud("GET", "/auth/v1/user", token)
+        if not isinstance(profile, dict) or profile.get("id") != str(owner) or verified_assessment_session_id(owner, token) != session_id:
+            raise HTTPException(401, "Recruiter session expired or invalid.")
+        saved = assessment_service_rpc("finalize_hunt_assessment", {"p_request_id": str(data.request_id),
+            "p_recruiter_id": str(owner), "p_session_id": str(session_id), "p_model_id": model,
+            "p_rubric_version": "v1", "p_assessment_result": generated.model_dump(mode="json")})
+        try:
+            record = validate_hunt_assessment_record(saved, candidate_id, job_id, owner)
+        except (ValidationError, ValueError, TypeError):
+            raise HTTPException(502, "Saved assessment could not be verified.") from None
+        if (record.assessment_id != data.request_id or record.competency_revision != reservation["competency_revision"]
+                or record.competency_framework != framework or record.evidence_text != data.evidence_text
+                or record.assessment_result != generated or record.model_id != model or record.rubric_version != "v1"):
+            raise HTTPException(502, "Saved assessment could not be verified.")
+        response.headers["Cache-Control"] = "no-store"
+        return {"assessment": record}
+    except Exception:
+        if created and not dispatched:
+            fail_assessment_request("fail_hunt_assessment", data.request_id, owner, session_id)
+        raise
+    finally:
+        _assessment_dispatch_limiter.release()
