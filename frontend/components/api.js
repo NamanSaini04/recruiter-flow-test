@@ -1116,6 +1116,51 @@ export async function getJobApplications(
   return result;
 }
 
+// Weights must come from the captured assessment context, not the current job.
+export async function getApplicationAssessment(clientId, jobId, applicationId, token) {
+  if (!token) throw new Error("Authentication required.");
+  if (!validApplicationToken(applicationId)) throw new Error("Invalid application.");
+  const path = applicantPath(clientId, jobId) + "/" + encodeURIComponent(applicationId);
+  const result = await request(path + "/assessment", { token });
+  if (!Object.hasOwn(result, "assessment")) throw new Error("Invalid assessment response.");
+  const assessment = result.assessment;
+  if (assessment === null) return null;
+  const context = await request(path + "/assessment-context", { token });
+  const entries = assessment?.assessment_result?.competencies;
+  const framework = validateCompetencyFramework(context?.competency_framework);
+  const validScore = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+  if (
+    assessment.application_id !== applicationId || assessment.job_id !== jobId ||
+    context.application_id !== applicationId || context.job_id !== jobId ||
+    !Number.isInteger(assessment.competency_revision) ||
+    !Number.isInteger(assessment.screening_revision) ||
+    context.competency_revision !== assessment.competency_revision ||
+    context.screening_revision !== assessment.screening_revision ||
+    !validScore(assessment.coverage) ||
+    !(assessment.overall_score === null || validScore(assessment.overall_score)) ||
+    (assessment.coverage === 100) !== (assessment.overall_score !== null) ||
+    !Array.isArray(entries) || entries.length !== framework.competencies.length
+  ) throw new Error("Invalid assessment data.");
+  const names = new Set();
+  for (const item of entries) {
+    if (!item || typeof item.competency_name !== "string" || names.has(item.competency_name) ||
+        !framework.competencies.some(c => c.name === item.competency_name) ||
+        !(item.score === null || (Number.isInteger(item.score) && validScore(item.score))) ||
+        typeof item.rationale !== "string" || !item.rationale.trim() ||
+        !Array.isArray(item.evidence) || !Array.isArray(item.missing_evidence) ||
+        !item.missing_evidence.every(x => typeof x === "string" && x.trim()) ||
+        !item.evidence.every(e => e && ["cv", "screening"].includes(e.source) &&
+          typeof e.quote === "string" && e.quote.trim() &&
+          (e.source === "cv" ? e.question_id === null : Number.isInteger(e.question_id) && e.question_id > 0)) ||
+        (item.score !== null && item.evidence.length === 0) ||
+        (item.score === null && item.missing_evidence.length === 0)) {
+      throw new Error("Invalid assessment data.");
+    }
+    names.add(item.competency_name);
+  }
+  return { assessment, framework };
+}
+
 export async function downloadApplicationCV(
   clientId,
   jobId,

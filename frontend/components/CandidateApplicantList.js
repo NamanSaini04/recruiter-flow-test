@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
+import { AssessmentScorecard } from "./AssessmentScorecard";
 
 import {
   getJobApplications,
@@ -188,6 +189,14 @@ export function CandidateApplicantList({
               </div>
             ))}
           </details>
+          <AssessmentScorecard
+            clientId={job.client_id}
+            jobId={job.id}
+            applicationId={application.id}
+            token={token}
+            disabled={busy || disabled}
+            onAuthError={onAuthError}
+          />
         </fieldset>
       ))}
 
