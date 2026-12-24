@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { getShortlistDraft, getShortlistCapabilities, saveShortlistDraft, reviewShortlist, releaseShortlist, releaseLegacyShortlist, reconcileShortlistRelease, listShortlistReleases, getShortlistRelease, getShortlistHistory, downloadShortlistRelease, sameReviewedItems } from "./shortlistApi";
 import { shortlistAttemptStore } from "./shortlistAttempts";
 import { ShortlistCapturedItem } from "./ShortlistCapturedItem";
+import { RecruiterManagerPreview } from "./RecruiterManagerPreview";
 
 const key = item => `${item.kind}:${item.id}`;
 const auditCandidates = items => items.length ? items.map(item => `${item.kind.toUpperCase()} ${item.id}`).join(", ") : "None";
@@ -241,6 +242,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
       <button type="button" disabled={inactive || releases.offset === 0} onClick={() => loadReleases(Math.max(0, releases.offset - 25))}>Previous versions</button>{" "}<button type="button" disabled={inactive || !releases.has_more} onClick={() => loadReleases(releases.offset + 25)}>More versions</button></div>}
     {history && <div><h4>Shortlist audit history</h4>{!history.events.length && <p>No shortlist events.</p>}<ol>{history.events.map(event => <li key={event.id}>{event.action === "released" ? `Released version ${event.version}` : event.action === "release_cancelled" ? `Cancelled release request ${event.details.request_id}` : "Draft saved"}; revision {event.revision}; recruiter {event.actor_id}; {new Date(event.created_at).toLocaleString()}{event.action === "draft_saved" && <p>Added: {auditCandidates(event.details.added)}. Removed: {auditCandidates(event.details.removed)}. Candidate notes changed: {auditCandidates(event.details.item_notes_changed)}. Shortlist note changed: {event.details.shortlist_note_changed ? "Yes" : "No"}.</p>}</li>)}</ol>
       <button type="button" disabled={inactive || history.offset === 0} onClick={() => loadHistory(Math.max(0, history.offset - 50))}>Previous audit events</button>{" "}<button type="button" disabled={inactive || !history.has_more} onClick={() => loadHistory(history.offset + 50)}>More audit events</button></div>}
+    <RecruiterManagerPreview key={snapshot?.release_id || "no-release"} snapshot={snapshot} disabled={inactive} />
     {snapshot && <div aria-label="Released shortlist snapshot"><h4>Released shortlist version {snapshot.version}</h4>
       <p>Released {new Date(snapshot.released_at).toLocaleString()} by recruiter {snapshot.released_by}; draft revision {snapshot.draft_revision}.</p><p>Shortlist notes: {snapshot.note || "None"}</p>
       <button type="button" disabled={inactive} onClick={() => download("pdf")}>Download this version as PDF</button>{" "}<button type="button" disabled={inactive} onClick={() => download("xlsx")}>Download this version as Excel</button>
