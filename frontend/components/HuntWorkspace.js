@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AssessmentScorecard } from "./AssessmentScorecard";
 import { HuntAssessment } from "./HuntAssessment";
+import { PsychometricCandidateResults } from "./PsychometricResults";
 import { HUNT_TRANSITIONS, searchHunt, listHunt, saveHunt, changeHuntStage, linkHuntApplication, getHuntHistory, getJobApplications } from "./api";
 
 const EMPTY_FILTERS = { job_title: "", location: "", target_companies: "", keywords: "", relevant_experience: "", limit: 10 };
@@ -162,6 +163,7 @@ function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAcc
     {candidate.linked_application_id && <><p>Linked application: {candidate.linked_application_id}. This identity link was asserted by a recruiter and is not independently verified. The scorecard and evidence below belong to that application.</p><AssessmentScorecard ownerId={job.owner_id} clientId={job.client_id} jobId={job.id} applicationId={candidate.linked_application_id} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={onAccessDenied} /></>}
     {!candidate.linked_application_id && <p>No application is linked; an application scorecard is unavailable.</p>}
     <HuntAssessment job={job} candidate={candidate} token={token} disabled={disabled} onRun={onRun} />
+    <PsychometricCandidateResults clientId={job.client_id} jobId={job.id} candidateId={candidate.id} kind="hunt" token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={onAccessDenied} />
     <button type="button" disabled={disabled} onClick={() => loadApplicants(0)}>Choose an existing application</button>
     {applicants && <form onSubmit={link}>
       <label htmlFor={`hunt-application-${candidate.id}`}>Application</label><select id={`hunt-application-${candidate.id}`} value={application} disabled={disabled} onChange={e => { setApplication(e.target.value); setConfirmed(false); }}>

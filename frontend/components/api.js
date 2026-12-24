@@ -14,6 +14,7 @@ export async function request(
     formData,
     responseType = "json",
     signal,
+    referrerPolicy,
   } = {}
 ) {
   if (body !== undefined && formData !== undefined) {
@@ -28,6 +29,7 @@ export async function request(
     ),
     cache: "no-store",
     ...(signal !== undefined && { signal }),
+    ...(referrerPolicy !== undefined && { referrerPolicy }),
     headers: {
       ...(body !== undefined && {
         "Content-Type": "application/json",

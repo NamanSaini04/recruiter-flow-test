@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import { AssessmentScorecard } from "./AssessmentScorecard";
+import { PsychometricCandidateResults } from "./PsychometricResults";
 import { CandidateReview } from "./CandidateReview";
 
 import {
@@ -241,6 +242,7 @@ export function CandidateApplicantList({
               return { ...previous, [application.id]: { busy: isBusy, runId: isBusy ? runId : null, version: (current?.version || 0) + (isBusy ? 1 : 0) } };
             }); }}
           />
+          <PsychometricCandidateResults clientId={job.client_id} jobId={job.id} candidateId={application.id} kind="apply" token={token} disabled={busy || disabled} onAuthError={reportCurrentAuthError} onAccessDenied={clearAccess} />
           <CandidateReview key={`${application.id}:${assessmentRuns[application.id]?.version || 0}`} job={job} application={application} token={token} disabled={busy || disabled || Boolean(assessmentRuns[application.id]?.busy)}
             onAuthError={reportCurrentAuthError} onAccessDenied={clearAccess}
             onStageChanged={(id, stage) => { if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return; setLoaded(previous => previous && ({

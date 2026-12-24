@@ -103,6 +103,7 @@ from candidate_assessment_result import (
     validate_assessment_for_framework,
 )
 from assessment_runtime import is_isolated_assessment_runtime
+from psychometric import source_template, source_kind, validate_source_template, validate_presentation, validate_responses, score_responses
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
@@ -163,10 +164,12 @@ class HuntSearchBodyLimitMiddleware:
                           and parts[3:4] == ["jobs"] and parts[5] == "bulk-assessments")
         is_bulk_cancel = (is_post and len(parts) == 8 and parts[1:2] == ["clients"]
                           and parts[3:4] == ["jobs"] and parts[5] == "bulk-assessments" and parts[7] in ("cancel", "reconcile"))
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_bulk_create or is_bulk_cancel):
+        is_psychometric = (is_post and (parts[1:3] == ["psychometric", "candidate"]
+                            or (parts[1:2] == ["clients"] and parts[3:4] == ["jobs"] and parts[5:6] == ["psychometric"])))
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_bulk_create or is_bulk_cancel or is_psychometric):
             await self.app(scope, receive, send)
             return
-        max_bytes = 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create else self.MAX_BYTES
+        max_bytes = 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -694,9 +697,12 @@ def cloud(method, path, token=None, **kwargs):
         "/rest/v1/rpc/get_recruiter_application_assessment_version",
         "/rest/v1/rpc/create_bulk_assessment", "/rest/v1/rpc/get_bulk_assessment",
         "/rest/v1/rpc/list_bulk_assessments", "/rest/v1/rpc/cancel_bulk_assessment", "/rest/v1/rpc/reconcile_bulk_assessment",
+        "/rest/v1/rpc/psych_list_templates", "/rest/v1/rpc/psych_assign", "/rest/v1/rpc/psych_list_assignments",
+        "/rest/v1/rpc/psych_rotate_capability", "/rest/v1/rpc/psych_revoke", "/rest/v1/rpc/psych_get_assignment", "/rest/v1/rpc/psych_get_history",
     }
-    if path in {"/rest/v1/rpc/create_bulk_assessment", "/rest/v1/rpc/get_bulk_assessment",
-                "/rest/v1/rpc/list_bulk_assessments", "/rest/v1/rpc/cancel_bulk_assessment", "/rest/v1/rpc/reconcile_bulk_assessment"} and response.status_code in (401, 403):
+    if (path in {"/rest/v1/rpc/create_bulk_assessment", "/rest/v1/rpc/get_bulk_assessment",
+                "/rest/v1/rpc/list_bulk_assessments", "/rest/v1/rpc/cancel_bulk_assessment", "/rest/v1/rpc/reconcile_bulk_assessment"}
+        or path.startswith("/rest/v1/rpc/psych_")) and response.status_code in (401, 403):
         raise HTTPException(response.status_code, "Recruiter assessment access unavailable.")
     if path in assessment_rpcs and response.status_code in (401, 404, 409, 422, 429, 503):
         try:
@@ -4447,7 +4453,7 @@ def assessment_service_rpc(name, payload):
     except ValueError:
         raise HTTPException(502, "Invalid assessment service response.") from None
     if not upstream.is_success:
-        if upstream.status_code in (401, 404, 409, 422, 503) and isinstance(value, dict) and value.get("code") == f"PT{upstream.status_code}":
+        if (upstream.status_code in (401, 404, 409, 422, 503) or (name.startswith("psych_") and upstream.status_code == 429)) and isinstance(value, dict) and value.get("code") == f"PT{upstream.status_code}":
             raise HTTPException(upstream.status_code, "Assessment could not be confirmed. Reload before retrying.")
         raise HTTPException(502, "Assessment could not be confirmed. Reload before retrying.")
     return value
@@ -4737,6 +4743,442 @@ def reconcile_bulk_assessment(client_id: UUID, job_id: UUID, batch_id: UUID, res
     job = validate_bulk_job(bulk_rpc("reconcile_bulk_assessment", client_id, job_id, user, {"p_batch_id": str(batch_id)}), batch_id)
     response.headers["Cache-Control"] = "no-store"
     return job
+
+
+# Psychometric assessments are deliberately isolated and require separate opt-in.
+# Applicant capabilities are opaque, scoped to one assignment and never appear
+# in paths, queries or access logs. Only their digest is sent to the database.
+class _PsychometricCandidateLimiter(_LoginRateLimiter):
+    PAIR_LIMIT = 20
+    IP_LIMIT = 60
+
+
+_psychometric_limiter = _PsychometricCandidateLimiter()
+
+
+def require_psychometric_mode():
+    require_isolated_recruiter_assessment_access()
+    if os.getenv("PSYCHOMETRIC_DEV_ENABLED") != "true":
+        raise HTTPException(503, "Psychometric assessment is unavailable.")
+
+
+def require_psychometric_hunt(kind):
+    if kind == "hunt" and os.getenv("HUNT_ENABLED") != "true":
+        raise HTTPException(503, "HUNT functionality is unavailable.")
+
+
+def _psych_owner_rpc(name, client_id, job_id, user, extra=None):
+    require_psychometric_mode()
+    _, token = require_owned_application_job(client_id, job_id, user)
+    return cloud("POST", "/rest/v1/rpc/" + name, token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), **(extra or {})})
+
+
+def _psych_owner_service_rpc(name, client_id, job_id, user, extra=None):
+    """Use the service role for capability issuance after checking the owner."""
+    require_psychometric_mode()
+    require_owned_application_job(client_id, job_id, user)
+    actor, token = user
+    session = verified_assessment_session_id(actor, token)
+    return assessment_service_rpc(name, {"p_client_id": str(client_id), "p_job_id": str(job_id),
+        "p_actor_id": str(actor), "p_session_id": str(session), **(extra or {})})
+
+
+class PsychTemplateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: UUID
+    expected_version: int = Field(strict=True, ge=0, le=2147483646)
+    kind: Literal["leadership", "saboteur", "integrated"]
+    layer: Literal["foundation", "management", "executive"]
+    label: str = Field(strict=True, min_length=1, max_length=150)
+
+    @field_validator("label")
+    @classmethod
+    def valid_label(cls, value):
+        if value != value.strip() or not value or any(unicodedata.category(c).startswith("C") for c in value):
+            raise ValueError("Invalid label")
+        return value
+
+
+class PsychAssignInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assignment_id: UUID
+    candidate_kind: Literal["apply", "hunt"]
+    candidate_id: UUID
+    template_id: UUID
+    template_version: int = Field(strict=True, ge=1, le=2147483647)
+
+
+class PsychLinkRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(strict=True, ge=0, le=2147483646)
+    expected_response_version: int = Field(strict=True, ge=0, le=2147483646)
+
+
+class PsychAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: str = Field(strict=True, min_length=1, max_length=64)
+    value: StrictStr | StrictInt
+
+
+class PsychSubmitInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    expected_version: int = Field(strict=True, ge=0, le=2147483646)
+    responses: list[PsychAnswer] = Field(min_length=1, max_length=23)
+
+
+class PsychAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    status: Literal["pending", "completed", "revoked"]
+    candidate_kind: Literal["apply", "hunt"]
+    candidate_id: UUID
+    template_id: UUID
+    template_version: int = Field(strict=True, ge=1, le=2147483647)
+    template_kind: Literal["leadership", "saboteur", "integrated"]
+    layer: Literal["foundation", "management", "executive"]
+    source_version: str = Field(strict=True, min_length=1, max_length=100)
+    response_version: int = Field(strict=True, ge=0, le=2147483647)
+    link_revision: int = Field(strict=True, ge=0, le=2147483647)
+
+
+def _psych_assignment(raw, expected_id=None):
+    try:
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid assignment")
+        fields = ("id", "status", "candidate_kind", "candidate_id", "template_id", "template_version", "template_kind", "layer", "source_version", "response_version", "link_revision")
+        out = PsychAssignment.model_validate({key: raw[key] for key in fields})
+        if expected_id is not None and out.id != expected_id:
+            raise ValueError("Invalid assignment identity")
+        require_psychometric_hunt(out.candidate_kind)
+        source_template(out.layer, out.template_kind, out.source_version)
+        return {**out.model_dump(mode="json"), "source_kind": source_kind(out.source_version)}
+    except (ValidationError, ValueError, TypeError, KeyError):
+        raise HTTPException(502, "Psychometric assessment could not be confirmed.") from None
+
+
+def _psych_template(raw):
+    try:
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid template")
+        if set(raw) == {"id", "version", "kind", "label", "spec"}:
+            if validate_source_template(raw["spec"]) != raw["kind"]:
+                raise ValueError("Invalid source")
+            layer, source_version = raw["spec"]["layer"], raw["spec"]["source_version"]
+        elif set(raw) == {"id", "version", "kind", "label", "layer", "source_version"}:
+            layer, source_version = raw["layer"], raw["source_version"]
+            # Metadata is only valid when the referenced registered source exists.
+            source_template(layer, raw["kind"], source_version)
+        else:
+            raise ValueError("Invalid template")
+        template_id = UUID(raw["id"])
+        version = raw["version"]
+        if not template_id.int or type(version) is not int or not 1 <= version <= 2147483647:
+            raise ValueError("Invalid version")
+        if not isinstance(raw["label"], str) or not raw["label"] or len(raw["label"]) > 150:
+            raise ValueError("Invalid label")
+        return {"id": str(template_id), "version": version, "kind": raw["kind"],
+                "label": raw["label"], "layer": layer,
+                "source_version": source_version, "source_kind": source_kind(source_version)}
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(502, "Assessment template could not be confirmed.") from None
+
+
+def _psych_validated_result(result, responses=None):
+    """Reject malformed or fabricated result shapes; recompute from source keys."""
+    try:
+        if not isinstance(result, dict) or set(result) != {"schema_version", "source", "source_version", "layer", "validity", "leadership", "saboteur"}:
+            raise ValueError("Invalid result")
+        if type(result["schema_version"]) is not int or result["schema_version"] != 1:
+            raise ValueError("Invalid result version")
+        leadership, saboteur = result["leadership"], result["saboteur"]
+        kind = "integrated" if leadership is not None and saboteur is not None else "leadership" if leadership is not None else "saboteur" if saboteur is not None else None
+        spec = source_template(result["layer"], kind, result["source_version"])
+        if responses is None:
+            dimensions = leadership["dimensions"] if leadership is not None else []
+            patterns = saboteur["patterns"] if saboteur is not None else []
+            if not isinstance(dimensions, list) or not isinstance(patterns, list):
+                raise ValueError("Invalid result detail")
+            dims = {x["item_id"]: x for x in dimensions}
+            pats = {x["pattern"]: x for x in patterns}
+            if len(dims) != len(dimensions) or len(pats) != len(patterns):
+                raise ValueError("Duplicate result detail")
+            responses = []
+            for item in spec["items"]:
+                if item["part"] == "A":
+                    row = dims[item["id"]]
+                    if set(row) != {"item_id", "dimension", "score"} or row["dimension"] != item["dimension"] or type(row["score"]) is not int:
+                        raise ValueError("Invalid dimension")
+                    value = next(x["id"] for x in item["options"] if x["score"] == row["score"])
+                elif item["part"] == "B":
+                    row = pats[item["pattern"]]
+                    if set(row) != {"pattern", "rating", "band"} or type(row["rating"]) is not int:
+                        raise ValueError("Invalid pattern")
+                    value = row["rating"]
+                else:
+                    value = "Not interpreted."
+                responses.append({"item_id": item["id"], "value": value})
+        if saboteur is not None and (type(saboteur.get("ties_unresolved")) is not bool or type(saboteur.get("no_dominant_pattern")) is not bool):
+            raise ValueError("Invalid pattern flags")
+        checked = validate_responses(spec, responses)
+        expected = score_responses(spec, checked)
+        # Python considers booleans equal to 0/1, so reject boolean numeric
+        # values before comparing an upstream result with the recomputation.
+        def reject_booleans(value):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if isinstance(child, bool) and key not in ("ties_unresolved", "no_dominant_pattern"):
+                        raise ValueError("Invalid numeric value")
+                    reject_booleans(child)
+            elif isinstance(value, list):
+                for child in value:
+                    reject_booleans(child)
+        reject_booleans(result)
+        if expected != result:
+            raise ValueError("Result does not match authorized scoring")
+        return result
+    except (ValueError, TypeError, KeyError, StopIteration):
+        raise HTTPException(502, "Assessment result could not be confirmed.") from None
+
+
+def _psych_candidate_capability(credentials, request):
+    if credentials is None or not isinstance(credentials.credentials, str):
+        raise HTTPException(401, "Assessment link unavailable.")
+    token = credentials.credentials
+    if len(token) != 43 or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for c in token):
+        raise HTTPException(401, "Assessment link unavailable.")
+    digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+    retry = _psychometric_limiter.retry_after(_auth_client_host(request), digest)
+    if retry:
+        raise HTTPException(429, "Assessment temporarily unavailable.", headers={"Retry-After": str(retry)})
+    return digest
+
+
+def _psych_context(capability_hash):
+    require_psychometric_mode()
+    raw = assessment_service_rpc("psych_candidate_context", {"p_capability_hash": capability_hash})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"id", "status", "response_version", "presentation", "spec", "candidate_kind"}:
+            raise ValueError("Invalid context")
+        assignment_id = UUID(raw["id"])
+        if not assignment_id.int or raw["status"] not in ("pending", "completed") or type(raw["response_version"]) is not int or not 0 <= raw["response_version"] <= 2147483647:
+            raise ValueError("Invalid context")
+        if raw["candidate_kind"] not in ("apply", "hunt"):
+            raise ValueError("Invalid source")
+        require_psychometric_hunt(raw["candidate_kind"])
+        validate_source_template(raw["spec"])
+        safe_items = validate_presentation(raw["spec"], raw["presentation"])
+        return assignment_id, raw["status"], raw["response_version"], safe_items, raw["spec"]
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(502, "Assessment link could not be confirmed.") from None
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/psychometric/templates")
+def psychometric_list_templates(client_id: UUID, job_id: UUID, response: Response, user=Depends(identity)):
+    raw = _psych_owner_rpc("psych_list_templates", client_id, job_id, user)
+    if not isinstance(raw, dict) or set(raw) != {"templates"} or not isinstance(raw["templates"], list) or len(raw["templates"]) > 100:
+        raise HTTPException(502, "Assessment templates could not be confirmed.")
+    templates = [_psych_template(x) for x in raw["templates"]]
+    if len({x["id"] for x in templates}) != len(templates):
+        raise HTTPException(502, "Assessment templates could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"templates": templates}
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/psychometric/templates")
+def psychometric_save_template(client_id: UUID, job_id: UUID, data: PsychTemplateInput, response: Response, user=Depends(identity)):
+    require_psychometric_mode()
+    require_owned_application_job(client_id, job_id, user)
+    actor, token = user
+    session = verified_assessment_session_id(actor, token)
+    raw = assessment_service_rpc("psych_save_template", {
+        "p_client_id": str(client_id), "p_job_id": str(job_id), "p_template_id": str(data.template_id),
+        "p_expected_version": data.expected_version, "p_kind": data.kind, "p_label": data.label,
+        "p_spec": source_template(data.layer, data.kind), "p_actor_id": str(actor), "p_session_id": str(session)})
+    template = _psych_template(raw)
+    if (template["id"] != str(data.template_id) or template["version"] != data.expected_version + 1
+            or template["layer"] != data.layer or template["kind"] != data.kind or template["label"] != data.label):
+        raise HTTPException(502, "Assessment template could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return template
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/psychometric/assignments")
+def psychometric_assign(client_id: UUID, job_id: UUID, data: PsychAssignInput, response: Response, user=Depends(identity)):
+    require_psychometric_hunt(data.candidate_kind)
+    capability = secrets.token_urlsafe(32)
+    raw = _psych_owner_service_rpc("psych_assign", client_id, job_id, user, {
+        "p_assignment_id": str(data.assignment_id), "p_candidate_kind": data.candidate_kind,
+        "p_candidate_id": str(data.candidate_id), "p_template_id": str(data.template_id),
+        "p_template_version": data.template_version, "p_capability_hash": hashlib.sha256(capability.encode("ascii")).hexdigest()})
+    assignment = _psych_assignment(raw, data.assignment_id)
+    if (assignment["candidate_kind"] != data.candidate_kind or assignment["candidate_id"] != str(data.candidate_id)
+            or assignment["template_id"] != str(data.template_id) or assignment["template_version"] != data.template_version
+            or assignment["status"] != "pending" or assignment["response_version"] != 0 or assignment["link_revision"] != 0):
+        raise HTTPException(502, "Assignment could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"assignment": assignment, "capability": capability}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/psychometric/assignments")
+def psychometric_list_assignments(client_id: UUID, job_id: UUID, response: Response,
+                                  candidate_kind: Literal["apply", "hunt"], candidate_id: UUID, user=Depends(identity)):
+    require_psychometric_hunt(candidate_kind)
+    raw = _psych_owner_rpc("psych_list_assignments", client_id, job_id, user,
+                           {"p_candidate_kind": candidate_kind, "p_candidate_id": str(candidate_id)})
+    if not isinstance(raw, dict) or set(raw) != {"assignments"} or not isinstance(raw["assignments"], list) or len(raw["assignments"]) > 100:
+        raise HTTPException(502, "Assignments could not be confirmed.")
+    records = []
+    for item in raw["assignments"]:
+        assignment = _psych_assignment(item)
+        if assignment["candidate_kind"] != candidate_kind or assignment["candidate_id"] != str(candidate_id):
+            raise HTTPException(502, "Assignments could not be confirmed.")
+        result = item.get("latest_result")
+        if result is not None:
+            result = _psych_validated_result(result)
+            result_kind = "integrated" if result["leadership"] is not None and result["saboteur"] is not None else "leadership" if result["leadership"] is not None else "saboteur"
+            if (result["source_version"] != assignment["source_version"] or result["layer"] != assignment["layer"]
+                    or result_kind != assignment["template_kind"]):
+                raise HTTPException(502, "Assessment result could not be confirmed.")
+        if (assignment["response_version"] == 0 and result is not None) or (assignment["response_version"] > 0 and result is None):
+            raise HTTPException(502, "Assessment result could not be confirmed.")
+        if assignment["status"] == "completed" and assignment["response_version"] < 1:
+            raise HTTPException(502, "Assessment result could not be confirmed.")
+        records.append({**assignment, "latest_result": result})
+    if len({x["id"] for x in records}) != len(records):
+        raise HTTPException(502, "Assignments could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"assignments": records}
+
+
+def _psych_existing_assignment(client_id, job_id, assignment_id, user):
+    raw = _psych_owner_rpc("psych_get_assignment", client_id, job_id, user, {"p_assignment_id": str(assignment_id)})
+    return _psych_assignment(raw, assignment_id)
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/psychometric/assignments/{assignment_id}/rotate")
+def psychometric_rotate(client_id: UUID, job_id: UUID, assignment_id: UUID, data: PsychLinkRevision, response: Response, user=Depends(identity)):
+    before = _psych_existing_assignment(client_id, job_id, assignment_id, user)
+    if (before["link_revision"] != data.expected_revision or
+            before["response_version"] != data.expected_response_version):
+        raise HTTPException(409, "Assessment changed. Reload before retrying.")
+    capability = secrets.token_urlsafe(32)
+    raw = _psych_owner_service_rpc("psych_rotate_capability", client_id, job_id, user, {
+        "p_assignment_id": str(assignment_id), "p_expected_revision": data.expected_revision, "p_expected_response_version": data.expected_response_version, "p_capability_hash": hashlib.sha256(capability.encode("ascii")).hexdigest()})
+    assignment = _psych_assignment(raw, assignment_id)
+    if any(assignment[k] != before[k] for k in ("candidate_kind", "candidate_id", "template_id", "template_version", "template_kind", "layer", "source_version", "response_version")) or assignment["status"] != "pending" or assignment["link_revision"] != data.expected_revision + 1:
+        raise HTTPException(502, "Assessment link could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"assignment": assignment, "capability": capability}
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/psychometric/assignments/{assignment_id}/revoke")
+def psychometric_revoke(client_id: UUID, job_id: UUID, assignment_id: UUID, data: PsychLinkRevision, response: Response, user=Depends(identity)):
+    before = _psych_existing_assignment(client_id, job_id, assignment_id, user)
+    if (before["link_revision"] != data.expected_revision or
+            before["response_version"] != data.expected_response_version):
+        raise HTTPException(409, "Assessment changed. Reload before retrying.")
+    raw = _psych_owner_rpc("psych_revoke", client_id, job_id, user, {
+        "p_assignment_id": str(assignment_id), "p_expected_revision": data.expected_revision, "p_expected_response_version": data.expected_response_version})
+    assignment = _psych_assignment(raw, assignment_id)
+    if (any(assignment[k] != before[k] for k in ("candidate_kind", "candidate_id", "template_id", "template_version", "template_kind", "layer", "source_version", "response_version"))
+            or assignment["status"] != "revoked" or assignment["link_revision"] != data.expected_revision + (0 if before["status"] == "revoked" else 1)):
+        raise HTTPException(502, "Assessment link could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"assignment": assignment}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/psychometric/assignments/{assignment_id}/history")
+def psychometric_history(client_id: UUID, job_id: UUID, assignment_id: UUID, response: Response, user=Depends(identity)):
+    expected = _psych_existing_assignment(client_id, job_id, assignment_id, user)
+    raw = _psych_owner_rpc("psych_get_history", client_id, job_id, user, {"p_assignment_id": str(assignment_id)})
+    if not isinstance(raw, dict) or set(raw) != {"assignment", "versions", "events"} or not isinstance(raw["versions"], list) or len(raw["versions"]) > 100 or not isinstance(raw["events"], list) or len(raw["events"]) > 300:
+        raise HTTPException(502, "Assessment history could not be confirmed.")
+    assignment = _psych_assignment(raw["assignment"], assignment_id)
+    if any(assignment[k] != expected[k] for k in ("candidate_kind", "candidate_id", "template_id", "template_version", "template_kind", "layer", "source_version")):
+        raise HTTPException(502, "Assessment history could not be confirmed.")
+    try:
+        versions = []
+        history_source = None
+        for v in raw["versions"]:
+            if (not isinstance(v, dict) or set(v) != {"version", "responses", "result", "submitted_at"}
+                    or type(v["version"]) is not int or v["version"] < 1 or not isinstance(v["submitted_at"], str)):
+                raise ValueError("Invalid history version")
+            datetime.fromisoformat(v["submitted_at"].replace("Z", "+00:00"))
+            _psych_validated_result(v["result"], v["responses"])
+            r = v["result"]
+            kind = "integrated" if r["leadership"] is not None and r["saboteur"] is not None else "leadership" if r["leadership"] is not None else "saboteur"
+            source_identity = (r["source_version"], r["layer"], kind)
+            if (source_identity != (assignment["source_version"], assignment["layer"], assignment["template_kind"])
+                    or (history_source is not None and source_identity != history_source)):
+                raise ValueError("History template changed")
+            history_source = source_identity
+            versions.append({"version": v["version"], "responses": v["responses"], "result": v["result"], "submitted_at": v["submitted_at"]})
+        if [v["version"] for v in versions] != list(range(assignment["response_version"], 0, -1)):
+            raise ValueError("Incomplete history")
+        if assignment["status"] == "completed" and not versions:
+            raise ValueError("Missing completed result")
+        items = []
+        if history_source is not None:
+            source_version, layer, kind = history_source
+            spec = source_template(layer, kind, source_version)
+            for item in spec["items"]:
+                public = {"id": item["id"], "part": item["part"], "stem": item["stem"]}
+                if item["part"] == "A":
+                    public["options"] = [{"id": option["id"], "text": option["text"]} for option in item["options"]]
+                items.append(public)
+            validate_presentation(spec, items)
+        events = []
+        for event in raw["events"]:
+            if (not isinstance(event, dict) or set(event) != {"action", "actor_id", "created_at"}
+                    or not isinstance(event["action"], str) or not 1 <= len(event["action"]) <= 80
+                    or not isinstance(event["created_at"], str)):
+                raise ValueError("Invalid history event")
+            actor_id = None if event["actor_id"] is None else str(UUID(event["actor_id"]))
+            datetime.fromisoformat(event["created_at"].replace("Z", "+00:00"))
+            events.append({"action": event["action"], "actor_id": actor_id, "created_at": event["created_at"]})
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(502, "Assessment history could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"assignment": assignment, "versions": versions, "events": events, "items": items}
+
+
+@app.post("/psychometric/candidate/view")
+def psychometric_candidate_view(request: Request, response: Response, credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+    require_psychometric_mode()
+    cap = _psych_candidate_capability(credentials, request)
+    assignment_id, status, version, items, spec = _psych_context(cap)
+    response.headers["Cache-Control"] = "no-store"
+    data = {"assignment_id": str(assignment_id), "status": status, "response_version": version, "source_kind": source_kind(spec["source_version"])}
+    if status == "pending":
+        data["items"] = items
+    return data
+
+
+@app.post("/psychometric/candidate/submit")
+def psychometric_candidate_submit(data: PsychSubmitInput, request: Request, response: Response, credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+    require_psychometric_mode()
+    cap = _psych_candidate_capability(credentials, request)
+    assignment_id, status, version, _, spec = _psych_context(cap)
+    if status == "pending" and version != data.expected_version:
+        raise HTTPException(409, "Assessment changed. Reload before submitting.")
+    try:
+        answers = validate_responses(spec, [x.model_dump(mode="json") for x in data.responses])
+        result = score_responses(spec, answers)
+    except ValueError:
+        raise HTTPException(422, "Assessment responses are invalid or incomplete.") from None
+    raw = assessment_service_rpc("psych_submit", {"p_capability_hash": cap, "p_request_id": str(data.request_id),
+                                  "p_expected_version": data.expected_version, "p_responses": answers, "p_result": result})
+    try:
+        if (not isinstance(raw, dict) or set(raw) != {"id", "status", "response_version"}
+                or UUID(raw["id"]) != assignment_id or raw["status"] != "completed"
+                or type(raw["response_version"]) is not int or raw["response_version"] != data.expected_version + 1):
+            raise ValueError("Invalid response")
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(502, "Assessment submission could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"assignment_id": str(assignment_id), "status": "completed", "response_version": raw["response_version"]}
 
 
 # A shortlist is assembled only by owner/session-checked database functions.

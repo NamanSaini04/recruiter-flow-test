@@ -2,6 +2,7 @@
 // Run with Playwright available to Node and the frontend dev server at TEST_URL.
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
+const { demoLeadership: demoResult } = require("./psychometricFixture.cjs");
 
 const CLIENT = "10000000-0000-4000-8000-000000000001";
 const JOB = "10000000-0000-4000-8000-000000000002";
@@ -10,6 +11,8 @@ const LINK = "10000000-0000-4000-8000-000000000004";
 const OWNER = "10000000-0000-4000-8000-000000000005";
 const ASSESSMENT = "10000000-0000-4000-8000-000000000006";
 const APP2 = "10000000-0000-4000-8000-000000000007";
+const PSY_ID = "10000000-0000-4000-8000-000000000008", PSY_TEMPLATE = "10000000-0000-4000-8000-000000000009";
+const demoAssignment = {id:PSY_ID,status:"completed",candidate_kind:"apply",candidate_id:APP,template_id:PSY_TEMPLATE,template_version:1,template_kind:"leadership",layer:"foundation",response_version:1,link_revision:0,source_kind:"fictional_demo",source_version:"fictional-demo-v1",latest_result:demoResult};
 const questions = [{ competency_name: "Python", question: "Describe a Python project.", evaluation_guidance: "Look for examples." }];
 const framework = { competencies: [
   { name: "Python", description: "Programming", weight: 60 },
@@ -65,6 +68,7 @@ async function main() {
       const first = { id: APP, job_id: JOB, candidate_name: "Demo Candidate", candidate_email: "demo@example.test", status: "Applied", submitted_at: "2026-12-23T10:00:00Z", answers: [{ question_id: 1, answer: "Built a fictional report." }] };
       data = { applications: submitted ? [first, ...(addSecond ? [{ ...first, id: APP2, candidate_name: "Another Candidate", candidate_email: "another@example.test" }] : [])] : [], has_more: false };
     }
+    else if (path === `/clients/${CLIENT}/jobs/${JOB}/psychometric/assignments`) { assert.equal(new URL(request.url()).searchParams.get("candidate_id"),APP); data = { assignments:[demoAssignment] }; }
     else if (path.endsWith(`/${APP2}/review`)) { status = 403; data = { detail: "Denied" }; }
     else if (path.endsWith("/review")) data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
     else if (path.endsWith("/assessment-context")) data = context;
@@ -116,6 +120,12 @@ async function main() {
     await page.getByRole("status").getByText("Loading assessment...").waitFor();
     await page.getByText("Evidence coverage: 60%").waitFor();
     await page.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).first().waitFor();
+    const candidateCard = page.getByRole("group", {name:"Demo Candidate"});
+    const psych = candidateCard.getByRole("region", {name:"Psychometric assessments"});
+    await psych.getByRole("button",{name:"Load psychometric assessments"}).click();
+    await psych.getByText("Fictional demonstration only; not validated; not for hiring.").waitFor();
+    await psych.getByText("Core index: 66.67", {exact:false}).waitFor();
+    assert.equal(await candidateCard.getByText("Score: 80 / 100", {exact:true}).count(),1);
     for (const text of ["Python (60% weight)", "SQL (40% weight)", "Built a fictional report.", "A SQL example", "Overall score: Not available", "AI recommendations require recruiter review."]) {
       assert.ok(await page.getByText(text, { exact: false }).count(), `Missing ${text}`);
     }

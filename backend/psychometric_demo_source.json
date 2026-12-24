@@ -1,0 +1,1089 @@
+{
+  "source": "FICTIONAL DEMONSTRATION ONLY — not an assessment",
+  "source_note": "Invented plumbing fixtures; scores have no validity and must never be used for a hiring decision.",
+  "layers": [
+    {
+      "layer": "foundation",
+      "title": "Fictional demonstration — Foundation",
+      "items": [
+        {
+          "id": "D1-A01",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 1 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 1",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A02",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 2 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 2",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A03",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 3 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 3",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A04",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 4 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 4",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A05",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 5 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 5",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A06",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 6 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 6",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A07",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 7 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 7",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A08",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 8 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 8",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A09",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 9 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 9",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-A10",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 10 for foundation; this is not a candidate assessment.",
+          "dimension": "Demo criterion 10",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D1-B01",
+          "part": "B",
+          "stem": "Fictional demonstration statement 1; do not use as real evidence.",
+          "pattern": "Demo Judge"
+        },
+        {
+          "id": "D1-B02",
+          "part": "B",
+          "stem": "Fictional demonstration statement 2; do not use as real evidence.",
+          "pattern": "Demo pattern 1"
+        },
+        {
+          "id": "D1-B03",
+          "part": "B",
+          "stem": "Fictional demonstration statement 3; do not use as real evidence.",
+          "pattern": "Demo pattern 2"
+        },
+        {
+          "id": "D1-B04",
+          "part": "B",
+          "stem": "Fictional demonstration statement 4; do not use as real evidence.",
+          "pattern": "Demo pattern 3"
+        },
+        {
+          "id": "D1-B05",
+          "part": "B",
+          "stem": "Fictional demonstration statement 5; do not use as real evidence.",
+          "pattern": "Demo pattern 4"
+        },
+        {
+          "id": "D1-B06",
+          "part": "B",
+          "stem": "Fictional demonstration statement 6; do not use as real evidence.",
+          "pattern": "Demo pattern 5"
+        },
+        {
+          "id": "D1-B07",
+          "part": "B",
+          "stem": "Fictional demonstration statement 7; do not use as real evidence.",
+          "pattern": "Demo pattern 6"
+        },
+        {
+          "id": "D1-B08",
+          "part": "B",
+          "stem": "Fictional demonstration statement 8; do not use as real evidence.",
+          "pattern": "Demo pattern 7"
+        },
+        {
+          "id": "D1-B09",
+          "part": "B",
+          "stem": "Fictional demonstration statement 9; do not use as real evidence.",
+          "pattern": "Demo pattern 8"
+        },
+        {
+          "id": "D1-B10",
+          "part": "B",
+          "stem": "Fictional demonstration statement 10; do not use as real evidence.",
+          "pattern": "Demo pattern 9"
+        },
+        {
+          "id": "D1-C01",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 1; enter fictional text only."
+        },
+        {
+          "id": "D1-C02",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 2; enter fictional text only."
+        },
+        {
+          "id": "D1-C03",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 3; enter fictional text only."
+        }
+      ]
+    },
+    {
+      "layer": "management",
+      "title": "Fictional demonstration — Management",
+      "items": [
+        {
+          "id": "D2-A01",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 1 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 1",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A02",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 2 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 2",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A03",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 3 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 3",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A04",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 4 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 4",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A05",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 5 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 5",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A06",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 6 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 6",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A07",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 7 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 7",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A08",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 8 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 8",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A09",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 9 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 9",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-A10",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 10 for management; this is not a candidate assessment.",
+          "dimension": "Demo criterion 10",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D2-B01",
+          "part": "B",
+          "stem": "Fictional demonstration statement 1; do not use as real evidence.",
+          "pattern": "Demo Judge"
+        },
+        {
+          "id": "D2-B02",
+          "part": "B",
+          "stem": "Fictional demonstration statement 2; do not use as real evidence.",
+          "pattern": "Demo pattern 1"
+        },
+        {
+          "id": "D2-B03",
+          "part": "B",
+          "stem": "Fictional demonstration statement 3; do not use as real evidence.",
+          "pattern": "Demo pattern 2"
+        },
+        {
+          "id": "D2-B04",
+          "part": "B",
+          "stem": "Fictional demonstration statement 4; do not use as real evidence.",
+          "pattern": "Demo pattern 3"
+        },
+        {
+          "id": "D2-B05",
+          "part": "B",
+          "stem": "Fictional demonstration statement 5; do not use as real evidence.",
+          "pattern": "Demo pattern 4"
+        },
+        {
+          "id": "D2-B06",
+          "part": "B",
+          "stem": "Fictional demonstration statement 6; do not use as real evidence.",
+          "pattern": "Demo pattern 5"
+        },
+        {
+          "id": "D2-B07",
+          "part": "B",
+          "stem": "Fictional demonstration statement 7; do not use as real evidence.",
+          "pattern": "Demo pattern 6"
+        },
+        {
+          "id": "D2-B08",
+          "part": "B",
+          "stem": "Fictional demonstration statement 8; do not use as real evidence.",
+          "pattern": "Demo pattern 7"
+        },
+        {
+          "id": "D2-B09",
+          "part": "B",
+          "stem": "Fictional demonstration statement 9; do not use as real evidence.",
+          "pattern": "Demo pattern 8"
+        },
+        {
+          "id": "D2-B10",
+          "part": "B",
+          "stem": "Fictional demonstration statement 10; do not use as real evidence.",
+          "pattern": "Demo pattern 9"
+        },
+        {
+          "id": "D2-C01",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 1; enter fictional text only."
+        },
+        {
+          "id": "D2-C02",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 2; enter fictional text only."
+        },
+        {
+          "id": "D2-C03",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 3; enter fictional text only."
+        }
+      ]
+    },
+    {
+      "layer": "executive",
+      "title": "Fictional demonstration — Executive",
+      "items": [
+        {
+          "id": "D3-A01",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 1 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 1",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A02",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 2 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 2",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A03",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 3 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 3",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A04",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 4 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 4",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A05",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 5 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 5",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A06",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 6 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 6",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A07",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 7 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 7",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A08",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 8 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 8",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A09",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 9 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 9",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-A10",
+          "part": "A",
+          "stem": "Fictional demonstration scenario 10 for executive; this is not a candidate assessment.",
+          "dimension": "Demo criterion 10",
+          "options": [
+            {
+              "id": "A",
+              "text": "Demonstration option A.",
+              "score": 1
+            },
+            {
+              "id": "B",
+              "text": "Demonstration option B.",
+              "score": 2
+            },
+            {
+              "id": "C",
+              "text": "Demonstration option C.",
+              "score": 3
+            },
+            {
+              "id": "D",
+              "text": "Demonstration option D.",
+              "score": 4
+            }
+          ]
+        },
+        {
+          "id": "D3-B01",
+          "part": "B",
+          "stem": "Fictional demonstration statement 1; do not use as real evidence.",
+          "pattern": "Demo Judge"
+        },
+        {
+          "id": "D3-B02",
+          "part": "B",
+          "stem": "Fictional demonstration statement 2; do not use as real evidence.",
+          "pattern": "Demo pattern 1"
+        },
+        {
+          "id": "D3-B03",
+          "part": "B",
+          "stem": "Fictional demonstration statement 3; do not use as real evidence.",
+          "pattern": "Demo pattern 2"
+        },
+        {
+          "id": "D3-B04",
+          "part": "B",
+          "stem": "Fictional demonstration statement 4; do not use as real evidence.",
+          "pattern": "Demo pattern 3"
+        },
+        {
+          "id": "D3-B05",
+          "part": "B",
+          "stem": "Fictional demonstration statement 5; do not use as real evidence.",
+          "pattern": "Demo pattern 4"
+        },
+        {
+          "id": "D3-B06",
+          "part": "B",
+          "stem": "Fictional demonstration statement 6; do not use as real evidence.",
+          "pattern": "Demo pattern 5"
+        },
+        {
+          "id": "D3-B07",
+          "part": "B",
+          "stem": "Fictional demonstration statement 7; do not use as real evidence.",
+          "pattern": "Demo pattern 6"
+        },
+        {
+          "id": "D3-B08",
+          "part": "B",
+          "stem": "Fictional demonstration statement 8; do not use as real evidence.",
+          "pattern": "Demo pattern 7"
+        },
+        {
+          "id": "D3-B09",
+          "part": "B",
+          "stem": "Fictional demonstration statement 9; do not use as real evidence.",
+          "pattern": "Demo pattern 8"
+        },
+        {
+          "id": "D3-B10",
+          "part": "B",
+          "stem": "Fictional demonstration statement 10; do not use as real evidence.",
+          "pattern": "Demo pattern 9"
+        },
+        {
+          "id": "D3-C01",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 1; enter fictional text only."
+        },
+        {
+          "id": "D3-C02",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 2; enter fictional text only."
+        },
+        {
+          "id": "D3-C03",
+          "part": "C",
+          "stem": "Fictional demonstration reflection 3; enter fictional text only."
+        }
+      ]
+    }
+  ]
+}
