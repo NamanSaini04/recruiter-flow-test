@@ -76,7 +76,8 @@ from pydantic import AwareDatetime
 from typing import Literal
 from shortlist import (Draft as ShortlistDraft, Release as ShortlistRelease,
                        ShortlistSave, ShortlistReleaseInput, ExportError,
-                       export_pdf, export_xlsx)
+                       export_pdf, export_xlsx, ReleaseItem)
+from shortlist_capture import validate_private_psychometric_version, validate_interview_capture, validate_capture_binding
 
 from candidate_applications import (
     CandidateAnswer,
@@ -162,6 +163,10 @@ class HuntSearchBodyLimitMiddleware:
         is_shortlist_release = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
                                 and ((len(parts) == 7 and parts[5:] == ["shortlist", "releases"]) or
                                      (len(parts) == 8 and parts[5:] == ["shortlist", "releases", "reconcile"])))
+        is_reviewed_release = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
+                               and len(parts) == 8 and parts[5:] == ["shortlist", "releases", "reviewed"])
+        is_shortlist_review = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
+                               and len(parts) == 7 and parts[5:] == ["shortlist", "review"])
         is_bulk_create = (is_post and len(parts) == 6 and parts[1:2] == ["clients"]
                           and parts[3:4] == ["jobs"] and parts[5] == "bulk-assessments")
         is_bulk_cancel = (is_post and len(parts) == 8 and parts[1:2] == ["clients"]
@@ -170,10 +175,10 @@ class HuntSearchBodyLimitMiddleware:
                             or (parts[1:2] == ["clients"] and parts[3:4] == ["jobs"] and parts[5:6] == ["psychometric"])))
         is_interview = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
                         and parts[5:6] == ["interviews"])
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview):
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview):
             await self.app(scope, receive, send)
             return
-        max_bytes = 131072 if is_interview else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric else self.MAX_BYTES
+        max_bytes = 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -676,7 +681,7 @@ def cloud(method, path, token=None, **kwargs):
     if path in {"/rest/v1/rpc/get_shortlist_draft", "/rest/v1/rpc/save_shortlist_draft",
                 "/rest/v1/rpc/release_shortlist", "/rest/v1/rpc/list_shortlist_releases",
                 "/rest/v1/rpc/get_shortlist_release", "/rest/v1/rpc/get_shortlist_history",
-                "/rest/v1/rpc/reconcile_shortlist_release"}:
+                "/rest/v1/rpc/reconcile_shortlist_release", "/rest/v1/rpc/get_shortlist_request_result", "/rest/v1/rpc/shortlist_capture_capabilities"}:
         # PostgREST/JWT authorization failures need not have an application
         # PT code. Preserve their status without exposing upstream details.
         if response.status_code in (401, 403):
@@ -4460,7 +4465,7 @@ def assessment_service_rpc(name, payload):
     except ValueError:
         raise HTTPException(502, "Invalid assessment service response.") from None
     if not upstream.is_success:
-        if (upstream.status_code in (401, 404, 409, 422, 503) or (name.startswith("psych_") and upstream.status_code == 429)) and isinstance(value, dict) and value.get("code") == f"PT{upstream.status_code}":
+        if (upstream.status_code in (401, 404, 409, 422, 503) or (name.startswith(("psych_", "shortlist_")) and upstream.status_code == 429)) and isinstance(value, dict) and value.get("code") == f"PT{upstream.status_code}":
             raise HTTPException(upstream.status_code, "Assessment could not be confirmed. Reload before retrying.")
         raise HTTPException(502, "Assessment could not be confirmed. Reload before retrying.")
     return value
@@ -5385,6 +5390,13 @@ def validate_shortlist_release(raw, client_id, job_id, owner, version=None):
     except (ValidationError, ValueError, TypeError):
         raise HTTPException(502, "Invalid shortlist service response.") from None
     shortlist_hunt_guard(release.items)
+    for item in release.items:
+        if "interviews" in item.model_fields_set:
+            require_interview_mode()
+            require_interview_hunt(item.kind)
+        if "psychometric" in item.model_fields_set:
+            require_psychometric_mode()
+            require_psychometric_hunt(item.kind)
     return release
 
 
@@ -5488,6 +5500,176 @@ def save_shortlist_draft(client_id: UUID, job_id: UUID, data: ShortlistSave, res
         raise HTTPException(502, "Shortlist save could not be confirmed. Reload before retrying.")
     response.headers["Cache-Control"] = "no-store"
     return draft
+
+
+class ShortlistReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(strict=True, ge=0, le=2147483646)
+
+
+class ShortlistReviewedReleaseInput(ShortlistReviewInput):
+    request_id: UUID
+    fingerprint: list[dict] = Field(max_length=25)
+
+    @field_validator("fingerprint")
+    @classmethod
+    def bound_fingerprint(cls, value):
+        if len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 100000:
+            raise ValueError("Review is too large.")
+        return value
+
+
+def _shortlist_review_preview(client_id, job_id, expected_revision, user):
+    # The service RPC returns private template specs and responses solely into
+    # backend memory. They never enter the response, logs, snapshots or exports.
+    require_isolated_recruiter_assessment_access()
+    draft = validate_shortlist_draft(shortlist_rpc("get_shortlist_draft", client_id, job_id, user))
+    if draft.revision != expected_revision or not draft.items:
+        raise HTTPException(409, "Shortlist changed; review and save again.")
+    actor, token = user
+    session = verified_assessment_session_id(actor, token)
+    raw = assessment_service_rpc("shortlist_capture_preflight", {
+        "p_client_id": str(client_id), "p_job_id": str(job_id), "p_actor_id": str(actor),
+        "p_session_id": str(session), "p_expected_revision": expected_revision})
+    try:
+        if (not isinstance(raw, dict) or set(raw) != {"items", "fingerprint", "revision"}
+                or raw["revision"] != expected_revision or not isinstance(raw["items"], list)
+                or not isinstance(raw["fingerprint"], list) or len(raw["items"]) != len(draft.items)
+                or len(raw["fingerprint"]) != len(draft.items)
+                or len(json.dumps(raw["fingerprint"], allow_nan=False).encode("utf-8")) > 100000):
+            raise ValueError("Invalid capture response.")
+        items = []
+        fingerprints = []
+        for source, saved, fingerprint in zip(raw["items"], draft.items, raw["fingerprint"]):
+            if (not isinstance(source, dict) or set(source) != {"kind", "id", "label", "note", "assessment", "interviews", "psychometric"}
+                    or source["kind"] != saved.kind or UUID(str(source["id"])) != saved.id
+                    or not isinstance(fingerprint, dict) or fingerprint.get("kind") != saved.kind
+                    or UUID(str(fingerprint.get("id"))) != saved.id):
+                raise ValueError("Invalid capture scope.")
+            if source["label"] != saved.label or source["note"] != saved.note:
+                raise HTTPException(409, "Candidate records changed; review again.")
+            item = {"kind": saved.kind, "id": str(saved.id), "label": saved.label, "note": saved.note,
+                    "assessment": source["assessment"]}
+            if source["interviews"] is not None:
+                require_interview_mode()
+                require_interview_hunt(saved.kind)
+                if not isinstance(source["interviews"], list) or len(source["interviews"]) > 25:
+                    raise ValueError("Invalid interview capture.")
+                item["interviews"] = [validate_interview_capture(value, owner_id=actor, candidate_kind=saved.kind,
+                    candidate_id=saved.id).model_dump(mode="json") for value in source["interviews"]]
+            if source["psychometric"] is not None:
+                require_psychometric_mode()
+                require_psychometric_hunt(saved.kind)
+                if not isinstance(source["psychometric"], list) or len(source["psychometric"]) > 25:
+                    raise ValueError("Invalid psychometric capture.")
+                item["psychometric"] = [validate_private_psychometric_version(value, client_id=client_id,
+                    job_id=job_id, owner_id=actor, candidate_kind=saved.kind, candidate_id=saved.id)
+                    for value in source["psychometric"]]
+            captured_item = ReleaseItem.model_validate(item)
+            items.append(captured_item)
+            fingerprints.append(validate_capture_binding(fingerprint, captured_item, client_id=client_id,
+                job_id=job_id, owner_id=actor))
+        # This synthetic header deliberately uses maximal-length numeric/time
+        # fields for conservative offline export checks. A final metadata-only
+        # boundary can still change PDF pagination; export may report an error.
+        preview = ShortlistRelease.model_validate({"client_id": client_id, "job_id": job_id,
+            "version": 2147483647, "release_id": str(uuid4()), "released_at": "9999-12-31T23:59:59.999999Z",
+            "released_by": str(actor), "draft_revision": expected_revision, "note": draft.note, "items": items})
+        if not _shortlist_export_capacity.acquire(blocking=False):
+            raise HTTPException(429, "Shortlist export capacity is busy. Try again later.")
+        try:
+            export_pdf(preview)
+            export_xlsx(preview)
+        finally:
+            _shortlist_export_capacity.release()
+    except ExportError as exc:
+        raise HTTPException(exc.status, "Shortlist preview cannot be exported in both formats. Review the selected content.") from None
+    except (ValidationError, ValueError, TypeError, KeyError, AttributeError):
+        raise HTTPException(502, "Shortlist review could not be confirmed.") from None
+    return {"revision": expected_revision, "items": [x.model_dump(mode="json") for x in items],
+            "fingerprint": fingerprints}, session
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/shortlist/capabilities")
+def shortlist_capture_capabilities(client_id: UUID, job_id: UUID, response: Response, user=Depends(identity)):
+    # A coarse owner/session-scoped gate read does not inspect candidates or
+    # reveal whether any protected records exist. 503 is never treated as a
+    # signal that the caller may silently choose the legacy path.
+    value = shortlist_rpc("shortlist_capture_capabilities", client_id, job_id, user)
+    if (not isinstance(value, dict) or set(value) != {"interview_enabled", "psychometric_enabled"}
+            or type(value["interview_enabled"]) is not bool or type(value["psychometric_enabled"]) is not bool):
+        raise HTTPException(502, "Shortlist capabilities could not be confirmed.")
+    if not value["interview_enabled"] and not value["psychometric_enabled"]:
+        mode = "legacy"
+    else:
+        try:
+            require_isolated_recruiter_assessment_access()
+            if value["interview_enabled"]:
+                require_interview_mode()
+            if value["psychometric_enabled"]:
+                require_psychometric_mode()
+            candidate_service_headers()
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            mode = "unavailable"
+        else:
+            mode = "enhanced"
+    response.headers["Cache-Control"] = "no-store"
+    return {"review_mode": mode}
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/shortlist/review")
+def review_shortlist_capture(client_id: UUID, job_id: UUID, data: ShortlistReviewInput,
+                             response: Response, user=Depends(identity)):
+    result, _ = _shortlist_review_preview(client_id, job_id, data.expected_revision, user)
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/shortlist/releases/reviewed")
+def release_reviewed_shortlist(client_id: UUID, job_id: UUID, data: ShortlistReviewedReleaseInput,
+                               response: Response, user=Depends(identity)):
+    # Read-only lookup allows an exact same-ID retry to return its frozen
+    # release even when the live draft or source records changed afterward.
+    prior = shortlist_rpc("get_shortlist_request_result", client_id, job_id, user, {
+        "p_expected_revision": data.expected_revision, "p_request_id": str(data.request_id)})
+    if isinstance(prior, dict) and prior.get("state") == "completed":
+        try:
+            if set(prior) != {"state", "revision", "release", "fingerprint"}:
+                raise ValueError("Invalid release state.")
+            if (json.dumps(prior["fingerprint"], sort_keys=True, allow_nan=False, separators=(",", ":"))
+                    != json.dumps(data.fingerprint, sort_keys=True, allow_nan=False, separators=(",", ":"))):
+                raise HTTPException(409, "Review request differs from the released version.")
+            receipt = ShortlistReceipt.model_validate({"revision": prior["revision"], "release": prior["release"]})
+            saved = validate_shortlist_release(receipt.release.model_dump(mode="json"), client_id, job_id, user[0])
+            if (saved.release_id != data.request_id or saved.draft_revision != data.expected_revision
+                    or receipt.revision != data.expected_revision + 1):
+                raise ValueError("Invalid release state.")
+        except (ValidationError, ValueError, TypeError):
+            raise HTTPException(502, "Release status could not be confirmed.") from None
+        response.headers["Cache-Control"] = "no-store"
+        return receipt
+    if prior != {"state": "not_found"}:
+        raise HTTPException(502, "Release status could not be confirmed.")
+    preview, session = _shortlist_review_preview(client_id, job_id, data.expected_revision, user)
+    if (json.dumps(preview["fingerprint"], sort_keys=True, allow_nan=False, separators=(",", ":"))
+            != json.dumps(data.fingerprint, sort_keys=True, allow_nan=False, separators=(",", ":"))):
+        raise HTTPException(409, "Candidate records changed; review again.")
+    actor, _ = user
+    attestation = assessment_service_rpc("shortlist_attest_capture", {
+        "p_client_id": str(client_id), "p_job_id": str(job_id), "p_actor_id": str(actor),
+        "p_session_id": str(session), "p_request_id": str(data.request_id),
+        "p_expected_revision": data.expected_revision, "p_fingerprint": preview["fingerprint"]})
+    if attestation != {"request_id": str(data.request_id), "revision": data.expected_revision}:
+        raise HTTPException(502, "Shortlist review could not be confirmed.")
+    # The DB checks the attestation and all source versions again while holding
+    # candidate locks, before it atomically writes a release and audit event.
+    receipt = release_shortlist(client_id, job_id, ShortlistReleaseInput(expected_revision=data.expected_revision,
+        request_id=data.request_id), response, user)
+    if ([item.model_dump(mode="json") for item in receipt.release.items] != preview["items"]):
+        raise HTTPException(502, "Released shortlist could not be confirmed. Reconcile this request before retrying.")
+    return receipt
 
 
 @app.post("/clients/{client_id}/jobs/{job_id}/shortlist/releases")

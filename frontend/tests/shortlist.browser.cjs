@@ -6,18 +6,22 @@ const framework = { competencies: [{ name: "Python", description: "Programming",
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }] };
 const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", submitted_at: "2026-12-23T10:00:00Z", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
 const hunt = { id: HUNT, job_id: JOB, source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Unverified profile title", source_provider: "recruiter_submitted", status: "Hunted", linked_application_id: null, link_revision: 0, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" };
-const captured = { model_id: "fictional-mock-only", assessment_id: AID, competency_revision: 1, framework, assessment_result: { competencies: [{ competency_name: "Python", score: 80, rationale: "Fictional rationale", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] }] }, overall_score: 80, coverage: 100, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], adjusted_overall_score: 75, adjusted_coverage: 100 };
+const captured = { model_id: "fictional-mock-only", assessment_id: AID, competency_revision: 1, framework, assessment_result: { competencies: [{ competency_name: "Python", score: 80, rationale: "Fictional rationale", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] }] }, overall_score: 80, coverage: 100, overrides: [{ competency_name: "Python", score: 75, event_id: 1, reason:"Fictional review rationale", actor_id:OWNER, created_at:"2026-12-23T10:00:00Z" }], adjusted_overall_score: 75, adjusted_coverage: 100 };
 const huntCaptured = { assessment_id: HID, competency_revision: 1, framework, assessment_result: { competencies: [{ competency_name: "Python", score: 60, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: "Built a fictional Python service." }], missing_evidence: [] }] }, overall_score: 60, coverage: 100, overrides: [{ competency_name: "Python", score: 65, event_id: 2 }], adjusted_overall_score: 65, adjusted_coverage: 100 };
 const label = item => item.kind === "hunt" ? hunt.source_title : apply(item.id).candidate_name;
+const INTERVIEW = "10000000-0000-4000-8000-000000000009", QUESTION = "10000000-0000-4000-8000-000000000010", ASSIGNMENT = "10000000-0000-4000-8000-000000000011", TEMPLATE = "10000000-0000-4000-8000-000000000012";
+const interview = revision => ({id:INTERVIEW,candidate_kind:"apply",candidate_id:APP,status:"completed",revision,scheduled_at:"2026-12-29T10:00:00Z",duration_minutes:60,interviewer_name:"Fictional interviewer",notes:`Fictional interview notes version ${revision}`,questions:[{id:QUESTION,competency_name:"Python",question:"Describe a fictional project."}],answers:[{question_id:QUESTION,answer:"A fictional answer"}],evaluations:[{competency_name:"Python",rating:70,evidence:`Fictional interview evidence version ${revision}`,note:"Fictional note"}],framework_revision:1,framework,framework_approved_by:OWNER,framework_approved_at:"2026-12-23T10:00:00Z",created_by:OWNER,created_at:"2026-12-23T10:00:00Z",updated_by:OWNER,updated_at:"2026-12-23T10:00:00Z"});
+const psych = {assignment_id:ASSIGNMENT,candidate_kind:"apply",candidate_id:APP,template_id:TEMPLATE,template_version:1,template_kind:"leadership",layer:"foundation",source_version:"fictional-demo-v1",source_kind:"fictional_demo",response_version:1,link_revision:0,status:"completed",submitted_at:"2026-12-23T10:00:00Z",result:{schema_version:1,source:"Fictional source",source_version:"fictional-demo-v1",layer:"foundation",validity:"Fictional demonstration only; not validated; not for hiring",leadership:{raw_score:30,core_index:66.67,comparison_index:6.67,band:"Solid",dimensions:Array.from({length:10},(_,i)=>({item_id:`fictional-${i}`,dimension:`Fictional dimension ${i}`,score:3}))},saboteur:null},validation_version:1};
 async function main() {
   const url = new URL(process.env.TEST_URL || "http://127.0.0.1:13041");
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage({ acceptDownloads: true }); page.setDefaultTimeout(12000);
-  let mode = "ok", draft = { revision: 0, note: "", items: [] }, releases = [], events = [], cancelled = new Set(), exportPaths = [], held, releaseHeld, markHeld;
+  let mode = "ok", draft = { revision: 0, note: "", items: [] }, releases = [], events = [], cancelled = new Set(), exportPaths = [], held, releaseHeld, markHeld, interviewVersion = 2, reviewed = null, reviewMode = "enhanced";
   function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
   const root = `/clients/${CLIENT}/jobs/${JOB}`, base = root + "/shortlist";
   const withLabels = d => ({ ...d, items: d.items.map(item => ({ ...item, label: label(item) })) });
+  const preview = () => ({revision:draft.revision,fingerprint:draft.items.map(item=>({kind:item.kind,id:item.id,interview_version:item.id===APP?interviewVersion:null})),items:draft.items.map(item => ({ ...item, label:label(item), assessment:item.id===APP?structuredClone(captured):item.id===HUNT?structuredClone(huntCaptured):null, ...(item.id===APP?{interviews:[interview(interviewVersion)],psychometric:[structuredClone(psych)]}:item.id===HUNT?{interviews:[],psychometric:[]}:{} ) }))});
   await page.route("**/*", route => { const req = route.request(); return new URL(req.url()).origin === url.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort(); });
   await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//, async route => {
     const req = route.request(), parsed = new URL(req.url()), path = parsed.pathname, method = req.method();
@@ -30,22 +34,39 @@ async function main() {
     else if (path === root + "/applications") data = { applications: [apply(APP), apply(APP2)], has_more: false };
     else if (path === root + "/hunt/candidates") { if (mode === "source-denied") { status = 403; data = { detail: "Denied" }; } else data = { candidates: [hunt], has_more: false }; }
     else if (path === root + `/applications/${APP}/review` && mode === "held-nested-401") { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); status = 401; data = { detail: "Expired" }; }
+    else if (path === base + "/capabilities" && method === "GET") { if (typeof mode === "number") { status = mode; data = {detail:"Unavailable"}; } else data = {review_mode:reviewMode}; }
     else if (path === base + "/draft" && method === "GET") { if (typeof mode === "number") { status = mode; data = { detail: "Unavailable" }; } else data = withLabels(draft); }
     else if (path === base + "/draft" && method === "PUT") {
       const body = req.postDataJSON(); assert.deepEqual(Object.keys(body).sort(), ["expected_revision", "items", "note"]); assert.ok(body.items.every(item => Object.keys(item).sort().join(",") === "id,kind,note"));
       if (mode === "held-save") { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); mode = "ok"; }
       if (mode === "save-conflict" || body.expected_revision !== draft.revision) { status = 409; data = { detail: "Changed" }; mode = "ok"; }
       else { draft = { revision: draft.revision + 1, note: body.note, items: body.items }; data = withLabels(draft); events.push({ id: events.length + 1, action: "draft_saved", actor_id: OWNER, created_at: "2026-12-23T10:00:00Z", revision: draft.revision, version: null, details: { added: body.items.map(({kind,id})=>({kind,id})), removed: [], item_notes_changed: [], shortlist_note_changed: true } }); }
-    } else if (path === base + "/releases" && method === "POST") {
+    } else if (path === base + "/review" && method === "POST") {
+      const body = req.postDataJSON(); assert.deepEqual(Object.keys(body), ["expected_revision"]);
+      if (mode === "review-unavailable") { status = 503; data = {detail:"Unavailable"}; }
+      else if (mode === "review-invalid") { status = 422; data = {detail:"Cannot export"}; }
+      else if (mode === "review-large") { status = 413; data = {detail:"Too large"}; }
+      else if (body.expected_revision !== draft.revision) { status = 409; data = {detail:"Changed"}; }
+      else { reviewed = preview(); data = structuredClone(reviewed); }
+    } else if (path === base + "/releases/reviewed" && method === "POST") {
       const body = req.postDataJSON();
+      assert.deepEqual(body.fingerprint, reviewed.fingerprint);
       const existing = releases.find(x => x.release_id === body.request_id);
       if (existing) data = { revision: draft.revision, release: existing };
       else if (mode === "stale-release" || cancelled.has(body.request_id) || body.expected_revision !== draft.revision) { status = 409; data = { detail: "Changed" }; mode = "ok"; }
       else {
-        const snapshot = { client_id: CLIENT, job_id: JOB, version: releases.length + 1, release_id: body.request_id, released_by: OWNER, released_at: "2026-12-23T10:00:00Z", draft_revision: draft.revision, note: draft.note, items: draft.items.map(item => ({ ...item, label: label(item), assessment: item.id === APP ? structuredClone(captured) : item.id === HUNT ? structuredClone(huntCaptured) : null })) };
+        const snapshot = { client_id: CLIENT, job_id: JOB, version: releases.length + 1, release_id: body.request_id, released_by: OWNER, released_at: "2026-12-23T10:00:00Z", draft_revision: draft.revision, note: draft.note, items: structuredClone(reviewed.items) };
         releases.push(snapshot); draft = { ...draft, revision: draft.revision + 1 }; data = { revision: draft.revision, release: snapshot };
         events.push({ id: events.length + 1, action: "released", actor_id: OWNER, created_at: snapshot.released_at, revision: draft.revision, version: snapshot.version, details: {} });
         if (mode === "ambiguous-release") { mode = "ok"; return route.abort(); }
+      }
+    } else if (path === base + "/releases" && method === "POST") {
+      const body = req.postDataJSON(); assert.deepEqual(Object.keys(body).sort(),["expected_revision","request_id"]);
+      if (reviewMode !== "legacy" || body.expected_revision !== draft.revision) {status=409;data={detail:"Changed"};}
+      else {
+        const items=draft.items.map(item=>({...item,label:label(item),assessment:item.id===APP?structuredClone(captured):item.id===HUNT?structuredClone(huntCaptured):null}));
+        const snapshot={client_id:CLIENT,job_id:JOB,version:releases.length+1,release_id:body.request_id,released_by:OWNER,released_at:"2026-12-23T10:00:00Z",draft_revision:draft.revision,note:draft.note,items};
+        releases.push(snapshot);draft={...draft,revision:draft.revision+1};data={revision:draft.revision,release:snapshot};
       }
     } else if (path === base + "/releases/reconcile" && method === "POST") {
       const body = req.postDataJSON(), existing = releases.find(x => x.release_id === body.request_id);
@@ -87,18 +108,39 @@ async function main() {
     await panel.getByRole("group", { name: "APPLY: Fictional Applicant 5" }).getByLabel("Recruiter note").fill("Fictional recruiter note");
     await panel.getByRole("button", { name: "Save shortlist draft" }).click();
     await panel.getByText("Shortlist draft saved.", { exact: false }).waitFor();
-    await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    for (const bad of ["review-invalid", "review-large"]) {
+      mode=bad; await panel.getByRole("button", {name:"Review evidence for release"}).click();
+      await panel.getByText("The selected evidence cannot be prepared", {exact:false}).waitFor();
+      assert.equal(await panel.getByRole("button", {name:"Release shortlist",exact:true}).isDisabled(),true);
+    }
+    // A service failure cannot be interpreted as permission to use legacy mode.
+    mode="review-unavailable"; await panel.getByRole("button", { name: "Review evidence for release" }).click();
+    await panel.getByText("Shortlist service is unavailable", {exact:false}).waitFor();
+    assert.equal(await panel.getByRole("checkbox", {name:"I choose to release this legacy shortlist",exact:false}).count(),0);
+    mode="ok"; await panel.getByRole("button", {name:"Load shortlist draft"}).click();
+    await panel.getByRole("button", { name: "Review evidence for release" }).click();
+    await panel.getByLabel("Evidence review before release").getByText("Fictional interview evidence version 2", {exact:false}).waitFor();
+    await panel.getByRole("checkbox", { name: "I reviewed this exact evidence", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
     await panel.getByText("Shortlist version 1 released.", { exact: false }).waitFor();
+    interviewVersion = 3;
     await panel.getByLabel("Shortlist notes").fill("Second fictional release"); await panel.getByRole("button", { name: "Save shortlist draft" }).click();
-    await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    await panel.getByRole("button", { name: "Review evidence for release" }).click();
+    await panel.getByLabel("Evidence review before release").getByText("Fictional interview evidence version 3", {exact:false}).waitFor();
+    await panel.getByRole("checkbox", { name: "I reviewed this exact evidence", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
     await panel.getByText("Shortlist version 2 released.", { exact: false }).waitFor();
     await panel.getByRole("button", { name: "Load released versions" }).click(); await panel.getByRole("button", { name: "View version 1", exact: false }).click();
     const snapshot = panel.getByLabel("Released shortlist snapshot");
     await snapshot.getByText("Shortlist notes: First fictional release").waitFor(); await snapshot.getByText("Recruiter note: Fictional recruiter note").waitFor();
     await snapshot.getByText("Original AI score: 80 / 100.", { exact: false }).waitFor();
     await snapshot.getByText("Recruiter-adjusted score: 75 / 100", { exact: false }).waitFor();
+    await snapshot.getByText("Override reason: Fictional review rationale", {exact:false}).waitFor();
+    await snapshot.getByText("Override reason and attribution were not captured", {exact:false}).waitFor();
     await snapshot.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
     await snapshot.getByText("Original AI score: 60 / 100.", { exact: false }).waitFor();
+    await snapshot.getByText("Fictional interview evidence version 2", {exact:false}).waitFor();
+    assert.equal(await snapshot.getByText("Fictional interview evidence version 3", {exact:false}).count(),0);
+    await snapshot.getByText("response version 1", {exact:false}).waitFor();
+    await snapshot.getByText("Psychometric results were not captured.").waitFor();
     for (const [button, extension] of [["Download this version as PDF", "pdf"], ["Download this version as Excel", "xlsx"]]) {
       const waiting = page.waitForEvent("download"); await snapshot.getByRole("button", { name: button }).click(); const result = await waiting; assert.equal(result.suggestedFilename(), `shortlist-v1.${extension}`);
     }
@@ -107,15 +149,37 @@ async function main() {
     mode = "export-413"; await snapshot.getByRole("button", { name: "Download this version as Excel" }).click(); await panel.getByText("This released snapshot is too large", { exact: false }).waitFor();
     mode = "export-429"; await snapshot.getByRole("button", { name: "Download this version as PDF" }).click(); await panel.getByText("Export capacity is busy", { exact: false }).waitFor(); mode = "ok";
     await panel.getByRole("button", { name: "Load shortlist audit history" }).click(); await panel.getByText("Draft saved", { exact: false }).first().waitFor();
-    mode = "stale-release"; await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
-    await panel.getByText("Release was not confirmed.", { exact: false }).waitFor(); mode = "reconcile-full"; await panel.getByRole("button", { name: "Resolve unconfirmed release" }).click();
+    mode = "stale-release"; await panel.getByRole("button", { name: "Review evidence for release" }).click(); await panel.getByRole("checkbox", { name: "I reviewed this exact evidence", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    await panel.getByText("Release was not confirmed.", { exact: false }).waitFor();
+    // Only an opaque ID and revision survive a reload. Without the reviewed
+    // fingerprint, the UI must resolve the pending request, never redispatch it.
+    await page.reload({waitUntil:"domcontentloaded"}); await page.getByText("View requisition details").click();
+    await panel.getByRole("button", {name:"Load shortlist draft"}).click();
+    await panel.getByText("The original release context is no longer in memory", {exact:false}).waitFor();
+    assert.equal(await panel.getByRole("button", {name:"Retry unconfirmed release"}).isDisabled(),true);
+    const recoveryValues = await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith("shortlist-release:v1:")));
+    assert.equal(recoveryValues.length,1); assert.deepEqual(Object.keys(JSON.parse(recoveryValues[0][1])).sort(), ["id","revision"]);
+    mode = "reconcile-full"; await panel.getByRole("button", { name: "Resolve unconfirmed release" }).click();
     await panel.getByText("Release reconciliation capacity is unavailable.", { exact: false }).waitFor(); mode = "ok"; await panel.getByRole("button", { name: "Resolve unconfirmed release" }).click();
     await panel.getByText("The prior release request was cancelled", { exact: false }).waitFor();
     await panel.getByRole("button", { name: "Load shortlist audit history" }).click(); await panel.getByText("Cancelled release request", { exact: false }).waitFor();
-    await panel.getByRole("button", { name: "I reviewed the assessments; refresh draft bindings" }).click();
-    await panel.getByRole("checkbox", { name: "I reviewed this draft", exact: false }).check(); mode = "ambiguous-release"; await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
+    await panel.getByRole("button", { name: "Review evidence for release" }).click();
+    await panel.getByRole("checkbox", { name: "I reviewed this exact evidence", exact: false }).check(); mode = "ambiguous-release"; await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
     await panel.getByText("Release could not be confirmed.", { exact: false }).waitFor(); await panel.getByRole("button", { name: "Resolve unconfirmed release" }).click();
     await panel.getByText("Previously requested shortlist version 3 was released.", { exact: false }).waitFor();
+    // The server must explicitly report legacy mode. It is separately
+    // disclosed, and the release contains no interview or psychometric data.
+    reviewMode="legacy"; await panel.getByRole("button", {name:"Refresh shortlist draft"}).click();
+    await panel.getByText("Legacy release captures the saved AI assessment", {exact:false}).waitFor();
+    assert.equal(await panel.getByRole("button", {name:"Review evidence for release"}).count(),0);
+    await panel.getByRole("checkbox", {name:"I choose to release this legacy shortlist",exact:false}).check();
+    await panel.getByRole("button", {name:"Release shortlist",exact:true}).click();
+    await panel.getByText("Shortlist version 4 released.",{exact:false}).waitFor();
+    await panel.getByLabel("Released shortlist snapshot").getByText("Interview records were not captured.").first().waitFor();
+    reviewMode="unavailable"; await panel.getByRole("button", {name:"Refresh shortlist draft"}).click();
+    await panel.getByText("Shortlist release is unavailable.",{exact:false}).waitFor();
+    assert.equal(await panel.getByRole("button", {name:"Release shortlist",exact:true}).isDisabled(),true);
+    reviewMode="enhanced"; await panel.getByRole("button", {name:"Refresh shortlist draft"}).click();
     mode = 503; await panel.getByRole("button", { name: "Refresh shortlist draft" }).click(); await panel.getByText("Shortlist service is unavailable", { exact: false }).waitFor(); assert.equal(await panel.getByLabel("Released shortlist snapshot").count(), 0);
     mode = "ok"; await panel.getByRole("button", { name: "Load shortlist draft" }).click(); await panel.getByText("Editable draft", { exact: false }).waitFor();
     mode = "save-conflict"; await panel.getByLabel("Shortlist notes").fill("Conflicting note"); await panel.getByRole("button", { name: "Save shortlist draft" }).click(); await panel.getByText("The draft or assessment changed.", { exact: false }).waitFor();
@@ -167,11 +231,14 @@ async function main() {
       await candidateComparison.getByLabel("Fictional Applicant 6").check();
       await candidateComparison.getByRole("button", { name: "Select these for shortlist draft" }).click();
       await area.getByRole("button", { name: "Load shortlist draft" }).click(); await area.getByText("Editable draft", { exact: false }).waitFor();
+      await area.getByRole("button", { name: "Review evidence for release" }).click();
+      await area.getByLabel("Evidence review before release").waitFor();
       mode = status; await area.getByRole("button", { name: "Refresh shortlist draft" }).click();
       if (status === 401) await page.waitForURL(/\/login(?:\?|$)/);
       else {
         await area.getByText("Shortlist access is unavailable.", { exact: false }).waitFor();
         assert.equal(await area.getByText("Editable draft", { exact: false }).count(), 0);
+        assert.equal(await area.getByLabel("Evidence review before release").count(), 0);
         assert.equal(await page.getByRole("group", { name: "Fictional Applicant 5" }).count(), 0);
         assert.equal(await page.getByRole("group", { name: "Saved profile" }).count(), 0);
         assert.equal(await candidateComparison.getByLabel("Selected candidates").count(), 0);

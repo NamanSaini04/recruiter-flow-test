@@ -19,6 +19,8 @@ from reportlab.lib.pagesizes import A4
 from candidate_assessment import calculate_framework_score
 from candidate_assessment_result import CandidateAssessmentResult, validate_assessment_for_framework
 from competency_framework import CompetencyFramework
+from interviews import InterviewRecord
+from shortlist_capture import CapturedPsychometric
 
 MAX_EXPORT_BYTES = 5 * 1024 * 1024
 MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
@@ -85,6 +87,35 @@ class Override(BaseModel):
     competency_name: str = Field(strict=True, min_length=1, max_length=120)
     score: int = Field(strict=True, ge=0, le=100)
     event_id: int = Field(strict=True, ge=1, le=9007199254740991)
+    # Older immutable releases contain only event ID and score. Their shape
+    # stays unchanged rather than inventing an actor or rationale.
+    reason: str | None = Field(default=None, strict=True, min_length=1, max_length=1000)
+    actor_id: UUID | None = None
+    created_at: AwareDatetime | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def complete_provenance(cls, value):
+        if isinstance(value, dict):
+            present = [key in value for key in ("reason", "actor_id", "created_at")]
+            if any(present) and (not all(present) or any(value[key] is None for key in ("reason", "actor_id", "created_at"))):
+                raise ValueError("Incomplete override provenance.")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def valid_reason(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("An override reason must be visible.")
+        return valid_note(value) if value is not None else value
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_shape(self, handler):
+        data = handler(self)
+        for key in ("reason", "actor_id", "created_at"):
+            if key not in self.model_fields_set:
+                data.pop(key, None)
+        return data
 
 
 class SnapshotAssessment(BaseModel):
@@ -127,11 +158,35 @@ class SnapshotAssessment(BaseModel):
 
 class ReleaseItem(DraftItem):
     assessment: SnapshotAssessment | None
+    interviews: list[InterviewRecord] | None = Field(default=None, max_length=25)
+    psychometric: list[CapturedPsychometric] | None = Field(default=None, max_length=25)
+
+    @model_validator(mode="before")
+    @classmethod
+    def captured_lists_are_not_null(cls, value):
+        if isinstance(value, dict) and any(key in value and value[key] is None for key in ("interviews", "psychometric")):
+            raise ValueError("Captured evidence must be a list.")
+        return value
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_shape(self, handler):
+        data = handler(self)
+        for key in ("interviews", "psychometric"):
+            if key not in self.model_fields_set:
+                data.pop(key, None)
+        return data
 
     @model_validator(mode="after")
     def check_assessment(self):
         if self.assessment:
             self.assessment.validate_for_kind(self.kind)
+        for rows in [*(self.interviews or []), *(self.psychometric or [])]:
+            if rows.candidate_kind != self.kind or rows.candidate_id != self.id:
+                raise ValueError("Captured evidence does not belong to the candidate.")
+        if len({x.id for x in self.interviews or []}) != len(self.interviews or []):
+            raise ValueError("Duplicate captured interview.")
+        if len({x.assignment_id for x in self.psychometric or []}) != len(self.psychometric or []):
+            raise ValueError("Duplicate captured assessment.")
         return self
 
 
@@ -152,6 +207,10 @@ class Release(BaseModel):
     def validate_unique(self):
         if len({(item.kind, item.id) for item in self.items}) != len(self.items):
             raise ValueError("Duplicate candidate.")
+        for item in self.items:
+            if any(record.created_by != self.released_by or record.updated_by != self.released_by
+                   or record.framework_approved_by != self.released_by for record in item.interviews or []):
+                raise ValueError("Invalid captured interview attribution.")
         if len(json.dumps(self.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")) > MAX_SNAPSHOT_BYTES:
             raise ValueError("Snapshot exceeds export limit.")
         return self
@@ -176,38 +235,116 @@ def _rows(release: Release):
     for item in release.items:
         rows.extend([("Candidate source", "APPLY" if item.kind == "apply" else "HUNT (title unverified)"),
                      ("Candidate ID", str(item.id)), ("Candidate label", item.label), ("Candidate note", item.note)])
-        assessment = item.assessment
-        if assessment is None:
-            rows.append(("Assessment", "No saved assessment. Scores and evidence unavailable."))
-            continue
-        rows.extend([("Assessment ID", str(assessment.assessment_id)),
-                     ("Assessment model", assessment.model_id if assessment.model_id is not None else "Not recorded in this release"),
-                     ("Assessment provenance", "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT" if assessment.model_id == "fictional-mock-only" else "Review source and evidence"),
-                     ("Captured framework revision", str(assessment.competency_revision)),
-                     ("Original AI overall score", _value(assessment.overall_score)),
-                     ("Original AI coverage", str(assessment.coverage)),
-                     ("Recruiter-adjusted overall score", _value(assessment.adjusted_overall_score)),
-                     ("Recruiter-adjusted coverage", str(assessment.adjusted_coverage))])
-        overrides = {entry.competency_name: entry for entry in assessment.overrides}
-        entries = {entry.competency_name: entry for entry in assessment.assessment_result.competencies}
-        for competency in assessment.framework.competencies:
-            result = entries[competency.name]
-            override = overrides.get(competency.name)
-            rows.extend([("Competency", competency.name), ("Definition", competency.description),
-                         ("Captured weight", str(competency.weight)), ("Original AI score", _value(result.score)),
-                         ("Recruiter-adjusted score", _value(override.score if override else result.score)),
-                         ("Manual override event", str(override.event_id) if override else "None"),
-                         ("AI rationale", result.rationale)])
-            if not result.evidence:
-                rows.append(("Evidence", "None supplied"))
-            for evidence in result.evidence:
-                source = {"cv": "Submitted CV", "screening": f"Screening answer {evidence.question_id}",
-                          "recruiter_submitted_unverified": "Recruiter-submitted evidence (unverified)"}[evidence.source]
-                rows.extend([("Evidence source", source), ("Evidence quote", evidence.quote)])
-            if not result.missing_evidence:
-                rows.append(("Missing information", "None reported"))
-            for missing in result.missing_evidence:
-                rows.append(("Missing information", missing))
+        rows.extend(_assessment_rows(item.assessment))
+        rows.extend(_interview_rows(item.interviews))
+        rows.extend(_psychometric_rows(item.psychometric))
+    return rows
+
+
+
+def _assessment_rows(assessment):
+    rows = []
+    if assessment is None:
+        rows.append(("Assessment", "No saved assessment. Scores and evidence unavailable."))
+        return rows
+    rows.extend([("Assessment ID", str(assessment.assessment_id)),
+                 ("Assessment model", assessment.model_id if assessment.model_id is not None else "Not recorded in this release"),
+                 ("Assessment provenance", "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT" if assessment.model_id == "fictional-mock-only" else "Review source and evidence"),
+                 ("Captured framework revision", str(assessment.competency_revision)),
+                 ("Original AI overall score", _value(assessment.overall_score)),
+                 ("Original AI coverage", str(assessment.coverage)),
+                 ("Recruiter-adjusted overall score", _value(assessment.adjusted_overall_score)),
+                 ("Recruiter-adjusted coverage", str(assessment.adjusted_coverage))])
+    overrides = {entry.competency_name: entry for entry in assessment.overrides}
+    entries = {entry.competency_name: entry for entry in assessment.assessment_result.competencies}
+    for competency in assessment.framework.competencies:
+        result = entries[competency.name]
+        override = overrides.get(competency.name)
+        rows.extend([("Competency", competency.name), ("Definition", competency.description),
+                     ("Captured weight", str(competency.weight)), ("Original AI score", _value(result.score)),
+                     ("Recruiter-adjusted score", _value(override.score if override else result.score)),
+                     ("Manual override event", str(override.event_id) if override else "None"),
+                     ("Manual override reason", override.reason if override and override.reason is not None else "Not captured" if override else "None"),
+                     ("Manual override actor", str(override.actor_id) if override and override.actor_id else "Not captured" if override else "None"),
+                     ("Manual override recorded at", override.created_at.isoformat() if override and override.created_at else "Not captured" if override else "None"),
+                     ("AI rationale", result.rationale)])
+        if not result.evidence:
+            rows.append(("Evidence", "None supplied"))
+        for evidence in result.evidence:
+            source = {"cv": "Submitted CV", "screening": f"Screening answer {evidence.question_id}",
+                      "recruiter_submitted_unverified": "Recruiter-submitted evidence (unverified)"}[evidence.source]
+            rows.extend([("Evidence source", source), ("Evidence quote", evidence.quote)])
+        if not result.missing_evidence:
+            rows.append(("Missing information", "None reported"))
+        for missing in result.missing_evidence:
+            rows.append(("Missing information", missing))
+    return rows
+
+
+def _interview_rows(interviews):
+    if interviews is None:
+        return [("Interview records", "Not captured in this release.")]
+    if not interviews:
+        return [("Interview records", "No records captured.")]
+    rows = [("Interview evaluation notice", "Human-entered ratings are not validated and are separate from AI scores; interviewer identity and evidence are not independently verified.")]
+    for record in interviews:
+        rows.extend([("Interview ID", str(record.id)), ("Interview version", str(record.revision)),
+                     ("Interview status", record.status), ("Scheduled at", record.scheduled_at.isoformat()),
+                     ("Duration minutes", str(record.duration_minutes)), ("Interviewer name (unverified)", record.interviewer_name),
+                     ("Created by recruiter", str(record.created_by)), ("Created at", record.created_at.isoformat()),
+                     ("Recorded by recruiter", str(record.updated_by)), ("Updated at", record.updated_at.isoformat()),
+                     ("Interview framework revision", str(record.framework_revision)),
+                     ("Framework approved by", str(record.framework_approved_by)), ("Framework approved at", record.framework_approved_at.isoformat()),
+                     ("Interview notes", record.notes or "None recorded")])
+        answers = {a.question_id: a.answer for a in record.answers}
+        for competency in record.framework.competencies:
+            rows.extend([("Interview competency", competency.name), ("Interview definition", competency.description),
+                         ("Interview captured weight", str(competency.weight))])
+            evaluation = next((e for e in record.evaluations if e.competency_name == competency.name), None)
+            rows.extend([("Human interview rating", _value(evaluation.rating) if evaluation else "Not recorded"),
+                         ("Interview evidence (unverified)", evaluation.evidence or "Not recorded" if evaluation else "Not recorded"),
+                         ("Interview evaluation note", evaluation.note or "None recorded" if evaluation else "Not recorded")])
+        for question in record.questions:
+            rows.extend([("Interview question ID", str(question.id)), ("Interview question competency", question.competency_name), ("Interview question", question.question),
+                         ("Recorded answer", answers.get(question.id, "Not recorded"))])
+    return rows
+
+
+def _psychometric_rows(assessments):
+    if assessments is None:
+        return [("Psychometric assessments", "Not captured in this release.")]
+    if not assessments:
+        return [("Psychometric assessments", "No current completed results captured; earlier response versions are not included.")]
+    rows = [("Psychometric capture scope", "Only current completed assignments are captured; earlier response versions are not included.")]
+    for assessment in assessments:
+        result = assessment.result
+        rows.extend([("Psychometric assignment", str(assessment.assignment_id)),
+                     ("Psychometric template", str(assessment.template_id)),
+                     ("Psychometric template version", str(assessment.template_version)),
+                     ("Psychometric template kind", assessment.template_kind), ("Psychometric status", assessment.status),
+                     ("Psychometric validation version", str(assessment.validation_version)),
+                     ("Psychometric response version", str(assessment.response_version)),
+                     ("Psychometric link revision", str(assessment.link_revision)),
+                     ("Psychometric source kind", assessment.source_kind),
+                     ("Psychometric source", result.source), ("Psychometric source version", assessment.source_version),
+                     ("Psychometric layer", assessment.layer), ("Psychometric result schema", str(result.schema_version)),
+                     ("Psychometric validity", result.validity),
+                     ("Psychometric notice", "Indicative; discuss with candidate. Human decisions remain separate from all scores."),
+                     ("Psychometric submitted at", assessment.submitted_at.isoformat())])
+        if result.leadership:
+            rows.extend([("Leadership raw score", str(result.leadership.raw_score)),
+                         ("Leadership core index", str(result.leadership.core_index)),
+                         ("Leadership comparison index", str(result.leadership.comparison_index)),
+                         ("Leadership band", result.leadership.band)])
+            for dimension in result.leadership.dimensions:
+                rows.extend([("Leadership item ID", dimension.item_id),
+                             ("Leadership dimension", f"{dimension.dimension}: {dimension.score}")])
+        if result.saboteur:
+            for pattern in result.saboteur.patterns:
+                rows.append(("Saboteur self-rating", f"{pattern.pattern}: {pattern.rating} / 5 ({pattern.band})"))
+            rows.extend([("Pattern summary", "No dominant pattern" if result.saboteur.no_dominant_pattern else
+                          "Ties unresolved" if result.saboteur.ties_unresolved else ", ".join(result.saboteur.top_patterns)),
+                         ("Pattern confidence", result.saboteur.confidence)])
     return rows
 
 

@@ -27,21 +27,48 @@ import {
 export default function Workspace() {
   const [token, setToken] = useState("");
   const [clients, setClients] = useState(null);
+  const [clientsScope, setClientsScope] = useState(null);
   const [selected, select] = useState("");
   const [jobs, setJobs] = useState(null);
-  const [message, say] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [jobsScope, setJobsScope] = useState(null);
+  // Distinct object identities also fence A→B→A changes: an old request cannot
+  // repopulate a scope merely because the same token/client appears again.
+  const tokenScopeRef = useRef({ value: token });
+  if (tokenScopeRef.current.value !== token) tokenScopeRef.current = { value: token };
+  const tokenScope = tokenScopeRef.current;
+  const workspaceKey = JSON.stringify([token, selected]);
+  const workspaceScopeRef = useRef({ value: workspaceKey });
+  if (workspaceScopeRef.current.value !== workspaceKey) workspaceScopeRef.current = { value: workspaceKey };
+  const workspaceScope = workspaceScopeRef.current;
+  const scopeCurrent = scope => workspaceScopeRef.current === scope;
+  function setScopedJobs(scope, updater) {
+    setJobs(previous => scopeCurrent(scope) ? updater(previous) : previous);
+  }
+  const [messageState, setMessageState] = useState(null);
+  const [createdClientNotice, setCreatedClientNotice] = useState(null);
+  const [busyState, setBusyState] = useState(null);
+  const [errorState, setErrorState] = useState(null);
+  // A successful client creation intentionally changes the selected client.
+  // Carry only its notice across that one transition, never across a token.
+  const message = createdClientNotice?.tokenScope === tokenScope && createdClientNotice.clientId === selected
+    ? createdClientNotice.value : messageState?.scope === workspaceScope ? messageState.value : "";
+  const busy = busyState?.scope === workspaceScope ? busyState.value : false;
+  const error = errorState?.scope === workspaceScope ? errorState.value : false;
+  function say(value) { if (scopeCurrent(workspaceScope)) { setCreatedClientNotice(null); setMessageState({scope:workspaceScope,value}); } }
+  function setBusy(value) { if (scopeCurrent(workspaceScope)) setBusyState({scope:workspaceScope,value}); }
+  function setError(value) { if (scopeCurrent(workspaceScope)) setErrorState({scope:workspaceScope,value}); }
   const [signingOut, setSigningOut] = useState(false);
   const signingOutRef = useRef(false);
-  const [error, setError] = useState(false);
-  const [editingJob, setEditingJob] = useState(null);
+  const [editingJobState, setEditingJob] = useState(null);
+  const [editingJobScope, setEditingJobScope] = useState(null);
+  const editingJob = editingJobScope === workspaceScope ? editingJobState : null;
   const [competencyDraft, setCompetencyDraft] = useState(null);
 
 const competencyKey =
   selected + ":" + (editingJob?.id || "new");
 
 const competencyRows =
-  competencyDraft?.key === competencyKey
+  competencyDraft?.scope === workspaceScope && competencyDraft?.key === competencyKey
     ? competencyDraft.rows
     : (editingJob?.competency_framework?.competencies ?? [])
         .map((item) => ({
@@ -51,13 +78,14 @@ const competencyRows =
 
 function changeCompetencyRows(rows) {
   setCompetencyDraft({
+    scope: workspaceScope,
     key: competencyKey,
     rows,
   });
 }
 
   function report(err) {
-    if (signingOutRef.current) return;
+    if (signingOutRef.current || !scopeCurrent(workspaceScope)) return;
     if (err.status === 401) {
       sessionStorage.removeItem("session");
       window.location.replace("/login?expired=1");
@@ -112,8 +140,10 @@ function changeCompetencyRows(rows) {
     let active = true;
     request("/clients", { token })
       .then((list) => {
-        if (active) {
+        if (active && tokenScopeRef.current === tokenScope) {
+          if (!Array.isArray(list)) throw new Error("Unexpected client response.");
           setClients(list);
+          setClientsScope(tokenScope);
           select(list[0]?.id || "");
         }
       })
@@ -125,19 +155,23 @@ function changeCompetencyRows(rows) {
     };
   }, [token]);
   useEffect(() => {
-    if (!selected || !token) return;
+    if (!selected || !token || clientsScope !== tokenScope || !Array.isArray(clients) || !clients.some(client => client.id === selected)) return;
     let active = true;
     request("/clients/" + selected + "/jobs", { token })
       .then((list) => {
-        if (active) setJobs(list);
+        if (active && scopeCurrent(workspaceScope)) {
+          if (!Array.isArray(list) || list.some(job => !job || job.client_id !== selected)) throw new Error("Unexpected requisition response.");
+          setJobs(list);
+          setJobsScope(workspaceScope);
+        }
       })
       .catch((err) => {
-        if (active) report(err);
+        if (active && scopeCurrent(workspaceScope)) report(err);
       });
     return () => {
       active = false;
     };
-  }, [selected, token]);
+  }, [selected, token, clientsScope, clients, workspaceScope, tokenScope]);
 
     async function uploadJd(event) {
   const input = event.currentTarget;
@@ -388,6 +422,7 @@ async function generateJobCompetencies(event) {
       return;
     }
 
+    const actionScope = workspaceScope;
     setBusy(true);
     say("");
     setError(false);
@@ -400,7 +435,8 @@ async function generateJobCompetencies(event) {
         token
       );
 
-      setJobs((list) =>
+      if (!scopeCurrent(actionScope)) return;
+      setScopedJobs(actionScope, (list) =>
         Array.isArray(list)
           ? list.map((current) =>
               current.id === item.id &&
@@ -413,6 +449,7 @@ async function generateJobCompetencies(event) {
 
       say("Competency framework approved successfully.");
     } catch (err) {
+      if (!scopeCurrent(actionScope)) return;
       if (err.status === 409) {
         try {
           const latest = await request(
@@ -422,7 +459,8 @@ async function generateJobCompetencies(event) {
             { token }
           );
 
-          if (!Array.isArray(latest)) {
+          if (!scopeCurrent(actionScope)) return;
+          if (!Array.isArray(latest) || latest.some(item => !item || item.client_id !== selected)) {
             throw new Error("Unexpected requisition response.");
           }
 
@@ -432,7 +470,7 @@ async function generateJobCompetencies(event) {
               item.client_id === selected
           );
 
-          setJobs((list) =>
+          setScopedJobs(actionScope, (list) =>
             Array.isArray(list)
               ? list.flatMap((current) =>
                   current.id === job.id &&
@@ -452,6 +490,7 @@ async function generateJobCompetencies(event) {
             "Approval was not completed. Review the refreshed requisition before trying again."
           );
         } catch (refreshError) {
+          if (!scopeCurrent(actionScope)) return;
           if (refreshError.status === 401) {
             report(refreshError);
           } else {
@@ -473,6 +512,7 @@ async function generateJobCompetencies(event) {
     event.preventDefault();
     if (busy) return;
     const form = event.currentTarget;
+    const actionScope = workspaceScope;
     let body = Object.fromEntries(new FormData(form));
     setBusy(true);
     say("");
@@ -499,12 +539,15 @@ if (
 
       if (action === "client") {
         const item = await request("/clients", { token, body });
+        if (!scopeCurrent(actionScope)) return;
         setClients((list) => [...list, item]);
         setJobs(null);
         select(item.id);
-        say(
-          "Client added. Enter a role title and location to save the first draft.",
-        );
+        setCreatedClientNotice({
+          tokenScope,
+          clientId: item.id,
+          value: "Client added. Enter a role title and location to save the first draft.",
+        });
 
       } else if (editingJob) {
   const changes = Object.fromEntries(
@@ -529,7 +572,8 @@ if (
     }
   );
 
-  setJobs((list) =>
+  if (!scopeCurrent(actionScope)) return;
+  setScopedJobs(actionScope, (list) =>
     list
       .map((job) => job.id === item.id ? item : job)
       .sort((a, b) => a.title.localeCompare(b.title))
@@ -543,7 +587,8 @@ if (
           token,
           body,
         });
-        setJobs((list) =>
+        if (!scopeCurrent(actionScope)) return;
+        setScopedJobs(actionScope, (list) =>
           [...list, item].sort((a, b) => a.title.localeCompare(b.title)),
         );
         say("Draft saved for " + client.name + ".");
@@ -551,7 +596,7 @@ if (
       form.reset();
       setCompetencyDraft(null);
     } catch (err) {
-      report(err);
+      if (scopeCurrent(actionScope)) report(err);
     } finally {
       setBusy(false);
     }
@@ -584,7 +629,9 @@ if (
     );
   }
 
-  const client = clients?.find((item) => item.id === selected);
+  const visibleClients = clientsScope === tokenScope ? clients : null;
+  const visibleJobs = jobsScope === workspaceScope && Array.isArray(jobs) && jobs.every(job => job && job.client_id === selected) ? jobs : null;
+  const client = visibleClients?.find((item) => item.id === selected);
   return (
     <>
       <Brand>
@@ -618,13 +665,13 @@ if (
         <div className="work-grid">
           <aside className="panel">
             <h2>Clients</h2>
-            {clients === null ? (
+            {visibleClients === null ? (
               <p>Loading clients…</p>
-            ) : clients.length === 0 ? (
+            ) : visibleClients.length === 0 ? (
               <p className="muted">Add your first client below.</p>
             ) : (
               <div className="client-list">
-                {clients.map((item) => (
+                {visibleClients.map((item) => (
                   <button
                     key={item.id}
                     aria-pressed={selected === item.id}
@@ -650,7 +697,7 @@ if (
                 New client name
                 <input name="name" maxLength={160} required />
               </label>
-              <button className="btn" disabled={busy || clients === null}>
+              <button className="btn" disabled={busy || visibleClients === null}>
                 Add client
               </button>
             </form>
@@ -661,13 +708,13 @@ if (
                 <span className="overline accent">Client brief</span>
                 <h2>{client.name}</h2>
                 <h3>Jobs</h3>
-                {jobs === null ? (
+                {visibleJobs === null ? (
                   <p>Loading jobs…</p>
-                ) : !jobs.length ? (
+                ) : !visibleJobs.length ? (
                   <p className="muted">Your first draft will appear here.</p>
                 ) : (
                   <ul className="job-list">
-                    {jobs.map((job) => (
+                    {visibleJobs.map((job) => (
   <li key={job.id}>
     <div>
       <strong>{job.title}</strong>
@@ -682,6 +729,7 @@ if (
           disabled={busy || editingJob !== null}
           onClick={() => {
             setEditingJob(job);
+            setEditingJobScope(workspaceScope);
             setCompetencyDraft(null);
             say("");
             setError(false);
@@ -908,7 +956,7 @@ if (
     onBusyChange={setBusy}
     onAuthError={report}
     onSaved={(item) =>
-      setJobs((list) =>
+      setScopedJobs(workspaceScope, (list) =>
         Array.isArray(list)
           ? list.map((current) =>
               current.id === item.id &&
@@ -1094,7 +1142,7 @@ if (
                     <button
   type="button"
   className="btn"
-  disabled={busy || !token || jobs === null}
+  disabled={busy || !token || visibleJobs === null}
   onClick={extractJd}
 >
   Extract requirements with AI
@@ -1146,7 +1194,7 @@ if (
 />
                   <button
   className="btn"
-  disabled={busy || jobs === null}
+  disabled={busy || visibleJobs === null}
 >
   {editingJob ? "Save changes" : "Save draft"}
 </button>
