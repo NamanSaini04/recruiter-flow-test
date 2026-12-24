@@ -3,6 +3,12 @@ import { getApplicationAssessment, getCandidateReview, getHuntAssessment } from 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COMPARISON_TIMEOUT_MS = 15000;
 
+// Identity changes on every observed scope or access-epoch transition,
+// including a later return to the same scope/epoch pair.
+export function observedComparisonScope(previous, scope, epoch) {
+  return previous && previous.scope === scope && previous.epoch === epoch ? previous : { scope, epoch };
+}
+
 function cancelled() {
   const error = new Error("Comparison canceled.");
   error.name = "AbortError";

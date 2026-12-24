@@ -27,34 +27,41 @@ function editPayload(editor, record) {
 export function InterviewPanel({ job, token, disabled, onAuthError, onAccessDenied, accessEpoch }) {
   const scope = `${job.owner_id}:${job.client_id}:${job.id}:${token}`, scopeRef = useRef(scope); scopeRef.current = scope;
   const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
+  const latestDisabled = useRef(disabled); latestDisabled.current = disabled;
   const sequence = useRef(0), lock = useRef(false), controller = useRef(null), pendingRef = useRef(null);
   const [stateScope,setStateScope] = useState(scope), [visibleEpoch,setVisibleEpoch] = useState(accessEpoch);
   const [page,setPage] = useState(null), [candidate,setCandidate] = useState(null), [source,setSource] = useState("apply"), [list,setList] = useState(null), [record,setRecord] = useState(null), [editor,setEditor] = useState(null);
   const [scheduled,setScheduled] = useState(""), [duration,setDuration] = useState("60"), [interviewer,setInterviewer] = useState(""), [questions,setQuestions] = useState({});
-  const [pending,setPending] = useState(null), [busy,setBusy] = useState(""), [error,setError] = useState(""), [notice,setNotice] = useState(""), [denied,setDenied] = useState(false);
+  const [pending,setPending] = useState(null), [busy,setBusy] = useState(""), [error,setError] = useState(""), [notice,setNotice] = useState(""), [denied,setDenied] = useState(false), [frameworkRefreshRequired,setFrameworkRefreshRequired] = useState(false);
   let framework = null;
   try { framework = validateCompetencyFramework(job.competency_framework); } catch {}
   const approved = Boolean(framework && Number.isSafeInteger(job.competency_revision) && job.competency_revision >= 0 && job.competency_approved_by === job.owner_id && typeof job.competency_approved_at === "string" && Number.isFinite(Date.parse(job.competency_approved_at)));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "your device's local time";
   function clearView() {setPage(null);setCandidate(null);setList(null);setRecord(null);setEditor(null);setQuestions({});setScheduled("");setDuration("60");setInterviewer("");}
-  useEffect(() => { sequence.current++; lock.current = false; pendingRef.current = null; clearView(); setPending(null); setBusy(""); setError(""); setNotice(""); setDenied(false); setStateScope(scope); setVisibleEpoch(accessEpoch); return () => {sequence.current++;controller.current?.abort();}; }, [scope]);
-  useEffect(() => { if (visibleEpoch === accessEpoch) return; sequence.current++; controller.current?.abort(); lock.current=false; clearView(); setBusy("");setNotice("");setDenied(accessEpoch?.reason !== "unavailable");if(accessEpoch?.reason !== "unavailable"){pendingRef.current=null;setPending(null);}setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable." : "Candidate access is unavailable. Reload the workspace.");setVisibleEpoch(accessEpoch); }, [accessEpoch, visibleEpoch]);
-  useEffect(() => { if (!disabled) return; sequence.current++; controller.current?.abort(); lock.current=false; clearView();setBusy("");setNotice(""); }, [disabled]);
+  useEffect(() => { sequence.current++; lock.current = false; pendingRef.current = null; clearView(); setPending(null); setBusy(""); setError(""); setNotice(""); setDenied(false); setFrameworkRefreshRequired(false); setStateScope(scope); setVisibleEpoch(accessEpoch); return () => {sequence.current++;controller.current?.abort();}; }, [scope]);
+  useEffect(() => { if (visibleEpoch === accessEpoch) return; sequence.current++; if(pendingRef.current && controller.current)pendingRef.current.uncertain=true;controller.current?.abort(); lock.current=false; clearView(); setBusy("");setNotice("");setDenied(accessEpoch?.reason !== "unavailable");if(accessEpoch?.reason !== "unavailable"){pendingRef.current=null;setPending(null);}setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable." : "Candidate access is unavailable. Reload the workspace.");setVisibleEpoch(accessEpoch); }, [accessEpoch, visibleEpoch]);
+  useEffect(() => { if (!disabled) return; sequence.current++; if(pendingRef.current && controller.current)pendingRef.current.uncertain=true;controller.current?.abort(); lock.current=false; clearView();setBusy("");setNotice(""); }, [disabled]);
   async function run(label, action) {
     if(lock.current || disabled || denied || !token || latestEpoch.current !== accessEpoch) return;
-    lock.current = true; setBusy(label);setError("");setNotice("");const n = ++sequence.current, abort = new AbortController(); controller.current = abort;
-    const current = () => n === sequence.current && scopeRef.current === scope && latestEpoch.current === accessEpoch;
+    lock.current = true; setBusy(label);setError("");setNotice("");const n = ++sequence.current, abort = new AbortController(), attemptAtStart = pendingRef.current; controller.current = abort;
+    const current = () => n === sequence.current && scopeRef.current === scope && latestEpoch.current === accessEpoch && !latestDisabled.current;
     try { await action(current, abort.signal); }
     catch(err) {
       if(!current())return;
       const attempt=pendingRef.current;
       if(err.status===422 && attempt && !attempt.uncertain && !attempt.writeConfirmed){pendingRef.current=null;setPending(null);setError("The interview was not saved. Review the fields and try again.");return;}
+      if(err.status===409 && attempt && !attempt.uncertain && !attempt.writeConfirmed){
+        pendingRef.current=null;setPending(null);setList(null);setRecord(null);setEditor(null);
+        if(attempt.type==="create"){setFrameworkRefreshRequired(true);setError("The interview was not saved because the requisition or framework changed. Reload the workspace before scheduling.");}
+        else setError("The interview was not saved because it changed. Load the candidate's interviews and open the current version before editing again.");
+        return;
+      }
       if(attempt)attempt.uncertain=true;
       if([401,403,404].includes(err.status)) {pendingRef.current=null;setPending(null);clearView();setDenied(true);onAccessDenied?.();if(err.status===401)onAuthError?.(err);setError("Interview access is unavailable. Reload the workspace.");}
       else if(err.status===503){setList(null);setRecord(null);setEditor(null);setError("Interview management is disabled or unavailable.");}
       else if(pendingRef.current) setError(err.status===409 ? "This interview or framework changed. The request remains frozen; review history before retrying." : "The request could not be confirmed. Retry the same request or inspect its ID before starting another.");
       else setError("The interview request could not be completed. Please retry.");
-    } finally {if(current()){lock.current=false;setBusy("");}if(controller.current===abort)controller.current=null;}
+    } finally {if(!current() && attemptAtStart && pendingRef.current===attemptAtStart)attemptAtStart.uncertain=true;if(current()){lock.current=false;setBusy("");}if(controller.current===abort)controller.current=null;}
   }
   async function loadCandidates(nextKind=source,offset=0) {
     if(pendingRef.current)return;
@@ -85,7 +92,7 @@ export function InterviewPanel({ job, token, disabled, onAuthError, onAccessDeni
     });
   }
   async function schedule(e) {
-    e.preventDefault(); if(pendingRef.current || !candidate || !approved || !framework)return;
+    e.preventDefault(); if(pendingRef.current || frameworkRefreshRequired || !candidate || !approved || !framework)return;
     try {
       if(!globalThis.crypto?.randomUUID)throw new Error("A secure random ID is unavailable.");
       const minutes=Number(duration);if(!Number.isInteger(minutes)||minutes<1||minutes>480||!interviewer.trim())throw new Error("Enter an interviewer and a duration from 1 to 480 minutes.");
@@ -123,7 +130,8 @@ export function InterviewPanel({ job, token, disabled, onAuthError, onAccessDeni
       <label>Scheduled local time <input type="datetime-local" value={scheduled} required disabled={inactive||frozen} onChange={e=>setScheduled(e.target.value)} /></label>{" "}<label>Duration in minutes <input type="number" min="1" max="480" step="1" required value={duration} disabled={inactive||frozen} onChange={e=>setDuration(e.target.value)} /></label>{" "}<label>Interviewer name (recorded by recruiter) <input required maxLength={150} value={interviewer} disabled={inactive||frozen} onChange={e=>setInterviewer(e.target.value)} /></label>
       <h5>Approved competency guide — revision {job.competency_revision}</h5><p>Enter a question for each competency. This guide is an interview aid, not a judgment of the candidate.</p>
       {framework.competencies.map(c=>{const entries=questions[c.name]||[""];const total=framework.competencies.reduce((n,item)=>n+(questions[item.name]||[""]).length,0);return <fieldset key={c.name}><legend>{c.name} ({c.weight}%)</legend><p>{c.description}</p>{entries.map((question,index)=><div key={index}><label>Question {index+1} for {c.name}<textarea required maxLength={1000} value={question} disabled={inactive||frozen} onChange={e=>{const value=e.target.value;setQuestions(old=>({...old,[c.name]:entries.map((entry,i)=>i===index?value:entry)}));}} /></label>{entries.length>1&&<button type="button" disabled={inactive||frozen} onClick={()=>setQuestions(old=>({...old,[c.name]:entries.filter((_,i)=>i!==index)}))}>Remove question {index+1} for {c.name}</button>}</div>)}<button type="button" disabled={inactive||frozen||total>=30} onClick={()=>setQuestions(old=>({...old,[c.name]:[...entries,""]}))}>Add question for {c.name}</button></fieldset>;})}
-      <button type="submit" disabled={inactive||frozen}>Save interview schedule</button>
+      {frameworkRefreshRequired&&<p role="alert">Reload the workspace to refresh the requisition and approved framework before scheduling.</p>}
+      <button type="submit" disabled={inactive||frozen||frameworkRefreshRequired}>Save interview schedule</button>
     </form>}
     {pending&&<><p role="alert">{pending.type === "create" ? `Interview ${pending.id}` : `Update ${pending.requestId} for interview ${pending.id}`} is unconfirmed. Retry uses the same ID and exact data. Reloading loses this in-memory retry; record the ID securely and inspect history before another request.</p><button type="button" disabled={inactive} onClick={executePending}>Retry same interview request</button></>}
     {busy&&<p role="status">Working on interview…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { getJobApplications, listHunt } from "./api";
-import { loadComparison } from "./comparisonData";
+import { loadComparison, observedComparisonScope } from "./comparisonData";
 import { assessmentProvenance } from "./assessmentProvenance";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
@@ -21,13 +21,20 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [denied, setDenied] = useState(false);
-  const sequence = useRef(0), locked = useRef(false), controller = useRef(null);
+  const sequence = useRef(0), locked = useRef(false), controller = useRef(null), mounted = useRef(false);
+  const disabledRef = useRef(disabled); disabledRef.current = disabled;
   const scope = `${job.client_id}:${job.id}:${token}`;
-  const scopeRef = useRef(scope); scopeRef.current = scope;
   const [stateScope, setStateScope] = useState(scope);
   const [visibleEpoch, setVisibleEpoch] = useState(accessEpoch);
   const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
+  // A scope can later return to the same string or access-epoch object. Give
+  // each observed scope a fresh identity so a response from A cannot affect
+  // a later A after the component has rendered B in between.
+  const observedScope = useRef(null);
+  observedScope.current = observedComparisonScope(observedScope.current, scope, accessEpoch);
+  const scopeIdentity = observedScope.current;
 
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     sequence.current++; locked.current = false;
     setPages({ apply: null, hunt: null }); setSelected([]); setResult(null);
@@ -42,13 +49,19 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
     setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
     setVisibleEpoch(accessEpoch);
   }, [accessEpoch, visibleEpoch]);
+  useEffect(() => {
+    if (!disabled) return;
+    sequence.current++; locked.current = false; controller.current?.abort(); controller.current = null;
+    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+  }, [disabled]);
 
   async function execute(label, action) {
     if (locked.current || disabled || !token || denied || latestEpoch.current !== accessEpoch) return;
     locked.current = true; setBusy(label); setError("");
     const activeController = new AbortController(); controller.current = activeController;
     const version = ++sequence.current;
-    const current = () => sequence.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch;
+    const sameScope = () => mounted.current && observedScope.current === scopeIdentity;
+    const current = () => sequence.current === version && sameScope() && !disabledRef.current;
     let timer, onAbort;
     try {
       const timeout = new Promise((_, reject) => { timer = setTimeout(() => {
@@ -61,6 +74,20 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       await Promise.race([action(current, activeController.signal), timeout, aborted]);
     }
     catch (err) {
+      // A denial already observed while the workspace is disabled must still
+      // clear sibling views. Never let an old scope or unmounted instance do so.
+      // Aborted requests may never report a later server-side denial; that is
+      // why disabling also clears all local candidates and requires a reload.
+      if ([401, 403, 404, 503].includes(err.status) && sameScope()) {
+        activeController.abort();
+        sequence.current++; locked.current = false;
+        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+        setDenied(err.status !== 503);
+        setError(err.status === 503 ? "The assessment service is unavailable or disabled. Try again when it is available." : "Candidate access is unavailable. Reload the workspace or sign in again.");
+        onShortlistAccessDenied?.(err.status === 503 ? "unavailable" : undefined);
+        if (err.status === 401) onAuthError?.(err);
+        return;
+      }
       if (!current()) return;
       if (err.code === "COMPARISON_TIMEOUT") {
         activeController.abort();
@@ -69,18 +96,8 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
         setError("The candidate request timed out. Reload candidates and try again.");
         return;
       }
-      if ([401, 403, 404].includes(err.status)) {
-        activeController.abort();
-        sequence.current++; locked.current = false;
-        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy(""); setDenied(true);
-        setError("Candidate access is unavailable. Reload the workspace or sign in again.");
-        onShortlistAccessDenied?.();
-        if (err.status === 401) onAuthError?.(err);
-        return;
-      }
-      if (err.status === 503) onShortlistAccessDenied?.("unavailable");
       setResult(null);
-      setError(err.status === 503 ? "The assessment service is unavailable or disabled. Try again when it is available." : err.status === 409 ? "An assessment changed. Reload the comparison before reviewing scores." : "The comparison could not be loaded. Try again.");
+      setError(err.status === 409 ? "An assessment changed. Reload the comparison before reviewing scores." : "The comparison could not be loaded. Try again.");
     } finally { clearTimeout(timer); activeController.signal.removeEventListener("abort", onAbort); if (controller.current === activeController) controller.current = null; if (current()) { locked.current = false; setBusy(""); } }
   }
 
@@ -117,6 +134,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
   const competencies = result ? [...new Set(result.flatMap(item => item.framework?.competencies.map(c => c.name) || []))] : [];
   // Effects clear the previous scope after render; never display it in between.
   if (stateScope !== scope || visibleEpoch !== accessEpoch) return <section aria-label="Candidate comparison"><h3>Compare candidates</h3><p role="status">Loading comparison…</p></section>;
+  if (disabled) return <section aria-label="Candidate comparison"><h3>Compare candidates</h3><p role="status">Candidate comparison is temporarily unavailable.</p></section>;
   return <section aria-label="Candidate comparison" style={{ marginTop: 32 }}>
     <h3>Compare candidates</h3>
     <p>Select two to four saved HUNT profiles or applications. This comparison is a point-in-time view; reload it after a review or assessment changes. Recruiters make all decisions.</p>

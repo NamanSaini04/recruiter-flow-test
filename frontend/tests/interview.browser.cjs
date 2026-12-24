@@ -16,14 +16,17 @@ async function main(){
  if(url.protocol!=="http:"||!["localhost","127.0.0.1"].includes(url.hostname)||url.username||url.password)throw Error("Local frontend required");
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox"]});
  const page=await browser.newPage();page.setDefaultTimeout(10000);
- let interview=null, original=null, latestUpdate=null, createAttempt=null, updateAttempt=null, createState=0, updateState=0, mode="ok", unexpected=[];
+ let interview=null, original=null, latestUpdate=null, createAttempt=null, updateAttempt=null, uncertainAttempt=null, createState=0, updateState=0, mode="ok", unexpected=[];
+ let markInterview, releaseInterview, markBusy, releaseBusy;
+ const interviewHeld=new Promise(resolve=>{markInterview=resolve;}), busyHeld=new Promise(resolve=>{markBusy=resolve;});
  await page.route("**/*",route=>{const req=route.request();return new URL(req.url()).origin===url.origin && !["fetch","xhr"].includes(req.resourceType())?route.continue():route.abort();});
  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//,async route=>{
   const req=route.request(),parsed=new URL(req.url()),path=parsed.pathname,method=req.method();
   if(method==="OPTIONS")return route.fulfill({status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET,POST,PUT,OPTIONS","access-control-allow-headers":"authorization,content-type"}});
   assert.equal(req.headers().authorization,"Bearer fictional-recruiter-token");
   let data={},status=200;
-  if(path==="/clients")data=[{id:CLIENT,name:"Fictional Company"}];
+  if(path==="/clients"&&method==="POST"){markBusy();await new Promise(resolve=>{releaseBusy=resolve;});status=503;data={detail:"Fictional failure"};}
+  else if(path==="/clients")data=[{id:CLIENT,name:"Fictional Company"}];
   else if(path===`/clients/${CLIENT}/jobs`)data=[{id:JOB,client_id:CLIENT,owner_id:OWNER,title:"Fictional Engineer",location:"Dubai",status:"Active",competency_framework:framework,competency_revision:1,competency_approved_at:"2026-12-23T10:00:00Z",competency_approved_by:OWNER,screening_questionnaire:questionnaire,screening_revision:1,screening_competency_revision:1,screening_approved_at:"2026-12-23T10:00:00Z",screening_approved_by:OWNER}];
   else if(path.endsWith("/application-link")){status=404;}
   else if(path===root+"/applications")data={applications:[app],has_more:false};
@@ -44,14 +47,19 @@ async function main(){
   }
   else if(path===endpoint && method==="POST"){
    const body=req.postDataJSON();assert.equal(body.candidate_kind,"apply");assert.equal(body.candidate_id,APP);assert.equal(body.expected_framework_revision,1);assert.equal(body.questions.length,3);assert.equal(body.questions.filter(q=>q.competency_name==="Python").length,2);
-   if(createState===0){createState=1;status=422;data={detail:"Invalid fictional data"};}
+   if(mode==="stale-create"){status=409;data={detail:"Framework changed"};}
+   else if(createState===0){createState=1;status=422;data={detail:"Invalid fictional data"};}
    else if(createState===1){createState=2;createAttempt=body;interview={id:body.interview_id,candidate_kind:body.candidate_kind,candidate_id:body.candidate_id,status:"scheduled",revision:1,scheduled_at:body.scheduled_at,duration_minutes:body.duration_minutes,interviewer_name:body.interviewer_name,notes:"",questions:body.questions,answers:[],evaluations:[],framework_revision:1,framework,framework_approved_by:OWNER,framework_approved_at:"2026-12-23T10:00:00Z",created_by:OWNER,created_at:"2026-12-24T10:00:00Z",updated_by:OWNER,updated_at:"2026-12-24T10:00:00Z"};original=structuredClone(interview);return route.abort("failed");}
    else {assert.deepEqual(body,createAttempt);data=interview;}
   }
   else if(interview && path===endpoint+`/${interview.id}/update` && method==="POST"){
-   const body=req.postDataJSON();assert.equal(body.expected_revision,1);assert.equal(body.status,"completed");assert.equal(body.notes,"Fictional recruiter notes");assert.equal(body.answers[0].answer,"Fictional spoken answer");assert.equal(body.evaluations[0].rating,72);assert.equal(body.evaluations[0].evidence,"Fictional example observed");assert.equal(body.evaluations.length,1);
-   if(updateState===0){updateState=1;updateAttempt=body;interview={...interview,status:body.status,revision:2,scheduled_at:body.scheduled_at,duration_minutes:body.duration_minutes,interviewer_name:body.interviewer_name,notes:body.notes,answers:body.answers,evaluations:body.evaluations,updated_at:"2026-12-24T11:00:00Z"};latestUpdate=structuredClone(interview);return route.abort("failed");}
-   assert.deepEqual(body,updateAttempt);data=latestUpdate;
+   const body=req.postDataJSON();
+   if(mode==="stale-update"){assert.equal(body.expected_revision,2);interview={...interview,revision:3,notes:"Fictional concurrent update",updated_at:"2026-12-24T12:00:00Z"};mode="ok";status=409;data={detail:"Interview changed"};}
+   else if(mode==="uncertain-update"){assert.equal(body.expected_revision,3);uncertainAttempt=body;mode="uncertain-conflict";markInterview();await new Promise(resolve=>{releaseInterview=resolve;});status=409;data={detail:"Interview changed"};}
+   else if(mode==="uncertain-conflict"){assert.deepEqual(body,uncertainAttempt);status=409;data={detail:"Interview changed"};}
+   else {assert.equal(body.expected_revision,1);assert.equal(body.status,"completed");assert.equal(body.notes,"Fictional recruiter notes");assert.equal(body.answers[0].answer,"Fictional spoken answer");assert.equal(body.evaluations[0].rating,72);assert.equal(body.evaluations[0].evidence,"Fictional example observed");assert.equal(body.evaluations.length,1);
+    if(updateState===0){updateState=1;updateAttempt=body;interview={...interview,status:body.status,revision:2,scheduled_at:body.scheduled_at,duration_minutes:body.duration_minutes,interviewer_name:body.interviewer_name,notes:body.notes,answers:body.answers,evaluations:body.evaluations,updated_at:"2026-12-24T11:00:00Z"};latestUpdate=structuredClone(interview);return route.abort("failed");}
+    assert.deepEqual(body,updateAttempt);data=latestUpdate;}
   }
   else if(interview && path===endpoint+`/${interview.id}` && method==="GET")data=interview;
   else if(interview && path===endpoint+`/${interview.id}/history`)data={interview,versions:[{revision:2,action:"updated",actor_id:OWNER,created_at:"2026-12-24T11:00:00Z",record:latestUpdate},{revision:1,action:"created",actor_id:OWNER,created_at:"2026-12-24T10:00:00Z",record:original}],has_more:false};
@@ -78,9 +86,21 @@ async function main(){
   mode="disabled";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await reports.nth(0).getByText("Interview management is disabled or unavailable.").waitFor();assert.equal(await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).count(),0);assert.equal(await table.count(),1);mode="ok";
   await card.getByRole("button",{name:"Select for shortlist draft"}).click();const shortlist=page.getByRole("region",{name:"Shortlist management"});await shortlist.getByRole("button",{name:"Load shortlist draft"}).click();await shortlist.getByRole("button",{name:"Add queued candidates to draft"}).click();const draft=shortlist.getByRole("group",{name:"APPLY: Fictional Candidate"});await draft.getByLabel("Recruiter note").waitFor();await shortlist.getByRole("button",{name:"Review evidence for release"}).waitFor();
   await shortlist.getByRole("button",{name:"Load released versions"}).click();await shortlist.getByRole("button",{name:/View version 1/}).click();const snapshot=shortlist.getByLabel("Released shortlist snapshot");await snapshot.getByText("Fictional release",{exact:false}).waitFor();assert.equal(await snapshot.getByText("72 / 100 (human-entered)",{exact:false}).count(),0);
+  await panel.getByRole("button",{name:"Load APPLY interview candidates"}).click();await panel.getByLabel("Interview candidate").selectOption(APP);await panel.getByRole("button",{name:"Load candidate interviews"}).click();await panel.getByRole("button",{name:"Open interview"}).click();
+  await panel.getByLabel("Interview notes").fill("Fictional stale edit");mode="stale-update";await panel.getByRole("button",{name:"Save interview version"}).click();
+  await panel.getByText("The interview was not saved because it changed.",{exact:false}).waitFor();assert.equal(await panel.getByRole("button",{name:"Retry same interview request"}).count(),0);assert.equal(await panel.getByRole("button",{name:"Save interview version"}).count(),0);
+  await panel.getByRole("button",{name:"Load candidate interviews"}).click();await panel.getByRole("button",{name:"Open interview"}).click();assert.equal(await panel.getByLabel("Interview notes").inputValue(),"Fictional concurrent update");
+  await panel.getByLabel("Interview notes").fill("Fictional uncertain edit");mode="uncertain-update";await panel.getByRole("button",{name:"Save interview version"}).click();await interviewHeld;
+  await page.getByLabel("New client name").fill("Fictional other client");await page.getByRole("button",{name:"Add client"}).click();await busyHeld;await panel.getByText("Interview controls are temporarily unavailable.").waitFor();
+  releaseInterview();releaseBusy();await panel.getByText("is unconfirmed.",{exact:false}).waitFor();await panel.getByRole("button",{name:"Retry same interview request"}).click();await panel.getByText("The request remains frozen",{exact:false}).waitFor();
+  mode="ok";await compare.getByRole("button",{name:"Load APPLY applications"}).click();await compare.getByLabel("Fictional Candidate").check();await compare.getByRole("button",{name:"Load saved HUNT profiles"}).click();await compare.getByLabel("Fictional profile (unverified profile title)").check();await compare.getByRole("button",{name:"Compare selected candidates"}).click();
   mode="denied";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await compare.getByText("Candidate access is unavailable.",{exact:false}).waitFor();assert.equal(await compare.getByRole("table").count(),0);
+  mode="stale-create";await page.goto(new URL("/workspace",url).href,{waitUntil:"domcontentloaded",timeout:30000});await page.getByText("View requisition details").click();
+  const freshPanel=page.getByRole("region",{name:"Interview management"});await freshPanel.getByRole("button",{name:"Load APPLY interview candidates"}).click();await freshPanel.getByLabel("Interview candidate").selectOption(APP);
+  await freshPanel.getByLabel("Scheduled local time").fill("2026-12-29T10:30");await freshPanel.getByLabel("Duration in minutes").fill("45");await freshPanel.getByLabel("Interviewer name (recorded by recruiter)").fill("Fictional Interviewer");await freshPanel.getByLabel("Question 1 for Python").fill("Describe a fictional project.");await freshPanel.getByRole("button",{name:"Add question for Python"}).click();await freshPanel.getByLabel("Question 2 for Python").fill("How was it tested?");await freshPanel.getByLabel("Question 1 for Design").fill("Describe the design.");
+  await freshPanel.getByRole("button",{name:"Save interview schedule"}).click();await freshPanel.getByText("The interview was not saved because the requisition or framework changed.",{exact:false}).waitFor();assert.equal(await freshPanel.getByRole("button",{name:"Retry same interview request"}).count(),0);assert.equal(await freshPanel.getByRole("button",{name:"Save interview schedule"}).isDisabled(),true);
   assert.deepEqual(unexpected,[]);
-  console.log("PASS: fictional scheduling, same-ID retry, human evidence, versions, HUNT isolation, scorecard, comparison, shortlist boundaries and access clearing");
+  console.log("PASS: fictional scheduling, confirmed-conflict recovery, uncertain same-ID retry, human evidence, versions, HUNT isolation, comparison and access clearing");
  } finally {await browser.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

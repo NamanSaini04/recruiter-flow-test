@@ -5,6 +5,7 @@ import { AssessmentScorecard } from "./AssessmentScorecard";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
 import { CandidateReview } from "./CandidateReview";
+import { CapturedScreeningAnswers } from "./CapturedScreeningAnswers";
 
 import {
   getJobApplications,
@@ -26,6 +27,11 @@ export function CandidateApplicantList({
   const [assessmentRuns, setAssessmentRuns] = useState({});
   const [accessBlocked, setAccessBlocked] = useState(false), [visibleEpoch, setVisibleEpoch] = useState(accessEpoch);
   const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
+  // Workspace-wide busy/edit state is not an authorization denial. Mask the
+  // mounted subtree and fence reads started before or during its transition.
+  const externalDisabledRef = useRef(Boolean(externallyDisabled)), externalEpoch = useRef(0);
+  if (externallyDisabled && !externalDisabledRef.current) externalEpoch.current++;
+  externalDisabledRef.current = Boolean(externallyDisabled);
   const disabled = externallyDisabled || accessBlocked;
 
   const locked = useRef(false);
@@ -72,25 +78,29 @@ export function CandidateApplicantList({
     setError("");
 
     const version = ++generation.current;
+    const disabledVersion = externalEpoch.current;
+    const sameScope = () => generation.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch;
+    const canApply = () => sameScope() && !externalDisabledRef.current && externalEpoch.current === disabledVersion;
 
     try {
-      await action(() => generation.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch);
+      await action(canApply);
     } catch (err) {
-      if (generation.current !== version || scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return;
+      if (!sameScope()) return;
 
       if ([401, 403, 404].includes(err.status)) {
         setLoaded(null);
         onShortlistAccessDenied?.();
-      }
-      if (err.status === 503) { setLoaded(null); onShortlistAccessDenied?.("unavailable"); }
-
-      if (err.status === 401) {
-        onAuthError?.(err);
+        if (err.status === 401) onAuthError?.(err);
+      } else if (err.status === 503) {
+        setLoaded(null);
+        onShortlistAccessDenied?.("unavailable");
+      } else {
+        if (!canApply()) return;
       }
 
       setError("Could not complete the applicant request.");
     } finally {
-      if (generation.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch) {
+      if (sameScope()) {
         locked.current = false;
         setBusy(false);
       }
@@ -158,8 +168,10 @@ export function CandidateApplicantList({
 
   if (visibleEpoch !== accessEpoch) return <section aria-label="Candidate applications"><h3>Candidate applications</h3><p role="status">Refreshing candidate access…</p></section>;
   return (
-    <section id={`applications-${job.id}`} style={{ marginTop: 32 }}>
+    <section id={`applications-${job.id}`} aria-label="Candidate applications" style={{ marginTop: 32 }}>
       <h3>Candidate applications</h3>
+      {externallyDisabled && <p role="status">Applicant details are temporarily unavailable while the workspace is busy.</p>}
+      <div hidden={Boolean(externallyDisabled)} aria-hidden={externallyDisabled ? "true" : undefined}>
 
       <button
         type="button"
@@ -207,27 +219,8 @@ export function CandidateApplicantList({
             Download CV
           </button>
 
-          <details style={{ marginTop: 16 }}>
-            <summary>View screening answers</summary>
-
-            {application.answers.map((item) => (
-              <div
-                key={item.question_id}
-                style={{ marginTop: 16 }}
-              >
-                <strong>
-                  {job.screening_questionnaire
-                    ?.questions?.[item.question_id - 1]
-                    ?.question ||
-                    `Question ${item.question_id}`}
-                </strong>
-
-                <p style={{ whiteSpace: "pre-wrap" }}>
-                  {item.answer}
-                </p>
-              </div>
-            ))}
-          </details>
+          <CapturedScreeningAnswers clientId={job.client_id} jobId={job.id} application={application} token={token}
+            disabled={busy || disabled} onAuthError={reportCurrentAuthError} onAccessDenied={clearAccess} />
           <AssessmentScorecard
             ownerId={job.owner_id}
             clientId={job.client_id}
@@ -278,6 +271,7 @@ export function CandidateApplicantList({
           </button>
         </div>
       )}
+      </div>
     </section>
   );
 }

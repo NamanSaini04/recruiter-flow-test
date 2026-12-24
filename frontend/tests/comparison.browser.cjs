@@ -30,8 +30,9 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
-  let mode = "ok", psychUnavailable = false, psychError = false, releaseHeld, markHeld, held;
+  let mode = "ok", psychUnavailable = false, psychError = false, releaseHeld, markHeld, held, releaseUpload, markUpload, uploadHeld;
   function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
+  function prepareUpload() { uploadHeld = new Promise(resolve => { markUpload = resolve; }); }
   await page.route("**/*", route => {
     const req = route.request();
     return new URL(req.url()).origin === url.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort();
@@ -39,8 +40,12 @@ async function main() {
   await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//, async route => {
     const req = route.request(), parsed = new URL(req.url()), path = parsed.pathname;
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "authorization,content-type" } });
-    assert.equal(req.method(), "GET");
     assert.ok(["Bearer fictional-recruiter-token", "Bearer fictional-recruiter-token-2"].includes(req.headers().authorization));
+    if (req.method() === "POST" && path === `/clients/${CLIENT}/jd-text`) {
+      markUpload(); await new Promise(resolve => { releaseUpload = resolve; });
+      return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify({text:""}) }).catch(() => {});
+    }
+    assert.equal(req.method(), "GET");
     let data, status = 200;
     const root = `/clients/${CLIENT}/jobs/${JOB}`;
     if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
@@ -54,8 +59,9 @@ async function main() {
     else if (path === root + `/applications/${APP}/review`) {
       if (mode === "unavailable") { status = 503; data = { detail: "Unavailable" }; }
       else if (mode === "changed") { status = 409; data = { detail: "Changed" }; }
-      else { if (["held", "scope", "timeout"].includes(mode)) { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); }
-        data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false }; }
+      else { if (["held", "scope", "timeout", "disabled-denial", "scope-denial"].includes(mode)) { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); }
+        if (["disabled-denial", "scope-denial"].includes(mode)) { status = 403; data = { detail: "Denied" }; }
+        else data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false }; }
     } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
       const id = path.split("/").at(-2); data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
     } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: applyAssessment };
@@ -73,6 +79,15 @@ async function main() {
     await page.goto(new URL("/workspace", url).href, { waitUntil: "domcontentloaded", timeout: 30000 });
     await page.getByText("View requisition details").click();
     const compare = page.getByRole("region", { name: "Candidate comparison" });
+    async function reloadFour() {
+      await compare.getByRole("button", { name: "Load APPLY applications" }).click();
+      await compare.getByLabel("Fictional Applicant 5").check();
+      await compare.getByRole("button", { name: "More APPLY applications" }).click();
+      await compare.getByLabel("Fictional Applicant 6").check();
+      await compare.getByLabel("Fictional Applicant 7").check();
+      await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+      await compare.getByLabel("Unverified profile title (unverified profile title)").check();
+    }
     await compare.getByRole("button", { name: "Load APPLY applications" }).click();
     await compare.getByLabel("Fictional Applicant 5").check();
     await compare.getByRole("button", { name: "More APPLY applications" }).click();
@@ -97,6 +112,29 @@ async function main() {
     await table.getByText("Override reason: Fictional review rationale.", { exact: false }).waitFor();
     await table.getByText("Design example missing").waitFor();
     await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
+    // A workspace-wide operation disables the comparison. Previously shown
+    // evidence must disappear immediately and require a fresh comparison.
+    const upload = page.locator('#job-form input[type="file"]');
+    prepareUpload(); await upload.setInputFiles({name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional fixture\n%%EOF")}); await uploadHeld;
+    await compare.getByText("Candidate comparison is temporarily unavailable.").waitFor();
+    assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    releaseUpload(); await upload.waitFor({state:"visible"}); await page.waitForFunction(() => !document.querySelector('#job-form input[type="file"]').disabled);
+    assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    assert.equal(await compare.getByText("Fictional Applicant 5").count(), 0);
+    await reloadFour();
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click(); await table.waitFor();
+
+    // A response already in flight when the workspace is disabled must not
+    // reappear after the workspace becomes available again, even if the
+    // server denies access after the browser has aborted the old request.
+    mode = "disabled-denial"; prepareHold(); await compare.getByRole("button", { name: "Compare selected candidates" }).click(); await held;
+    prepareUpload(); await upload.setInputFiles({name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional fixture\n%%EOF")}); await uploadHeld;
+    await compare.getByText("Candidate comparison is temporarily unavailable.").waitFor();
+    releaseHeld(); await page.waitForTimeout(100); assert.equal(await table.count(), 0);
+    releaseUpload(); await page.waitForFunction(() => !document.querySelector('#job-form input[type="file"]').disabled);
+    await page.waitForTimeout(100); assert.equal(await table.count(), 0);
+    assert.equal(await compare.getByLabel("Selected candidates").count(), 0); assert.equal(await compare.getByText("Fictional Applicant 5").count(), 0);
+    mode = "ok"; await reloadFour(); await compare.getByRole("button", { name: "Compare selected candidates" }).click(); await table.waitFor();
     // Psychometric results are opt-in, remain distinct from AI scores, and an
     // unavailable psychometric service must not hide the existing comparison.
     const psych = table.getByRole("region", { name: "Psychometric assessments" });
@@ -132,14 +170,21 @@ async function main() {
     mode = "changed"; await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     await compare.getByText("An assessment changed.", { exact: false }).waitFor();
     assert.equal(await table.count(), 0);
-    // A new authenticated scope must never show an old delayed comparison.
-    mode = "scope"; prepareHold(); await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    // A delayed denial from A must not clear B or a later return to A.
+    mode = "scope-denial"; prepareHold(); await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     await held;
     await page.evaluate(() => { sessionStorage.setItem("session", "fictional-recruiter-token-2"); window.dispatchEvent(new Event("pageshow")); });
+    await compare.waitFor({state:"detached"});
+    await page.getByText("View requisition details").click();
+    await compare.getByText("0 of 4 candidates selected.").waitFor();
+    await page.evaluate(() => { sessionStorage.setItem("session", "fictional-recruiter-token"); window.dispatchEvent(new Event("pageshow")); });
+    await compare.waitFor({state:"detached"});
+    await page.getByText("View requisition details").click();
     await compare.getByText("0 of 4 candidates selected.").waitFor();
     releaseHeld(); await page.waitForTimeout(200);
     assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
     assert.equal(await compare.getByText("Fictional Applicant 5").count(), 0);
+    assert.equal(await compare.getByRole("button", { name: "Load APPLY applications" }).isEnabled(), true);
 
     // A hung request clears selection and fails closed after the bounded timeout.
     mode = "ok";
@@ -164,7 +209,7 @@ async function main() {
     assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
     releaseHeld(); await page.waitForTimeout(200);
     assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
-    console.log("PASS: fictional comparison, pagination, missing data, failures, timeout, session change and denial race");
+    console.log("PASS: fictional comparison, workspace disable and delayed response, pagination, missing data, failures, timeout, session change and denial race");
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

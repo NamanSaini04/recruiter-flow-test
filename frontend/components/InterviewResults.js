@@ -52,7 +52,7 @@ export function InterviewCandidateResults({clientId, jobId, candidateId, kind, t
   const page = !disabled && loaded?.scope === scope ? loaded : null;
   return <section aria-label="Interview records">
     <h5>Interview records</h5>
-    {shortlistDraft && <p>These are live interview records for draft review. They are not included in released shortlist snapshots or exports.</p>}
+    {shortlistDraft && <p>These are live interview records for draft review. Enhanced releases can capture interview records when the relevant gates are enabled; legacy and previously released snapshots retain only what they captured. Review the selected release before exporting.</p>}
     <p>Human interview evaluations are separate from AI scores; recruiters make decisions.</p>
     <button type="button" disabled={disabled || denied || Boolean(busy) || !token} onClick={() => load()}>{busy === "list" ? "Loading interviews…" : "Load interview records"}</button>
     {busy === "history" && <p role="status">Loading interview history…</p>}{error && <p role="alert">{error}</p>}

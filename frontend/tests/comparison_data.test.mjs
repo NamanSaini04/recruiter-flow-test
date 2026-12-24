@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { loadComparison } from "../components/comparisonData.js";
+import { loadComparison, observedComparisonScope } from "../components/comparisonData.js";
 
 const client = "10000000-0000-4000-8000-000000000001";
 const job = "10000000-0000-4000-8000-000000000002";
@@ -40,6 +40,17 @@ function fetchFixture(changes = {}) {
   });
 }
 afterEach(() => mock.restoreAll());
+
+test("scope identity rejects stale responses after scope or epoch ABA", () => {
+  const epochA = {}, epochB = {};
+  const first = observedComparisonScope(null, "A", epochA);
+  assert.equal(observedComparisonScope(first, "A", epochA), first);
+  const second = observedComparisonScope(first, "B", epochA);
+  const restored = observedComparisonScope(second, "A", epochA);
+  assert.notEqual(restored, first);
+  const switchedEpoch = observedComparisonScope(restored, "A", epochB);
+  assert.notEqual(observedComparisonScope(switchedEpoch, "A", epochA), restored);
+});
 
 test("mixed comparison uses authenticated scoped existing APIs and retains separate AI and human scores", async () => {
   const fetch = fetchFixture();
