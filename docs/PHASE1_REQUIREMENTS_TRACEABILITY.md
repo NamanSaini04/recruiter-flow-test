@@ -22,6 +22,8 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **Psychometric owner prototype:** A default-off sticky guard covers five signed owner RPCs and closes three service mutations after activation. Existing candidate bearer links do not automatically revoke on role change. A separate role-independent current-owner opaque offboarding RPC exists without an application adapter; it discloses status/version metadata and has documented capacity, in-flight read and incarnation limits. No expiry or consent policy is inferred. Full RBAC/MFA and real Auth/PostgREST remain unverified.
 
+**HUNT assessment guard:** Four signed assessment read/list/override/reserve RPCs now use the 018 scoped recruiter gate. Shared service finalize/fail and bulk dispatch remain under their earlier service/fixture boundaries and can act on pending work after role revocation; blanket closure would break the fictional mock worker. No complete HUNT assessment RBAC or real local worker/Auth/PostgREST verification is claimed.
+
 ## Modules 1–9
 
 | Module and source | Confirmed scope | Current implementation and gaps at the review baseline | Outstanding integration or acceptance evidence |
