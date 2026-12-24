@@ -39,6 +39,9 @@ def test_hunt_evidence_is_not_accepted_as_apply_evidence():
 
 
 def test_hunt_engine_uses_only_unverified_supplied_evidence(monkeypatch):
+    # Exercise the legacy structured draft against a fake provider only; the
+    # independent privacy-stop tests do not override the production guard.
+    monkeypatch.setattr(hunt_assessment, "require_verified_candidate_inputs", lambda: None)
     monkeypatch.setenv("CANDIDATE_ASSESSMENT_AI_ENABLED", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "fictional")
     monkeypatch.setenv("OPENAI_MODEL", "fictional-model")
@@ -71,6 +74,9 @@ def test_hunt_evidence_rejects_empty_invisible_or_unbounded_input(text):
 
 @pytest.fixture
 def api(cloud_app, monkeypatch):
+    # The fake-provider reservation and recovery contract is tested beneath
+    # the production safety stop; dedicated tests leave the guard intact.
+    monkeypatch.setattr(cloud_app, "require_candidate_generation_privacy", lambda: None)
     monkeypatch.setitem(cloud_app.app.dependency_overrides, cloud_app.identity, lambda: (OWNER, "fictional-token"))
     monkeypatch.setattr(cloud_app, "require_recruiter_assessment_mode", lambda: "fictional-model")
     monkeypatch.setattr(cloud_app, "require_isolated_recruiter_assessment_access", lambda: None)
@@ -200,6 +206,7 @@ def test_disabled_database_assessment_gate_maps_to_safe_503(cloud_app, monkeypat
 
 @pytest.fixture
 def apply_api(cloud_app, monkeypatch):
+    monkeypatch.setattr(cloud_app, "require_candidate_generation_privacy", lambda: None)
     monkeypatch.setitem(cloud_app.app.dependency_overrides, cloud_app.identity, lambda: (OWNER, "fictional-token"))
     monkeypatch.setattr(cloud_app, "require_recruiter_assessment_mode", lambda: "fictional-model")
     monkeypatch.setattr(cloud_app, "require_owned_application_job", lambda *a: ({}, "fictional-token"))

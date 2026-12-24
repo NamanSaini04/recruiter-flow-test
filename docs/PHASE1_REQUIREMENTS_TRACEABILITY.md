@@ -10,6 +10,8 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **Interviewer prototype increment:** An isolated, default-off path binds an explicit interviewer assignment to one interview and exact role grants, with a separate versioned, evidence-backed 1–5 human scorecard. Omitted competencies remain unavailable. This does not migrate the existing interview APIs, complete cross-platform RBAC, establish an overall-score conversion, or change released snapshots. See the [handover](PROJECT_HANDOVER.md) for lifecycle boundaries and required real local Auth/PostgREST tests.
 
+**Candidate scoring privacy:** Single-candidate provider generation is currently stopped before reservation or provider construction for the legacy demo and isolated APPLY/HUNT paths. Historical results and fictional mock-only bulk work remain available. This fail-closed stop is not input minimization; a verified source-to-model and citation-provenance design is still required before generation can be restored.
+
 ## Modules 1–9
 
 | Module and source | Confirmed scope | Current implementation and gaps at the review baseline | Outstanding integration or acceptance evidence |

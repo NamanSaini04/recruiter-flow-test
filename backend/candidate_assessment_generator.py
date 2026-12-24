@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from candidate_assessment import build_screening_evidence
+from candidate_privacy_guard import CandidatePrivacyUnavailable, require_verified_candidate_inputs
 
 from candidate_assessment_result import (
     CandidateAssessmentResult,
@@ -254,6 +255,15 @@ def generate_candidate_assessment(
         raise CandidateAssessmentGenerationError(
             "AI assessment is not configured."
         )
+
+    # A prompt instruction is not evidence that arbitrary free text is safe.
+    # This guard has no runtime opt-out and executes before client creation.
+    try:
+        require_verified_candidate_inputs()
+    except CandidatePrivacyUnavailable:
+        raise CandidateAssessmentGenerationError(
+            "Candidate assessment generation is unavailable pending input privacy safeguards."
+        ) from None
 
     try:
 

@@ -361,6 +361,9 @@ def test_malformed_assessment_rpc_error(
 
 @pytest.fixture
 def generation_api(cloud_app, monkeypatch):
+    # Exercise the mocked persistence/recovery contract beneath the privacy
+    # stop. Separate tests assert the real guard before any reservation.
+    monkeypatch.setattr(cloud_app, "require_candidate_generation_privacy", lambda: None)
 
     import httpx
     import jwt

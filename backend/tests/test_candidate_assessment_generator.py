@@ -23,6 +23,11 @@ from screening_questionnaire import ScreeningQuestionnaire
 @pytest.fixture
 def ctx(monkeypatch):
 
+    # These existing tests exercise parsing and citation behavior with a fake
+    # provider. Production's privacy stop is covered separately without this
+    # explicit test-only override.
+    monkeypatch.setattr(generator, "require_verified_candidate_inputs", lambda: None)
+
     monkeypatch.setenv(
         "CANDIDATE_ASSESSMENT_AI_ENABLED", "true"
     )

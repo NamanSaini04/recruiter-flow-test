@@ -13,6 +13,7 @@ from candidate_assessment_generator import (
     materialize_assessment, source_excerpts,
 )
 from candidate_assessment_result import validate_assessment_for_framework
+from candidate_privacy_guard import CandidatePrivacyUnavailable, require_verified_candidate_inputs
 
 EVIDENCE_SOURCE = "recruiter_submitted_unverified"
 
@@ -50,6 +51,13 @@ def generate_hunt_assessment(framework, evidence_text):
     model = os.getenv("OPENAI_MODEL", "")
     if not api_key or not model or model != model.strip() or len(model) > 120:
         raise CandidateAssessmentGenerationError("Assessment is unavailable.")
+    # Do not construct a provider for unverified free-form candidate evidence.
+    try:
+        require_verified_candidate_inputs()
+    except CandidatePrivacyUnavailable:
+        raise CandidateAssessmentGenerationError(
+            "Candidate assessment generation is unavailable pending input privacy safeguards."
+        ) from None
     try:
         text = normalize_hunt_evidence(evidence_text)
         catalog, excerpts = {}, []

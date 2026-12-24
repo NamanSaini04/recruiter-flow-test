@@ -89,6 +89,7 @@ from hunt_assessment import (EVIDENCE_SOURCE, normalize_hunt_evidence,
                              validate_hunt_assessment, generate_hunt_assessment)
 
 from candidate_assessment import build_screening_evidence
+from candidate_privacy_guard import CandidatePrivacyUnavailable, require_verified_candidate_inputs
 
 from candidate_assessment_result import validate_assessment_sources
 
@@ -3972,6 +3973,14 @@ class AssessmentSourceRecord(BaseModel):
         le=5242880,
     )
 
+def require_candidate_generation_privacy():
+    """Stop unsafe provider work before any assessment reservation or dispatch."""
+    try:
+        require_verified_candidate_inputs()
+    except CandidatePrivacyUnavailable:
+        raise HTTPException(503, "Candidate assessment generation is unavailable pending input privacy safeguards.") from None
+
+
 def require_assessment_generation_mode(application_id):
 
     if (
@@ -4159,6 +4168,7 @@ def create_application_assessment(
         if (os.getenv("RECRUITER_ASSESSMENT_DEV_ENABLED") == "true"
                 or os.getenv("ASSESSMENT_ISOLATED_LOCAL_ONLY") == "true"):
             raise HTTPException(503, "Use the isolated recruiter assessment action.")
+        require_candidate_generation_privacy()
         model_id = require_assessment_generation_mode(application_id)
         return _create_application_assessment_impl(client_id, job_id, application_id, response, user, model_id)
 
@@ -4166,6 +4176,7 @@ def create_application_assessment(
 def _create_application_assessment_impl(client_id, job_id, application_id, response, user, model_id,
                                         request_id=None, on_dispatch=None):
 
+        require_candidate_generation_privacy()
         _, token = require_owned_application_job(
             client_id,
             job_id,
@@ -4594,6 +4605,7 @@ def list_application_assessment_versions(client_id: UUID, job_id: UUID, applicat
 def generate_recruiter_application_assessment(client_id: UUID, job_id: UUID, application_id: UUID,
                                               data: RecruiterAssessmentRequest, response: Response,
                                               user=Depends(identity)):
+    require_candidate_generation_privacy()
     model = require_recruiter_assessment_mode()
     _, token = require_owned_application_job(client_id, job_id, user)
     owner = user[0]
@@ -6331,6 +6343,7 @@ def override_hunt_score(client_id: UUID, job_id: UUID, candidate_id: UUID, data:
 @app.post("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/assessment", status_code=201)
 def create_hunt_assessment(client_id: UUID, job_id: UUID, candidate_id: UUID, data: HuntAssessmentRequest,
                            response: Response, user=Depends(identity)):
+    require_candidate_generation_privacy()
     model = require_recruiter_assessment_mode()
     token = require_hunt_job(client_id, job_id, user)
     owner = user[0]
