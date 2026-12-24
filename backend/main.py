@@ -183,13 +183,14 @@ class HuntSearchBodyLimitMiddleware:
         is_manager = (is_post and (parts[1:2] == ["manager"] or
                       (parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
                        and parts[5:6] == ["manager-invitations"])))
+        is_score_preview = (is_post and len(parts) == 7 and parts[1] == "clients" and parts[3] == "jobs" and parts[5:] == ["comparison", "overall-preview"])
         is_module9_access = is_post and parts[1:3] == ["module9", "access"]
         is_module9_stage = is_post and parts[1:3] == ["module9", "stage-settings"]
         is_module9_interviewer = is_post and parts[1:3] == ["module9", "interviewer"]
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer):
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer or is_score_preview):
             await self.app(scope, receive, send)
             return
-        max_bytes = 4096 if is_module9_stage else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
+        max_bytes = 4096 if is_module9_stage or is_score_preview else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -689,7 +690,7 @@ def cloud(method, path, token=None, **kwargs):
             return response.json()
         except ValueError:
             raise HTTPException(502, "Upstream response was not valid JSON.")
-    if path.startswith(("/rest/v1/rpc/m9_access_", "/rest/v1/rpc/m9_stage_", "/rest/v1/rpc/m9_interview_", "/rest/v1/rpc/m9_interviewer_", "/rest/v1/rpc/m9_owner_interview")):
+    if path.startswith(("/rest/v1/rpc/m9_access_", "/rest/v1/rpc/m9_stage_", "/rest/v1/rpc/m9_score_", "/rest/v1/rpc/m9_interview_", "/rest/v1/rpc/m9_interviewer_", "/rest/v1/rpc/m9_owner_interview")):
         if response.status_code in (401, 403):
             raise HTTPException(response.status_code, "Access management is unavailable.")
         try:
@@ -6624,6 +6625,7 @@ def owner_manager_history(client_id: UUID, job_id: UUID, response: Response,
 from module9_access import make_access_router
 from module9_stage_settings import make_stage_settings_router
 from module9_interviewer import make_interviewer_router
+from module9_score_preview import make_score_preview_router
 
 app.include_router(make_access_router(
     identity,
@@ -6636,6 +6638,12 @@ app.include_router(make_stage_settings_router(
     lambda name, user, payload: cloud("POST", "/rest/v1/rpc/" + name, user[1], json=payload),
 ))
 app.include_router(make_interviewer_router(
+    identity,
+    require_isolated_recruiter_assessment_access,
+    lambda name, user, payload: cloud("POST", "/rest/v1/rpc/" + name, user[1], json=payload),
+))
+
+app.include_router(make_score_preview_router(
     identity,
     require_isolated_recruiter_assessment_access,
     lambda name, user, payload: cloud("POST", "/rest/v1/rpc/" + name, user[1], json=payload),

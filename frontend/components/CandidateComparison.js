@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getJobApplications, listHunt } from "./api";
 import { loadComparison, observedComparisonScope } from "./comparisonData";
+import { getScorePreview } from "./scorePreview";
 import { assessmentProvenance } from "./assessmentProvenance";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
@@ -18,6 +19,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
   const [pages, setPages] = useState({ apply: null, hunt: null });
   const [selected, setSelected] = useState([]);
   const [result, setResult] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [denied, setDenied] = useState(false);
@@ -37,14 +39,14 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     sequence.current++; locked.current = false;
-    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null);
+    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setPreview(null);
     setBusy(""); setError(""); setDenied(false); setStateScope(scope);
     return () => { sequence.current++; controller.current?.abort(); controller.current = null; };
   }, [scope]);
   useEffect(() => {
     if (visibleEpoch === accessEpoch) return;
     sequence.current++; locked.current = false; controller.current?.abort(); controller.current = null;
-    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setPreview(null); setBusy("");
     setDenied(accessEpoch?.reason !== "unavailable");
     setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
     setVisibleEpoch(accessEpoch);
@@ -52,7 +54,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
   useEffect(() => {
     if (!disabled) return;
     sequence.current++; locked.current = false; controller.current?.abort(); controller.current = null;
-    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+    setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setPreview(null); setBusy("");
   }, [disabled]);
 
   async function execute(label, action) {
@@ -81,7 +83,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       if ([401, 403, 404, 503].includes(err.status) && sameScope()) {
         activeController.abort();
         sequence.current++; locked.current = false;
-        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setPreview(null); setBusy("");
         setDenied(err.status !== 503);
         setError(err.status === 503 ? "The assessment service is unavailable or disabled. Try again when it is available." : "Candidate access is unavailable. Reload the workspace or sign in again.");
         onShortlistAccessDenied?.(err.status === 503 ? "unavailable" : undefined);
@@ -92,11 +94,11 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       if (err.code === "COMPARISON_TIMEOUT") {
         activeController.abort();
         sequence.current++; locked.current = false;
-        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setBusy("");
+        setPages({ apply: null, hunt: null }); setSelected([]); setResult(null); setPreview(null); setBusy("");
         setError("The candidate request timed out. Reload candidates and try again.");
         return;
       }
-      setResult(null);
+      if (label === "preview") setPreview(null); else setResult(null);
       setError(err.status === 409 ? "An assessment changed. Reload the comparison before reviewing scores." : "The comparison could not be loaded. Try again.");
     } finally { clearTimeout(timer); activeController.signal.removeEventListener("abort", onAbort); if (controller.current === activeController) controller.current = null; if (current()) { locked.current = false; setBusy(""); } }
   }
@@ -116,7 +118,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
 
   function toggle(candidate) {
     if (busy || disabled || denied) return;
-    setResult(null); setError("");
+    setResult(null); setPreview(null); setError("");
     setSelected(old => old.some(item => candidateKey(item) === candidateKey(candidate))
       ? old.filter(item => candidateKey(item) !== candidateKey(candidate))
       : old.length < MAX_SELECTED ? [...old, candidate] : old);
@@ -125,9 +127,18 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
   async function compare() {
     if (selected.length < 2 || selected.length > MAX_SELECTED) return;
     await execute("compare", async (current, signal) => {
-      setResult(null);
+      setResult(null); setPreview(null);
       const data = await loadComparison(job.client_id, job.id, token, selected.map(({ kind, id }) => ({ kind, id })), { signal });
       if (current()) setResult(data);
+    });
+  }
+
+  async function loadPreview() {
+    if (!result || selected.length < 2) return;
+    await execute("preview", async (current, signal) => {
+      setPreview(null);
+      const value = await getScorePreview(job.client_id, job.id, token, selected.map(({ kind, id }) => ({ kind, id })), signal);
+      if (current()) setPreview(value);
     });
   }
 
@@ -163,6 +174,15 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
     <button type="button" disabled={Boolean(busy) || disabled || denied || !token || selected.length < 2} onClick={compare}>Compare selected candidates</button>
     {busy && <p role="status">{busy === "compare" ? "Loading comparison…" : "Loading candidates…"}</p>}
     {error && <p role="alert">{error}</p>}
+    {result && process.env.NEXT_PUBLIC_SCORE_PREVIEW_DEV_ENABLED === "true" && <section aria-label="Score availability preview">
+      <button type="button" disabled={Boolean(busy) || disabled || denied} onClick={loadPreview}>Preview overall score availability</button>
+      {preview && <>
+        <p>Isolated development preview; recruiters make all decisions. Candidate labels and comparison details were loaded separately and may have changed. This preview confirms only that the selected IDs existed when checked; it does not establish candidate identity across deletion and recreation. Reload after settings or candidate access changes.</p>
+        {preview.configured ? <><p>Job stage settings version {preview.settings.revision}.</p><ul>{Object.entries(preview.settings.weights).map(([stage, weight]) => <li key={stage}>{stage}: {weight}%</li>)}</ul></> : <p>No stage settings configured for this job. Defaults are not substituted.</p>}
+        <p>Stage score eligibility is unavailable for these candidates; completion has not been determined. No overall score or ranking is available.</p>
+        <ul>{preview.candidates.map((item, index) => <li key={candidateKey(item)}>{selected[index].label}: CV, questionnaire, psychometric and interview stage scores unavailable.</li>)}</ul>
+      </>}
+    </section>}
     {result && <div style={{ overflowX: "auto", marginTop: 16 }}>
       <table><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => <th scope="col" key={candidateKey(item)}>{selected[index].label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}</th>)}</tr></thead>
         <tbody><tr><th scope="row">Version and overall scores</th>{result.map(item => <td key={candidateKey(item)}>{item.assessment ? <>

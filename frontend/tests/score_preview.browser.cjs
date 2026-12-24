@@ -1,0 +1,171 @@
+// Fictional data only. Every API call is intercepted; no provider is contacted.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const { demoLeadership: demoResult } = require("./psychometricFixture.cjs");
+
+const CLIENT = "10000000-0000-4000-8000-000000000001", JOB = "10000000-0000-4000-8000-000000000002";
+const HUNT = "10000000-0000-4000-8000-000000000003", OWNER = "10000000-0000-4000-8000-000000000004";
+const APP = "10000000-0000-4000-8000-000000000005", APP2 = "10000000-0000-4000-8000-000000000006";
+const APP3 = "10000000-0000-4000-8000-000000000007", APP4 = "10000000-0000-4000-8000-000000000008";
+const AID = "10000000-0000-4000-8000-000000000009", HID = "10000000-0000-4000-8000-000000000010";
+const PSY_ID = "10000000-0000-4000-8000-000000000011", PSY_TEMPLATE = "10000000-0000-4000-8000-000000000012";
+const demoAssignment = {id:PSY_ID,status:"completed",candidate_kind:"apply",candidate_id:APP,template_id:PSY_TEMPLATE,template_version:1,template_kind:"leadership",layer:"foundation",response_version:1,link_revision:0,source_kind:"fictional_demo",source_version:"fictional-demo-v1",latest_result:demoResult};
+const pendingAssignment = {...demoAssignment, id: "10000000-0000-4000-8000-000000000013", candidate_id: APP2, status: "pending", response_version: 0, latest_result: null};
+const framework = { competencies: [{ name: "Python", description: "Programming", weight: 50 }, { name: "Design", description: "System design", weight: 50 }] };
+const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }, { competency_name: "Design", question: "Describe a design.", evaluation_guidance: "Look for examples." }] };
+const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
+const hunt = { id: HUNT, job_id: JOB, source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Unverified profile title", source_provider: "recruiter_submitted", status: "Hunted", linked_application_id: APP, link_revision: 1, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" };
+const applyAssessment = { model_id: "fictional-mock-only", assessment_id: AID, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 50, assessment_result: { competencies: [
+  { competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
+  { competency_name: "Design", score: null, rationale: "No supporting design evidence", evidence: [], missing_evidence: ["Design example missing"] },
+] } };
+const huntEvidence = "Built a fictional Python service.";
+const huntAssessment = { assessment_id: HID, candidate_id: HUNT, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fictional", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: null, coverage: 50, assessment_result: { competencies: [
+  { competency_name: "Python", score: 60, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] },
+  { competency_name: "Design", score: null, rationale: "No supplied design evidence", evidence: [], missing_evidence: ["Additional design evidence needed"] },
+] } };
+
+async function main() {
+  const url = new URL(process.env.TEST_URL || "http://127.0.0.1:13000");
+  if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
+  const page = await browser.newPage(); page.setDefaultTimeout(10000);
+  let previewMode = "ok", previewRequests = 0, markPreview, previewHeld, releasePreview;
+  let mode = "ok", psychUnavailable = false, psychError = false, releaseHeld, markHeld, held, releaseUpload, markUpload, uploadHeld;
+  function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
+  function prepareUpload() { uploadHeld = new Promise(resolve => { markUpload = resolve; }); }
+  await page.route("**/*", route => {
+    const req = route.request();
+    return new URL(req.url()).origin === url.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort();
+  });
+  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//, async route => {
+    const req = route.request(), parsed = new URL(req.url()), path = parsed.pathname;
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "authorization,content-type" } });
+    assert.ok(["Bearer fictional-recruiter-token", "Bearer fictional-recruiter-token-2"].includes(req.headers().authorization));
+    if (req.method() === "POST" && path === `/clients/${CLIENT}/jd-text`) {
+      markUpload(); await new Promise(resolve => { releaseUpload = resolve; });
+      return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify({text:""}) }).catch(() => {});
+    }
+    if (req.method() === "POST" && path === `/clients/${CLIENT}/jobs/${JOB}/comparison/overall-preview`) {
+      previewRequests++;
+      const candidates = req.postDataJSON().candidates;
+      assert.equal(candidates.length, 4);
+      if (["held-denial", "held-unavailable"].includes(previewMode)) {
+        const status = previewMode === "held-denial" ? 403 : 503;
+        markPreview(); await new Promise(resolve => { releasePreview = resolve; });
+        return route.fulfill({status,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"unavailable"})}).catch(() => {});
+      }
+      if (previewMode === "error") return route.fulfill({status: 500, contentType:"application/json", headers:{"access-control-allow-origin":"*"}, body:JSON.stringify({detail:"failure"})});
+      if (previewMode === "unavailable") return route.fulfill({status:503,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"disabled"})});
+      if (previewMode === "denied") return route.fulfill({status:403,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"denied"})});
+      const result={client_id:CLIENT,job_id:JOB,configured:previewMode!=="unconfigured",settings:previewMode==="unconfigured"?null:{incarnation_id:"10000000-0000-4000-8000-000000000099",revision:2,weights:{cv:"30",questionnaire:"10",psychometric:"25",interview:"35"}},candidates:candidates.map(c=>({...c,overall_score:null,stages:["cv","questionnaire","psychometric","interview"].map(stage=>({stage,availability:"unavailable",score:null}))}))};
+      return route.fulfill({status:200,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify(result)});
+    }
+    assert.equal(req.method(), "GET");
+    let data, status = 200;
+    const root = `/clients/${CLIENT}/jobs/${JOB}`;
+    if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
+    else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Data Engineer", location: "Dubai", status: "Active", competency_framework: framework, competency_revision: 1, competency_approved_at: "2026-12-23T10:00:00Z", competency_approved_by: OWNER, screening_questionnaire: questionnaire, screening_revision: 1, screening_competency_revision: 1, screening_approved_at: "2026-12-23T10:00:00Z", screening_approved_by: OWNER }];
+    else if (path.endsWith("/application-link")) { data = {}; status = 404; }
+    else if (path === root + "/applications") {
+      const offset = Number(parsed.searchParams.get("offset"));
+      data = offset === 0 ? { applications: [apply(APP)], has_more: true } : { applications: [apply(APP2), apply(APP3), apply(APP4)], has_more: false };
+    } else if (path === root + "/hunt/candidates") data = Number(parsed.searchParams.get("offset")) === 0 ? { candidates: [hunt], has_more: true } : { candidates: [], has_more: false };
+    else if (path === root + "/psychometric/assignments") { if (psychUnavailable) {status=503;data={detail:"Unavailable"};} else if (psychError) {status=500;data={detail:"Fictional failure"};} else {assert.equal(parsed.searchParams.get("candidate_kind"),"apply");const candidate = parsed.searchParams.get("candidate_id");data={assignments:candidate===APP?[demoAssignment]:candidate===APP2?[pendingAssignment]:[]};} }
+    else if (path === root + `/applications/${APP}/review`) {
+      if (mode === "unavailable") { status = 503; data = { detail: "Unavailable" }; }
+      else if (mode === "changed") { status = 409; data = { detail: "Changed" }; }
+      else { if (["held", "scope", "timeout", "disabled-denial", "scope-denial"].includes(mode)) { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); }
+        if (["disabled-denial", "scope-denial"].includes(mode)) { status = 403; data = { detail: "Denied" }; }
+        else data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false }; }
+    } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
+      const id = path.split("/").at(-2); data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
+    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: applyAssessment };
+    else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/assessment`)) data = { assessment: null };
+    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
+    else if (path === root + `/hunt/candidates/${HUNT}/assessment`) {
+      if (mode === "held") { status = 403; data = { detail: "Denied" }; }
+      else data = { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
+    } else { status = 404; data = {}; }
+    return route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(data) }).catch(() => {});
+  });
+  try {
+    await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.evaluate(() => sessionStorage.setItem("session", "fictional-recruiter-token"));
+    await page.goto(new URL("/workspace", url).href, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.getByText("View requisition details").click();
+    const compare = page.getByRole("region", { name: "Candidate comparison" });
+    async function reloadFour() {
+      await compare.getByRole("button", { name: "Load APPLY applications" }).click();
+      await compare.getByLabel("Fictional Applicant 5").check();
+      await compare.getByRole("button", { name: "More APPLY applications" }).click();
+      await compare.getByLabel("Fictional Applicant 6").check();
+      await compare.getByLabel("Fictional Applicant 7").check();
+      await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+      await compare.getByLabel("Unverified profile title (unverified profile title)").check();
+    }
+    await compare.getByRole("button", { name: "Load APPLY applications" }).click();
+    await compare.getByLabel("Fictional Applicant 5").check();
+    await compare.getByRole("button", { name: "More APPLY applications" }).click();
+    await compare.getByLabel("Fictional Applicant 6").check();
+    await compare.getByLabel("Fictional Applicant 7").check();
+    await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+    await compare.getByLabel("Unverified profile title (unverified profile title)").check();
+    await compare.getByRole("button", { name: "More saved HUNT profiles" }).click();
+    await compare.getByText("No saved HUNT profiles on this page.").waitFor();
+    await compare.getByRole("button", { name: "Previous saved HUNT profiles" }).click();
+    assert.equal(await compare.getByLabel("Unverified profile title (unverified profile title)").isChecked(), true);
+    assert.equal(await compare.getByLabel("Fictional Applicant 8").isDisabled(), true);
+    await compare.getByRole("button", { name: "Previous APPLY applications" }).click();
+    assert.equal(await compare.getByLabel("Fictional Applicant 5").isChecked(), true);
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    const table = compare.getByRole("table", { name: "Candidate assessment comparison" });
+    await table.waitFor();
+    await table.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).waitFor();
+    await table.getByText("No saved assessment. Scores and evidence are unavailable.").first().waitFor();
+    await table.getByText("Original AI score: 80 / 100.").waitFor();
+    await table.getByText("Recruiter-adjusted score: 75 / 100 (manual override).").waitFor();
+    await table.getByText("Override reason: Fictional review rationale.", { exact: false }).waitFor();
+    await table.getByText("Design example missing").waitFor();
+    await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
+    assert.equal(previewRequests, 0);
+    const preview = compare.getByRole("region", {name:"Score availability preview"});
+    await preview.getByRole("button", {name:"Preview overall score availability"}).click();
+    await preview.getByText("Job stage settings version 2.").waitFor();
+    await preview.getByText("Stage score eligibility is unavailable",{exact:false}).waitFor();
+    assert.equal(await preview.getByText("cv: 30%").count(), 1);
+    assert.equal(await preview.getByText("Fictional Applicant 5:",{exact:false}).count(), 1);
+    previewMode = "unconfigured";
+    await preview.getByRole("button", {name:"Preview overall score availability"}).click();
+    await preview.getByText("No stage settings configured for this job. Defaults are not substituted.").waitFor();
+    assert.equal(await preview.getByText("Job stage settings version 2.").count(), 0);
+    // A late denial after the workspace disables the comparison must never
+    // resurrect candidate labels, settings or the previous evidence table.
+    const upload = page.locator('#job-form input[type="file"]');
+    for (const heldMode of ["held-denial", "held-unavailable"]) {
+      previewMode = heldMode; previewHeld = new Promise(resolve => { markPreview = resolve; });
+      await preview.getByRole("button", {name:"Preview overall score availability"}).click();
+      await previewHeld;
+      prepareUpload(); await upload.setInputFiles({name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional\n%%EOF")}); await uploadHeld;
+      await compare.getByText("Candidate comparison is temporarily unavailable.").waitFor();
+      releasePreview(); await page.waitForTimeout(100); assert.equal(await table.count(), 0);
+      releaseUpload(); await page.waitForFunction(() => !document.querySelector('#job-form input[type="file"]').disabled);
+      assert.equal(await preview.count(), 0); assert.equal(await table.count(), 0);
+      await reloadFour(); await compare.getByRole("button",{name:"Compare selected candidates"}).click(); await table.waitFor();
+    }
+    previewMode = "denied";
+    await preview.getByRole("button", {name:"Preview overall score availability"}).click();
+    await compare.getByText("Candidate access is unavailable.",{exact:false}).waitFor();
+    assert.equal(await table.count(), 0);
+    await page.goto(new URL("/workspace", url).href, {waitUntil:"domcontentloaded"});
+    await page.getByText("View requisition details").click(); await reloadFour();
+    await compare.getByRole("button",{name:"Compare selected candidates"}).click(); await table.waitFor();
+    previewMode = "unavailable";
+    await preview.getByRole("button", {name:"Preview overall score availability"}).click();
+    await table.waitFor({state:"detached"});
+    await compare.getByText(/unavailable/i).first().waitFor();
+    assert.equal(await table.count(), 0); assert.equal(await preview.count(), 0);
+    console.log("PASS: fictional score availability preview, configuration and denial");
+  } finally { await browser.close(); }
+}
+main().catch(err => { console.error(err); process.exitCode = 1; });
