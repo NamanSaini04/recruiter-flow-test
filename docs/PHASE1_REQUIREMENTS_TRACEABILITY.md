@@ -20,6 +20,8 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **Shortlist owner prototype:** A default-off sticky guard covers the signed owner shortlist RPCs and prevents service-based enhanced capture after activation until signed-user assurance can be established. An explicit authorized unavailable mode preserves drafts and historical exports, but new enhanced releases are unavailable, manager access remains separate and historical owner/job incarnation is not established. Real local Auth/PostgREST and the full chain remain unverified.
 
+**Psychometric owner prototype:** A default-off sticky guard covers five signed owner RPCs and closes three service mutations after activation. Existing candidate bearer links do not automatically revoke on role change. A separate role-independent current-owner opaque offboarding RPC exists without an application adapter; it discloses status/version metadata and has documented capacity, in-flight read and incarnation limits. No expiry or consent policy is inferred. Full RBAC/MFA and real Auth/PostgREST remain unverified.
+
 ## Modules 1–9
 
 | Module and source | Confirmed scope | Current implementation and gaps at the review baseline | Outstanding integration or acceptance evidence |
