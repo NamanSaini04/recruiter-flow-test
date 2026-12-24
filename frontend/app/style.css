@@ -408,6 +408,20 @@ small,
 .comparison-table th:last-child, .comparison-table td:last-child { border-right: 0; }
 .comparison-table th { background: var(--surface); }
 .comparison-table td p + p { margin-top: 8px; }
+.comparison-score-meter {
+  display: block;
+  width: 100%;
+  height: 12px;
+  margin: 5px 0 12px;
+  accent-color: var(--coral);
+}
+.comparison-score-meter::-webkit-meter-bar {
+  background: var(--line);
+  border: 0;
+  border-radius: 6px;
+}
+.comparison-score-meter::-webkit-meter-optimum-value { background: var(--coral); border-radius: 6px; }
+.comparison-score-meter::-moz-meter-bar { background: var(--coral); border-radius: 6px; }
 .account-layout {
   display: grid;
   grid-template-columns: 1fr 1fr;

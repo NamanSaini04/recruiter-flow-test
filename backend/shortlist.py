@@ -9,11 +9,12 @@ import unicodedata
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 from openpyxl import Workbook
-from openpyxl.styles import Alignment
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from reportlab import __file__ as reportlab_file
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
+from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4
 
 from candidate_assessment import calculate_framework_score
@@ -371,6 +372,13 @@ def export_xlsx(release: Release) -> bytes:
         for cell in sheet[sheet.max_row]:
             cell.data_type = "s"
             cell.alignment = Alignment(wrap_text=True, vertical="top")
+    # Styling only: the sheet remains an exact field/value rendering of the
+    # selected release, with all cells explicitly stored as literal strings.
+    for cell in sheet[1]:
+        cell.fill = PatternFill(fill_type="solid", fgColor="FF0E1428")
+        cell.font = Font(bold=True, color="FFF5EBD9")
+        cell.border = Border(bottom=Side(style="medium", color="FFF96167"))
+    sheet.freeze_panes = "A2"
     sheet.column_dimensions["A"].width = 34
     sheet.column_dimensions["B"].width = 90
     try:
@@ -401,16 +409,44 @@ def _export_pdf_locked(release: Release) -> bytes:
         output = BytesIO()
         pdf = canvas.Canvas(output, pagesize=A4, pageCompression=1)
         width, height = A4
-        margin, line_height, y, pages = 40, 13, height - 40, 1
-        pdf.setFont(PDF_FONT, 9)
+        margin, line_height, pages = 40, 13, 1
+        top, bottom = height - 84, 52
+
+        def page_frame(number):
+            # These fixed brand labels are separate from the captured content;
+            # never infer a client, role, score or identity for an old release.
+            pdf.setFillColor(HexColor("#0e1428"))
+            pdf.rect(0, height - 60, width, 60, fill=1, stroke=0)
+            pdf.setFillColor(HexColor("#f96167"))
+            pdf.rect(0, height - 63, width, 3, fill=1, stroke=0)
+            pdf.setFillColor(HexColor("#f5ebd9"))
+            pdf.setFont(PDF_FONT, 10)
+            pdf.drawString(margin, height - 26, "AI by AI | Released shortlist")
+            pdf.setFont(PDF_FONT, 8)
+            pdf.drawString(margin, height - 42, "Prepared by Anam Irfan")
+            pdf.setFillColor(HexColor("#0e1428"))
+            pdf.setFont(PDF_FONT, 8)
+            pdf.drawString(margin, 26, "Prepared by Anam Irfan")
+            pdf.drawRightString(width - margin, 26, f"Page {number}")
+            pdf.setFont(PDF_FONT, 9)
+
+        def ensure_room():
+            nonlocal pages, y
+            if y < bottom:
+                pages += 1
+                if pages > MAX_PDF_PAGES:
+                    raise ExportError("Released snapshot is too large for PDF export.", 413)
+                pdf.showPage()
+                page_frame(pages)
+                y = top
+
+        pdf.setTitle("AI by AI released shortlist")
+        page_frame(pages)
+        y = top
         for logical_line in text.split("\n"):
             line = logical_line
             while line:
-                if y < margin:
-                    pages += 1
-                    if pages > MAX_PDF_PAGES:
-                        raise ExportError("Released snapshot is too large for PDF export.", 413)
-                    pdf.showPage(); pdf.setFont(PDF_FONT, 9); y = height - margin
+                ensure_room()
                 low, high = 1, min(len(line), 512)
                 while low < high:
                     mid = (low + high + 1) // 2
@@ -420,6 +456,7 @@ def _export_pdf_locked(release: Release) -> bytes:
                         high = mid - 1
                 pdf.drawString(margin, y, line[:low]); line = line[low:]; y -= line_height
             if not logical_line:
+                ensure_room()
                 y -= line_height
         pdf.save()
         return _finish_export(output.getvalue())

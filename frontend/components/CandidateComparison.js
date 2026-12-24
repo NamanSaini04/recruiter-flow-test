@@ -13,6 +13,13 @@ const REQUEST_TIMEOUT_MS = 15000;
 const score = value => value === null ? "Not available" : `${value} / 100`;
 const candidateKey = candidate => `${candidate.kind}:${candidate.id}`;
 
+function ScoreMeter({ value, label }) {
+  // Missing scores have no bar; a genuine zero remains a visible value.
+  if (!Number.isInteger(value) || value < 0 || value > 100) return null;
+  return <meter className="comparison-score-meter" min={0} max={100} value={value}
+    aria-label={label} aria-valuetext={`${value} out of 100`}>{value} / 100</meter>;
+}
+
 // Each column is a separate assessed record. Linked HUNT/APPLY records are
 // not merged: their recruiter-asserted identity link is not independently verified.
 export function CandidateComparison({ job, token, disabled, onAuthError, onSelectForShortlist, onShortlistAccessDenied, accessEpoch }) {
@@ -193,7 +200,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
         </> : <p>No saved assessment. Scores and evidence are unavailable.</p>}</td>)}</tr>
         <tr><th scope="row">Psychometric assessments (separate and indicative)</th>{result.map(item => <td key={candidateKey(item)}><PsychometricCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
         <tr><th scope="row">Human interview evaluations (separate)</th>{result.map(item => <td key={candidateKey(item)}><InterviewCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
-        {competencies.map(name => <tr key={name}><th scope="row">{name}</th>{result.map(item => {
+        {competencies.map(name => <tr key={name}><th scope="row">{name}</th>{result.map((item, index) => {
           const competency = item.assessment?.assessment_result.competencies.find(c => c.competency_name === name);
           const capturedCompetency = item.framework?.competencies.find(c => c.name === name);
           const override = item.overrides.find(o => o.competency_name === name);
@@ -201,7 +208,9 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
             <p>Captured weight: {capturedCompetency.weight}%.</p>
             <p>Captured definition: {capturedCompetency.description}</p>
             <p>Original AI score: {score(competency.score)}.</p>
+            <ScoreMeter value={competency.score} label={`Original AI score for ${name}: ${selected[index].label}`} />
             <p>Recruiter-adjusted score: {score(override ? override.score : competency.score)}{override ? " (manual override)" : " (no manual override)"}.</p>
+            <ScoreMeter value={override ? override.score : competency.score} label={`Recruiter-adjusted score for ${name}: ${selected[index].label}`} />
             {override && (override.event ? <p>Override reason: {override.event.reason}. Recorded by recruiter {override.event.actor_id}; {new Date(override.event.created_at).toLocaleString()} (audit event {override.event_id}).</p> : <p>Override audit event {override.event_id} was not returned in the loaded audit page; open the candidate's audit history for its reason and author.</p>)}
             <p>Rationale: {competency.rationale}</p>
             <strong>Supporting evidence</strong>{competency.evidence.length ? <ul>{competency.evidence.map((e, index) => <li key={index}>{e.source === "cv" ? "Submitted CV" : e.source === "screening" ? `Screening answer ${e.question_id}` : "Recruiter-submitted evidence (unverified)"}: “{e.quote}”</li>)}</ul> : <p>No supporting evidence.</p>}

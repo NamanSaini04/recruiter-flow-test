@@ -21,7 +21,7 @@ const applyAssessment = { model_id: "fictional-mock-only", assessment_id: AID, a
 ] } };
 const huntEvidence = "Built a fictional Python service.";
 const huntAssessment = { assessment_id: HID, candidate_id: HUNT, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fictional", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: null, coverage: 50, assessment_result: { competencies: [
-  { competency_name: "Python", score: 60, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] },
+  { competency_name: "Python", score: 0, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] },
   { competency_name: "Design", score: null, rationale: "No supplied design evidence", evidence: [], missing_evidence: ["Additional design evidence needed"] },
 ] } };
 
@@ -61,7 +61,15 @@ async function main() {
       else if (mode === "changed") { status = 409; data = { detail: "Changed" }; }
       else { if (["held", "scope", "timeout", "disabled-denial", "scope-denial"].includes(mode)) { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); }
         if (["disabled-denial", "scope-denial"].includes(mode)) { status = 403; data = { detail: "Denied" }; }
-        else data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false }; }
+        else {
+          data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false };
+          if (mode === "missing-original-override") {
+            data.adjusted_overall_score = 37.5;
+            data.adjusted_coverage = 100;
+            data.overrides.push({ competency_name: "Design", score: 0, event_id: 2 });
+            data.events.push({id:2,action:"score_override",assessment_id:AID,competency_name:"Design",previous_value:null,updated_value:0,reason:"Fictional manual review",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"});
+          }
+        } }
     } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
       const id = path.split("/").at(-2); data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
     } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: applyAssessment };
@@ -117,15 +125,32 @@ async function main() {
     await table.getByText("No saved assessment. Scores and evidence are unavailable.").first().waitFor();
     await table.getByText("Original AI score: 80 / 100.").waitFor();
     await table.getByText("Recruiter-adjusted score: 75 / 100 (manual override).").waitFor();
+    assert.equal(await table.getByRole("meter", { name: "Original AI score for Python: Fictional Applicant 5" }).getAttribute("value"), "80");
+    assert.equal(await table.getByRole("meter", { name: "Recruiter-adjusted score for Python: Fictional Applicant 5" }).getAttribute("value"), "75");
+    assert.equal(await table.getByRole("meter", { name: "Original AI score for Python: Unverified profile title" }).getAttribute("value"), "0");
+    assert.equal(await table.getByRole("meter", { name: "Recruiter-adjusted score for Python: Unverified profile title" }).getAttribute("value"), "0");
+    assert.equal(await table.getByRole("meter", { name: /score for Design:/ }).count(), 0);
+    await table.getByText("Original AI score: Not available.").first().waitFor();
     await table.getByText("Override reason: Fictional review rationale.", { exact: false }).waitFor();
     await table.getByText("Design example missing").waitFor();
     await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
+    // A manual score can exist even when the original AI score is missing.
+    mode = "missing-original-override";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    const designAdjusted = table.getByRole("meter", { name: "Recruiter-adjusted score for Design: Fictional Applicant 5" });
+    await designAdjusted.waitFor();
+    assert.equal(await designAdjusted.getAttribute("value"), "0");
+    assert.equal(await table.getByRole("meter", { name: "Original AI score for Design: Fictional Applicant 5" }).count(), 0);
+    await table.getByText("Fictional manual review", { exact: false }).waitFor();
+    mode = "ok";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await table.getByText("Recruiter-adjusted score: 75 / 100 (manual override).").waitFor();
     // A workspace-wide operation disables the comparison. Previously shown
     // evidence must disappear immediately and require a fresh comparison.
     const upload = page.locator('#job-form input[type="file"]');
     prepareUpload(); await upload.setInputFiles({name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional fixture\n%%EOF")}); await uploadHeld;
     await compare.getByText("Candidate comparison is temporarily unavailable.").waitFor();
-    assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    assert.equal(await table.count(), 0); assert.equal(await compare.getByRole("meter").count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
     releaseUpload(); await upload.waitFor({state:"visible"}); await page.waitForFunction(() => !document.querySelector('#job-form input[type="file"]').disabled);
     assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
     assert.equal(await compare.getByText("Fictional Applicant 5").count(), 0);
