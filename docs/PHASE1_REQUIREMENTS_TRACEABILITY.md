@@ -24,6 +24,8 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **HUNT assessment guard:** Four signed assessment read/list/override/reserve RPCs now use the 018 scoped recruiter gate. Shared service finalize/fail and bulk dispatch remain under their earlier service/fixture boundaries and can act on pending work after role revocation; blanket closure would break the fictional mock worker. No complete HUNT assessment RBAC or real local worker/Auth/PostgREST verification is claimed.
 
+**APPLY assessment guard:** Five signed context/latest/version/reserve RPCs use the 018 scoped recruiter gate. Unknown gate state now denies historical assessment reads until local initialization, and context/latest are VOLATILE so direct GET/read-only compatibility may change. Direct application RLS/Storage, service save/finalize/fail and bulk dispatch remain separate; no complete APPLY RBAC or full local integration is claimed.
+
 ## Modules 1–9
 
 | Module and source | Confirmed scope | Current implementation and gaps at the review baseline | Outstanding integration or acceptance evidence |

@@ -780,7 +780,7 @@ def cloud(method, path, token=None, **kwargs):
 
     if (
         path == "/rest/v1/rpc/get_latest_application_assessment"
-        and response.status_code in (401, 404, 409, 422)
+        and response.status_code in (401, 404, 409, 422, 503)
     ):
         try:
             error_body = response.json()
@@ -797,6 +797,7 @@ def cloud(method, path, token=None, **kwargs):
                 404: "Application unavailable.",
                 409: "Assessment context unavailable.",
                 422: "Invalid application identifiers.",
+                503: "Assessment functionality is unavailable.",
             }
 
             raise HTTPException(
@@ -811,7 +812,7 @@ def cloud(method, path, token=None, **kwargs):
 
     if (
         path == "/rest/v1/rpc/get_application_assessment_context"
-        and response.status_code in (401, 404, 409, 422)
+        and response.status_code in (401, 404, 409, 422, 503)
     ):
         try:
             error_body = response.json()
@@ -828,6 +829,7 @@ def cloud(method, path, token=None, **kwargs):
                 404: "Application unavailable.",
                 409: "Assessment context unavailable.",
                 422: "Invalid application identifiers.",
+                503: "Assessment functionality is unavailable.",
             }
 
             raise HTTPException(
