@@ -9,7 +9,7 @@ export function RecruiterManagerPreview({ snapshot, disabled }) {
   const [open, setOpen] = useState(false);
   return <section aria-label="Recruiter-only hiring manager preview" style={{ marginTop: 24 }}>
     <h4>Hiring manager workspace preview</h4>
-    <p>Recruiter-only prototype. No hiring manager access, invitations or sharing are configured. This preview may contain sensitive recruiter notes and assessment information. Sharing and redaction are not configured; their requirements remain to be defined.</p>
+    <p>Recruiter-only prototype. This preview does not grant manager access or send invitations. A separate fictional manager workspace requires explicit isolated-development enablement; external sharing is not configured. This preview may contain sensitive recruiter notes and assessment information. Sharing and redaction requirements remain to be defined.</p>
     {!snapshot ? <p>Select a released shortlist version to preview.</p> : <>
       <button type="button" disabled={disabled} onClick={() => setOpen(value => !value)}>{open ? "Close recruiter-only preview" : "Open recruiter-only preview"}</button>
       {open && <div aria-label="Previewed released version">

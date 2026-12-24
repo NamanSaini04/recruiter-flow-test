@@ -45,7 +45,7 @@ async function main(){
   await workspace();const panel=page.getByRole("region",{name:"Shortlist management"});
   let section=panel.getByRole("region",{name:"Recruiter-only hiring manager preview"});await section.getByText("Select a released shortlist version to preview.").waitFor();
   await openVersion(1);let before=requests.length;section=await openPreview(panel);await page.waitForTimeout(100);assert.equal(requests.length,before,"opening preview must not fetch or share data");
-  await section.getByText("Recruiter-only prototype",{exact:false}).waitFor();await section.getByText("No hiring manager access, invitations or sharing",{exact:false}).waitFor();await section.getByText("Sharing and redaction are not configured",{exact:false}).waitFor();
+  await section.getByText("Recruiter-only prototype",{exact:false}).waitFor();await section.getByText("This preview does not grant manager access or send invitations",{exact:false}).waitFor();await section.getByText("external sharing is not configured",{exact:false}).waitFor();
   await section.getByText("Released shortlist version 1",{exact:false}).waitFor();await section.getByText("Fictional shortlist note v1",{exact:false}).waitFor();
   await section.getByText("Original AI score: 80 / 100",{exact:false}).waitFor();await section.getByText("Recruiter-adjusted score: 75 / 100",{exact:false}).waitFor();
   await section.getByText("Override reason: Fictional override reason",{exact:false}).waitFor();await section.getByText("Fictional CV evidence v1",{exact:false}).waitFor();

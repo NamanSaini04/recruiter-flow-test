@@ -1,7 +1,8 @@
-// All candidate data is fictional and every API request is intercepted.
+// Fictional public application through recruiter shortlist release. All API
+// responses are mocked; this is not a Supabase, provider or export-content test.
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
-const CLIENT = "10000000-0000-4000-8000-000000000001", JOB = "10000000-0000-4000-8000-000000000002", HUNT = "10000000-0000-4000-8000-000000000003", OWNER = "10000000-0000-4000-8000-000000000004", APP = "10000000-0000-4000-8000-000000000005", APP2 = "10000000-0000-4000-8000-000000000006", AID = "10000000-0000-4000-8000-000000000007", HID = "10000000-0000-4000-8000-000000000008";
+const CLIENT = "10000000-0000-4000-8000-000000000001", JOB = "10000000-0000-4000-8000-000000000002", HUNT = "10000000-0000-4000-8000-000000000003", OWNER = "10000000-0000-4000-8000-000000000004", APP = "10000000-0000-4000-8000-000000000005", APP2 = "10000000-0000-4000-8000-000000000006", AID = "10000000-0000-4000-8000-000000000007", HID = "10000000-0000-4000-8000-000000000008", LINK = "10000000-0000-4000-8000-000000000013";
 const framework = { competencies: [{ name: "Python", description: "Programming", weight: 100 }] };
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }] };
 const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", submitted_at: "2026-12-23T10:00:00Z", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
@@ -17,7 +18,7 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage({ acceptDownloads: true }); page.setDefaultTimeout(12000);
-  let mode = "ok", draft = { revision: 0, note: "", items: [] }, releases = [], events = [], cancelled = new Set(), exportPaths = [], held, releaseHeld, markHeld, interviewVersion = 2, reviewed = null, reviewMode = "enhanced";
+  let mode = "ok", submitted = false, draft = { revision: 0, note: "", items: [] }, releases = [], events = [], cancelled = new Set(), exportPaths = [], held, releaseHeld, markHeld, interviewVersion = 2, reviewed = null, reviewMode = "enhanced";
   function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
   const root = `/clients/${CLIENT}/jobs/${JOB}`, base = root + "/shortlist";
   const withLabels = d => ({ ...d, items: d.items.map(item => ({ ...item, label: label(item) })) });
@@ -26,12 +27,22 @@ async function main() {
   await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//, async route => {
     const req = route.request(), parsed = new URL(req.url()), path = parsed.pathname, method = req.method();
     if (method === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,PUT,OPTIONS", "access-control-allow-headers": "authorization,content-type" } });
-    assert.equal(req.headers().authorization, "Bearer fictional-recruiter-token");
     let data, status = 200;
+    if (path === `/public/requisitions/${LINK}` && method === "GET") {
+      assert.equal(req.headers().authorization, undefined);
+      data = {title:"Fictional Data Engineer", location:"Dubai", questions:[{question_id:1,question:"Describe a project."}]};
+    } else if (path === `/public/requisitions/${LINK}/applications` && method === "POST") {
+      assert.equal(req.headers().authorization, undefined);
+      assert.equal(submitted, false, "The fictional application is submitted only once.");
+      const body = req.postDataBuffer().toString("utf8");
+      for (const value of ["Fictional Applicant 5", "fictional@example.test", "Built a fictional report.", "fictional.pdf", "privacy_acknowledged"]) assert.ok(body.includes(value));
+      submitted = true; status = 202; data = {status:"received"};
+    } else {
+      assert.equal(req.headers().authorization, "Bearer fictional-recruiter-token");
     if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
     else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Data Engineer", location: "Dubai", status: "Active", competency_framework: framework, competency_revision: 1, competency_approved_at: "2026-12-23T10:00:00Z", competency_approved_by: OWNER, screening_questionnaire: questionnaire, screening_revision: 1, screening_competency_revision: 1, screening_approved_at: "2026-12-23T10:00:00Z", screening_approved_by: OWNER }];
     else if (path.endsWith("/application-link")) { data = {}; status = 404; }
-    else if (path === root + "/applications") data = { applications: [apply(APP), apply(APP2)], has_more: false };
+    else if (path === root + "/applications") data = { applications: [...(submitted ? [apply(APP)] : []), apply(APP2)], has_more: false };
     else if (path === root + "/hunt/candidates") { if (mode === "source-denied") { status = 403; data = { detail: "Denied" }; } else data = { candidates: [hunt], has_more: false }; }
     else if (path === root + `/applications/${APP}/review` && mode === "held-nested-401") { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); status = 401; data = { detail: "Expired" }; }
     else if (path === base + "/capabilities" && method === "GET") { if (typeof mode === "number") { status = mode; data = {detail:"Unavailable"}; } else data = {review_mode:reviewMode}; }
@@ -81,6 +92,7 @@ async function main() {
       return route.fulfill({ status: 200, contentType: format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers: { "access-control-allow-origin": "*" }, body: `Fictional version ${path.split("/").at(-2)}` });
     } else if (path.match(new RegExp(`^${base}/releases/[0-9]+$`))) data = releases.find(x => x.version === Number(path.split("/").at(-1))) || {};
     else { status = 404; data = {}; }
+    }
     return route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(data) }).catch(() => {});
   });
   async function openWorkspace() {
@@ -90,6 +102,16 @@ async function main() {
     await page.getByText("View requisition details").click();
   }
   try {
+    assert.equal(submitted, false);
+    await page.goto(new URL(`/apply?token=${LINK}`, url).href, {waitUntil:"domcontentloaded"});
+    await page.getByLabel("Full name").fill("Fictional Applicant 5");
+    await page.getByLabel("Email address", {exact:true}).fill("fictional@example.test");
+    await page.locator('input[type="file"]').setInputFiles({name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional fixture\n%%EOF")});
+    await page.locator('textarea[name="answer_1"]').fill("Built a fictional report.");
+    await page.locator('input[name="privacy_acknowledged"]').check();
+    await page.getByRole("button", {name:"Submit application"}).click();
+    await page.getByRole("heading", {name:"Application received"}).waitFor();
+    assert.equal(submitted, true);
     await openWorkspace();
     const panel = page.getByRole("region", { name: "Shortlist management" });
     await page.getByRole("button", { name: "Load applicants" }).click();
@@ -245,7 +267,7 @@ async function main() {
         assert.equal(await area.getByLabel("Candidates queued for shortlist").count(), 0);
       }
     }
-    console.log("PASS: fictional shortlist selection, notes, releases, selected-version exports, conflicts, recovery, audit, late save and authorization clearing");
+    console.log("PASS: mocked fictional public application through recruiter shortlist selection, reviewed releases, selected-version exports, conflicts, recovery, audit and access clearing");
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
