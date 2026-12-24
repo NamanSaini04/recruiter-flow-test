@@ -8,6 +8,8 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **Subsequent authorization increment:** Isolated, separately gated recruiter-grant checks cover only the three APPLY candidate-review and six core HUNT RPCs, preserving their existing owner checks and without granting delegation. The isolated Admin guard checks the current session-associated verified factor, but is not global MFA and cannot bind an older JWT to the factor that elevated it. The shared legacy session helper rejects banned or soft-deleted accounts at its statement snapshot. Other API, direct database and service-role paths still need a deliberate four-role cutover; the account check is not an atomic cancellation of an in-flight transaction. Consult the [handover](PROJECT_HANDOVER.md) and [boundary inventory](MODULE9_AUTH_BOUNDARIES.md) before making broader claims.
 
+**Interviewer prototype increment:** An isolated, default-off path binds an explicit interviewer assignment to one interview and exact role grants, with a separate versioned, evidence-backed 1–5 human scorecard. Omitted competencies remain unavailable. This does not migrate the existing interview APIs, complete cross-platform RBAC, establish an overall-score conversion, or change released snapshots. See the [handover](PROJECT_HANDOVER.md) for lifecycle boundaries and required real local Auth/PostgREST tests.
+
 ## Modules 1–9
 
 | Module and source | Confirmed scope | Current implementation and gaps at the review baseline | Outstanding integration or acceptance evidence |

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { getJobApplications, listHunt, validateCompetencyFramework } from "./api";
 import { createInterview, getInterview, listInterviews, sameInterviewGuide, updateInterview } from "./interviewApi";
 import { InterviewCandidateResults } from "./InterviewResults";
+import { InterviewerAssignmentPanel } from "./InterviewerAssignmentPanel";
 import { localInterviewInput, utcInterviewInstant, interviewEditInstant } from "./interviewTime";
 
 function makeEditor(record) {
@@ -146,6 +147,7 @@ export function InterviewPanel({ job, token, disabled, onAuthError, onAccessDeni
       {record.framework.competencies.map(c=>{const v=editor.evaluations[c.name];return <fieldset key={c.name}><legend>{c.name} ({c.weight}% captured weight)</legend><p>{c.description}</p><label>Human rating for {c.name} (optional) <input type="number" min="0" max="100" step="1" value={v.rating} disabled={inactive||frozen||record.status==="cancelled"} onChange={e=>setEditor({...editor,evaluations:{...editor.evaluations,[c.name]:{...v,rating:e.target.value}}})} /></label><label>Recorded evidence for {c.name} <textarea maxLength={2000} value={v.evidence} disabled={inactive||frozen||record.status==="cancelled"} onChange={e=>setEditor({...editor,evaluations:{...editor.evaluations,[c.name]:{...v,evidence:e.target.value}}})} /></label><label>Evaluation note for {c.name} <textarea maxLength={2000} value={v.note} disabled={inactive||frozen||record.status==="cancelled"} onChange={e=>setEditor({...editor,evaluations:{...editor.evaluations,[c.name]:{...v,note:e.target.value}}})} /></label></fieldset>;})}
       {record.status==="cancelled"?<p>Cancelled interviews cannot be changed.</p>:<button type="submit" disabled={inactive||frozen}>Save interview version</button>}
     </form>}
+    <InterviewerAssignmentPanel job={job} record={record} token={token} disabled={inactive} accessEpoch={accessEpoch} onAuthError={onAuthError} onAccessDenied={onAccessDenied} />
     {candidate&&<InterviewCandidateResults clientId={job.client_id} jobId={job.id} candidateId={candidate.id} kind={source} token={token} disabled={inactive} onAuthError={onAuthError} onAccessDenied={onAccessDenied} />}
   </section>;
 }
