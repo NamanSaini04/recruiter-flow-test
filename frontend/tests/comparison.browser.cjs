@@ -105,6 +105,14 @@ async function main() {
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     const table = compare.getByRole("table", { name: "Candidate assessment comparison" });
     await table.waitFor();
+    const tableRegion = compare.getByRole("region", { name: "Scrollable candidate assessment comparison" });
+    await page.setViewportSize({ width: 320, height: 720 });
+    assert.equal(await tableRegion.getAttribute("tabindex"), "0");
+    const tableWidth = await tableRegion.evaluate(element => ({scroll: element.scrollWidth, client: element.clientWidth, viewport: innerWidth}));
+    assert.equal(tableWidth.scroll > tableWidth.client && tableWidth.client <= tableWidth.viewport, true, JSON.stringify(tableWidth));
+    await tableRegion.focus();
+    assert.equal(await tableRegion.evaluate(element => document.activeElement === element), true);
+    await page.setViewportSize({ width: 1280, height: 720 });
     await table.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).waitFor();
     await table.getByText("No saved assessment. Scores and evidence are unavailable.").first().waitFor();
     await table.getByText("Original AI score: 80 / 100.").waitFor();

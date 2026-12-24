@@ -154,6 +154,8 @@ def staging_app(monkeypatch, tmp_path):
     fixtures.mkdir()
     for source in BACKEND.glob("*.py"):
         shutil.copyfile(source, fixtures / source.name)
+    shutil.copyfile(BACKEND / "psychometric_demo_source.json", fixtures / "psychometric_demo_source.json")
+    shutil.copytree(BACKEND / "swagger_ui", fixtures / "swagger_ui")
     web = fixtures / "web"
     web.mkdir()
     for page in ("index", "login", "signup", "invitation", "workspace", "forgot-password", "reset-password"):

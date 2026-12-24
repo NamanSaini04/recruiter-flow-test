@@ -1,6 +1,8 @@
 import { Brand, ExampleBrief } from "../components/Brand";
 
 export default function Home() {
+  const managerAvailable = process.env.NEXT_PUBLIC_INVITE_ONLY !== "true" && process.env.NEXT_PUBLIC_MANAGER_DEV_ENABLED === "true";
+  const interviewerAvailable = process.env.NEXT_PUBLIC_INVITE_ONLY !== "true" && process.env.NEXT_PUBLIC_MODULE9_INTERVIEWER_DEV_ENABLED === "true";
   return (
     <>
       <Brand>
@@ -53,6 +55,16 @@ export default function Home() {
               <h2>Come back to it</h2>
               <p>Log in again to find your saved brief.</p>
             </div>
+          </div>
+        </section>
+        <section className="role-paths" aria-labelledby="role-paths-title">
+          <h2 id="role-paths-title">Choose your path</h2>
+          <p>Each workspace has its own access. What you can see depends on your role and permissions.</p>
+          <div className="role-paths-grid">
+            <article><h3>Recruiters</h3><p>Manage clients and requisitions.</p><a href="/login">Recruiter log in</a></article>
+            <article><h3>Candidates</h3><p>Open the job or assessment link provided by your recruiter.</p></article>
+            <article><h3>Interviewers</h3><p>Use the workspace for your assigned interviews.</p>{interviewerAvailable ? <a href="/interviewer">Interviewer workspace</a> : <p>Currently unavailable.</p>}</article>
+            <article><h3>Hiring managers</h3><p>Review only the shortlist versions shared with you.</p>{managerAvailable ? <a href="/manager">Hiring manager workspace</a> : <p>Currently unavailable.</p>}</article>
           </div>
         </section>
       </main>

@@ -12,7 +12,9 @@ WORKDIR /app
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/*.py ./
+COPY backend/psychometric_demo_source.json ./
 COPY backend/tester_ui/ ./tester_ui/
+COPY backend/swagger_ui/ ./swagger_ui/
 COPY --from=frontend /src/out ./web
 RUN groupadd --gid 10001 recruiter \
     && useradd --uid 10001 --gid 10001 --no-create-home --no-log-init --shell /usr/sbin/nologin recruiter \

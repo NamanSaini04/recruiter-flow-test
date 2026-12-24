@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from invitations import routes
-from main import ORIGIN, app, auth_action_retry_after
+from main import ORIGIN, SWAGGER_CSP, app, auth_action_retry_after
 
 PASSCODE = os.environ["TESTER_PASSCODE"]
 EXPIRES = int(os.environ["TESTER_EXPIRES_AT"])
@@ -97,9 +97,10 @@ async def tester_gate(request: Request, call_next):
     ).split(";", 1)[0].strip().lower()
 
     if content_type == "text/html":
-        response.headers["Content-Security-Policy"] = (
-            CONTENT_SECURITY_POLICY
-        )
+        # Trust only the exact, stricter docs policy set by the local docs
+        # handler. Raw URL paths can include an ASGI root_path prefix.
+        if response.headers.get("Content-Security-Policy") != SWAGGER_CSP:
+            response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
 

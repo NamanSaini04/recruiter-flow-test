@@ -6,6 +6,7 @@ import {
   getPublicRequisition,
   submitCandidateApplication,
 } from "../../components/api";
+import styles from "./apply.module.css";
 
 const MAX_CV_BYTES = 5 * 1024 * 1024;
 
@@ -138,14 +139,9 @@ export default function ApplyPage() {
   }
 
   return (
-    <main
-      style={{
-        maxWidth: 760,
-        margin: "48px auto",
-        padding: "0 24px",
-      }}
-    >
-      {loading && <p>Loading application...</p>}
+    <main className={styles.page}>
+      <div className={styles.content}>
+      {loading && <p role="status">Loading application...</p>}
 
       {error && (
         <section>
@@ -155,7 +151,7 @@ export default function ApplyPage() {
       )}
 
       {submitted && (
-        <section>
+        <section role="status">
           <h1>Application received</h1>
           <p>Thank you for your application.</p>
           <p>
@@ -306,6 +302,7 @@ export default function ApplyPage() {
           </form>
         </>
       )}
+      </div>
     </main>
   );
 }

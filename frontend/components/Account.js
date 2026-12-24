@@ -163,6 +163,15 @@ export default function Account({ signup = false }) {
               ? "Create a recruiter account to organise clients and save your first job brief."
               : "Open your client list and pick up the draft you last worked on."}
           </p>
+          {signup && <section className="auth-next-steps" aria-label="Recruiter account steps">
+            <h2>What happens next</h2>
+            <ol>
+              <li>{inviteSignup ? "Use your recruiter invitation and choose a password." : "Request a recruiter account with your email."}</li>
+              <li>{inviteSignup ? "Sign in with your invited account." : "Follow the confirmation instructions if a message arrives, then log in."}</li>
+              <li>Add a client and save a first draft in your workspace.</li>
+            </ol>
+            <p>Candidates should use the job link provided by their recruiter. Hiring managers and interviewers use their assigned access.</p>
+          </section>}
         </div>
         <section className="panel auth-panel">
           <h2>{signup ? "Sign up" : "Log in"}</h2>
@@ -182,7 +191,7 @@ export default function Account({ signup = false }) {
             )}
           {sent ? (
             <p className="notice" role="status">
-              Check your email for the confirmation link, then log in.
+              If this address can be registered, check your email for confirmation instructions, then log in. Delivery is managed by the account service.
             </p>
           ) : (
             <form onSubmit={submit}>

@@ -5,6 +5,7 @@ import { Brand } from "../../components/Brand";
 import { CompetencyEditor } from "../../components/CompetencyEditor";
 import { ScreeningQuestionnaireEditor } from "../../components/ScreeningQuestionnaireEditor";
 import { ManagerAccessControl } from "../../components/ManagerAccessControl";
+import { WorkspaceGettingStarted } from "../../components/WorkspaceGettingStarted";
 
 import {
   invitedStaging,
@@ -663,6 +664,7 @@ if (
             </button>
           )}
         </div>
+        <WorkspaceGettingStarted clients={visibleClients} selectedClientId={selected} jobs={visibleJobs} failed={error} />
         <div className="work-grid">
           <aside className="panel">
             <h2>Clients</h2>
@@ -693,7 +695,7 @@ if (
                 ))}
               </div>
             )}
-            <form onSubmit={(event) => submit(event, "client")}>
+            <form id="new-client-form" onSubmit={(event) => submit(event, "client")}>
               <label>
                 New client name
                 <input name="name" maxLength={160} required />

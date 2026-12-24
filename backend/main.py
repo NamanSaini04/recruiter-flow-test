@@ -56,7 +56,7 @@ from datetime import date
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.datastructures import MutableHeaders
 from pydantic import model_validator
 from pydantic import ValidationError
@@ -130,12 +130,74 @@ else:
     if not BASE.startswith("https://") and not is_isolated_assessment_runtime(BASE, ORIGIN):
         raise RuntimeError("SUPABASE_URL must use HTTPS.")
 
-app = FastAPI(title="AI by AI | Requisitions")
+app = FastAPI(
+    title="AI by AI | Requisitions",
+    docs_url=None,
+    redoc_url=None,
+    swagger_ui_oauth2_redirect_url=None,
+)
 app.add_middleware(CORSMiddleware, allow_origins=[ORIGIN], allow_headers=["Authorization","Content-Type"],
                    allow_methods=["GET","POST","PUT","PATCH"])
 
+# Serve a pinned Swagger UI from this origin. The tester middleware in staging
+# continues to guard the documentation and every one of these asset paths.
+SWAGGER_ASSETS = {
+    "swagger-ui-bundle.js": "application/javascript",
+    "swagger-ui.css": "text/css",
+    "favicon-32x32.png": "image/png",
+    "initializer.js": "application/javascript",
+}
+SWAGGER_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+    "frame-ancestors 'none'; form-action 'none'"
+)
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_documentation():
+    # Relative URLs preserve a trusted ASGI root_path without reflecting a
+    # caller-controlled host or injecting values into the document.
+    return HTMLResponse('''<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI by AI API documentation</title>
+<link rel="icon" href="./_docs/favicon-32x32.png">
+<link rel="stylesheet" href="./_docs/swagger-ui.css">
+</head><body><div id="swagger-ui">API documentation could not load. Ask your administrator to check the local documentation assets.</div>
+<script defer src="./_docs/swagger-ui-bundle.js"></script>
+<script defer src="./_docs/initializer.js"></script></body></html>''',
+                        headers={"Content-Security-Policy": SWAGGER_CSP})
+
+
+@app.get("/redoc", include_in_schema=False)
+def redoc_documentation():
+    # Preserve the documented path without loading ReDoc from a third party.
+    return RedirectResponse("./docs", status_code=307)
+
+
+@app.get("/_docs/{asset}", include_in_schema=False)
+def swagger_asset(asset: str):
+    content_type = SWAGGER_ASSETS.get(asset)
+    if content_type is None:
+        raise HTTPException(404, "Not found.")
+    return FileResponse(Path(__file__).resolve().parent / "swagger_ui" / asset,
+                        media_type=content_type)
+
+
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
-bearer = HTTPBearer(auto_error=False)
+# Keep recruiter identity tokens and candidate assessment capabilities
+# distinct in OpenAPI. Both retain the same runtime Bearer parsing.
+bearer = HTTPBearer(
+    scheme_name="RecruiterJWT",
+    bearerFormat="JWT",
+    description="Recruiter access token from sign-in; enter the token without a Bearer prefix.",
+    auto_error=False,
+)
+psychometric_bearer = HTTPBearer(
+    scheme_name="PsychometricCapability",
+    description="Candidate assessment capability, not a recruiter access token.",
+    auto_error=False,
+)
 DEMO_ID = "4a96ad91-eeaf-4bbb-b438-aae2e6fdbb56"
 
 # Baseline HTTP security headers for API responses.
@@ -5152,7 +5214,7 @@ def psychometric_history(client_id: UUID, job_id: UUID, assignment_id: UUID, res
 
 
 @app.post("/psychometric/candidate/view")
-def psychometric_candidate_view(request: Request, response: Response, credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+def psychometric_candidate_view(request: Request, response: Response, credentials: HTTPAuthorizationCredentials = Depends(psychometric_bearer)):
     require_psychometric_mode()
     cap = _psych_candidate_capability(credentials, request)
     assignment_id, status, version, items, spec = _psych_context(cap)
@@ -5164,7 +5226,7 @@ def psychometric_candidate_view(request: Request, response: Response, credential
 
 
 @app.post("/psychometric/candidate/submit")
-def psychometric_candidate_submit(data: PsychSubmitInput, request: Request, response: Response, credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+def psychometric_candidate_submit(data: PsychSubmitInput, request: Request, response: Response, credentials: HTTPAuthorizationCredentials = Depends(psychometric_bearer)):
     require_psychometric_mode()
     cap = _psych_candidate_capability(credentials, request)
     assignment_id, status, version, _, spec = _psych_context(cap)
@@ -5802,6 +5864,7 @@ def sign_up(data: Signup, request: Request):
             params={"redirect_to": f"{ORIGIN}/login"},
             json=data.model_dump(),
             timeout=10,
+            follow_redirects=False,
         )
     except httpx.RequestError:
         raise HTTPException(503, "Could not reach Supabase.")
