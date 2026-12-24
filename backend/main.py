@@ -5639,10 +5639,16 @@ def shortlist_capture_capabilities(client_id: UUID, job_id: UUID, response: Resp
     # reveal whether any protected records exist. 503 is never treated as a
     # signal that the caller may silently choose the legacy path.
     value = shortlist_rpc("shortlist_capture_capabilities", client_id, job_id, user)
-    if (not isinstance(value, dict) or set(value) != {"interview_enabled", "psychometric_enabled"}
+    if (not isinstance(value, dict) or set(value) not in (
+            {"interview_enabled", "psychometric_enabled"},
+            {"interview_enabled", "psychometric_enabled", "guarded_unavailable"})
             or type(value["interview_enabled"]) is not bool or type(value["psychometric_enabled"]) is not bool):
         raise HTTPException(502, "Shortlist capabilities could not be confirmed.")
-    if not value["interview_enabled"] and not value["psychometric_enabled"]:
+    if "guarded_unavailable" in value:
+        if value["guarded_unavailable"] is not True or not (value["interview_enabled"] or value["psychometric_enabled"]):
+            raise HTTPException(502, "Shortlist capabilities could not be confirmed.")
+        mode = "unavailable"
+    elif not value["interview_enabled"] and not value["psychometric_enabled"]:
         mode = "legacy"
     else:
         try:

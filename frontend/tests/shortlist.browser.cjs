@@ -167,6 +167,28 @@ async function main() {
       const waiting = page.waitForEvent("download"); await snapshot.getByRole("button", { name: button }).click(); const result = await waiting; assert.equal(result.suggestedFilename(), `shortlist-v1.${extension}`);
     }
     assert.deepEqual(exportPaths, [base + "/releases/1/export?format=pdf", base + "/releases/1/export?format=xlsx"]);
+    // An explicitly unavailable review mode blocks new release but leaves
+    // previously authorized immutable versions and both exports accessible.
+    reviewMode = "unavailable";
+    await panel.getByRole("button", { name: "Refresh shortlist draft" }).click();
+    await panel.getByText("Shortlist release is unavailable. No release mode was selected.").waitFor();
+    assert.equal(await panel.getByRole("button", { name: "Release shortlist", exact: true }).isDisabled(), true);
+    assert.equal(await panel.getByRole("checkbox", {name:"I choose to release this legacy shortlist",exact:false}).count(),0);
+    assert.equal(await panel.getByLabel("Shortlist notes").isEnabled(), true);
+    await panel.getByLabel("Shortlist notes").fill("Fictional draft while review is unavailable");
+    await panel.getByRole("button", {name:"Save shortlist draft"}).click();
+    await panel.getByText("Shortlist draft saved.", {exact:false}).waitFor();
+    await panel.getByRole("button", { name: "Load released versions" }).click();
+    await panel.getByRole("button", { name: "View version 1", exact: false }).click();
+    await snapshot.getByText("Fictional interview evidence version 2", {exact:false}).waitFor();
+    for (const [button, extension] of [["Download this version as PDF", "pdf"], ["Download this version as Excel", "xlsx"]]) {
+      const waiting = page.waitForEvent("download"); await snapshot.getByRole("button", { name: button }).click();
+      assert.equal((await waiting).suggestedFilename(), `shortlist-v1.${extension}`);
+    }
+    assert.deepEqual(exportPaths.slice(-2), [base + "/releases/1/export?format=pdf", base + "/releases/1/export?format=xlsx"]);
+    reviewMode = "enhanced";
+    await panel.getByRole("button", { name: "Refresh shortlist draft" }).click();
+    await panel.getByRole("button", { name: "Review evidence for release" }).waitFor();
     mode = "export-422"; await snapshot.getByRole("button", { name: "Download this version as PDF" }).click(); await panel.getByText("The PDF cannot represent some text", { exact: false }).waitFor();
     mode = "export-413"; await snapshot.getByRole("button", { name: "Download this version as Excel" }).click(); await panel.getByText("This released snapshot is too large", { exact: false }).waitFor();
     mode = "export-429"; await snapshot.getByRole("button", { name: "Download this version as PDF" }).click(); await panel.getByText("Export capacity is busy", { exact: false }).waitFor(); mode = "ok";

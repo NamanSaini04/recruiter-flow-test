@@ -18,6 +18,8 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **APPLY/HUNT gate cutover:** Migration 018 replaces the older downgradeable gates with conservative unknown/legacy/enforced states. Previously disabled gates, including on fresh databases, become unavailable until a trusted local DBA initializes each gate; fresh provenance is an external assertion. Strict cutover requires draining old database sessions. This does not cover all candidate routes or constitute a complete role cutover. See the [handover](PROJECT_HANDOVER.md) before any local migration.
 
+**Shortlist owner prototype:** A default-off sticky guard covers the signed owner shortlist RPCs and prevents service-based enhanced capture after activation until signed-user assurance can be established. An explicit authorized unavailable mode preserves drafts and historical exports, but new enhanced releases are unavailable, manager access remains separate and historical owner/job incarnation is not established. Real local Auth/PostgREST and the full chain remain unverified.
+
 ## Modules 1–9
 
 | Module and source | Confirmed scope | Current implementation and gaps at the review baseline | Outstanding integration or acceptance evidence |

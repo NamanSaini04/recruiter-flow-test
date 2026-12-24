@@ -187,6 +187,29 @@ def test_capability_never_turns_outages_or_invalid_gate_data_into_legacy(prepare
     assert client.get(root + "/capabilities").status_code == 502
 
 
+def test_guarded_capabilities_keep_history_available_without_downgrading_errors(prepared):
+    app, client, root, *_ = prepared
+    for interview, psych in ((True, False), (False, True), (True, True)):
+        app.shortlist_rpc.side_effect = lambda *_: {
+            "interview_enabled": interview, "psychometric_enabled": psych, "guarded_unavailable": True}
+        result = client.get(root + "/capabilities")
+        assert result.status_code == 200 and result.json() == {"review_mode": "unavailable"}
+        assert result.headers["cache-control"] == "no-store"
+    malformed = [
+        {"interview_enabled": False, "psychometric_enabled": False, "guarded_unavailable": True},
+        {"interview_enabled": True, "psychometric_enabled": False, "guarded_unavailable": False},
+        {"interview_enabled": True, "psychometric_enabled": False, "guarded_unavailable": 1},
+        {"interview_enabled": True, "guarded_unavailable": True},
+        {"interview_enabled": True, "psychometric_enabled": False, "guarded_unavailable": True, "extra": 1},
+    ]
+    for value in malformed:
+        app.shortlist_rpc.side_effect = lambda *_, value=value: value
+        assert client.get(root + "/capabilities").status_code == 502
+    for status in (401, 403, 404, 503):
+        app.shortlist_rpc.side_effect = HTTPException(status, "Unavailable.")
+        assert client.get(root + "/capabilities").status_code == status
+
+
 def test_unsupported_pdf_content_fails_before_attestation(prepared, monkeypatch):
     app, client, root, row, preview, request, calls = prepared
     monkeypatch.setattr(app, "require_interview_mode", lambda: None)
