@@ -107,6 +107,9 @@ from assessment_runtime import is_isolated_assessment_runtime
 from psychometric import source_template, source_kind, validate_source_template, validate_presentation, validate_responses, score_responses
 from interviews import InterviewCreate, InterviewUpdate, InterviewRecord
 from interview_integrations import integration_capabilities
+from manager_workspace import (InviteInput as ManagerInviteInput, RedeemInput as ManagerRedeemInput,
+                               RevokeInput as ManagerRevokeInput, FeedbackInput as ManagerFeedbackInput,
+                               Access as ManagerAccess, Feedback as ManagerFeedback, AuditEvent as ManagerAuditEvent)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
@@ -175,10 +178,13 @@ class HuntSearchBodyLimitMiddleware:
                             or (parts[1:2] == ["clients"] and parts[3:4] == ["jobs"] and parts[5:6] == ["psychometric"])))
         is_interview = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
                         and parts[5:6] == ["interviews"])
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview):
+        is_manager = (is_post and (parts[1:2] == ["manager"] or
+                      (parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
+                       and parts[5:6] == ["manager-invitations"])))
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager):
             await self.app(scope, receive, send)
             return
-        max_bytes = 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric else self.MAX_BYTES
+        max_bytes = 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -678,6 +684,17 @@ def cloud(method, path, token=None, **kwargs):
             return response.json()
         except ValueError:
             raise HTTPException(502, "Upstream response was not valid JSON.")
+    if path.startswith("/rest/v1/rpc/manager_"):
+        if response.status_code in (401, 403):
+            raise HTTPException(response.status_code, "Manager access is unavailable.")
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if (response.status_code in (404, 409, 422, 429, 503) and isinstance(error, dict)
+                and error.get("code") == f"PT{response.status_code}"):
+            raise HTTPException(response.status_code, "Manager access could not be confirmed.")
+        raise HTTPException(502, "Manager service response could not be confirmed.")
     if path in {"/rest/v1/rpc/get_shortlist_draft", "/rest/v1/rpc/save_shortlist_draft",
                 "/rest/v1/rpc/release_shortlist", "/rest/v1/rpc/list_shortlist_releases",
                 "/rest/v1/rpc/get_shortlist_release", "/rest/v1/rpc/get_shortlist_history",
@@ -4465,7 +4482,7 @@ def assessment_service_rpc(name, payload):
     except ValueError:
         raise HTTPException(502, "Invalid assessment service response.") from None
     if not upstream.is_success:
-        if (upstream.status_code in (401, 404, 409, 422, 503) or (name.startswith(("psych_", "shortlist_")) and upstream.status_code == 429)) and isinstance(value, dict) and value.get("code") == f"PT{upstream.status_code}":
+        if (upstream.status_code in (401, 404, 409, 422, 503) or (name.startswith(("psych_", "shortlist_", "manager_")) and upstream.status_code == 429)) and isinstance(value, dict) and value.get("code") == f"PT{upstream.status_code}":
             raise HTTPException(upstream.status_code, "Assessment could not be confirmed. Reload before retrying.")
         raise HTTPException(502, "Assessment could not be confirmed. Reload before retrying.")
     return value
@@ -6368,3 +6385,251 @@ def create_hunt_assessment(client_id: UUID, job_id: UUID, candidate_id: UUID, da
         raise
     finally:
         _assessment_dispatch_limiter.release()
+
+# Hiring-manager workspace: deliberately unavailable outside a verified,
+# explicitly enabled isolated local runtime. Authentication remains Supabase
+# Auth; invitation possession alone never authorizes access.
+def require_manager_workspace():
+    require_isolated_recruiter_assessment_access()
+    if os.getenv("MANAGER_WORKSPACE_DEV_ENABLED") != "true":
+        raise HTTPException(503, "Manager workspace is unavailable.")
+
+
+def manager_owner_rpc(name, client_id, job_id, user, extra=None):
+    require_manager_workspace()
+    if name in ("manager_list_access", "manager_revoke_access"):
+        # Metadata-only discovery/revocation must remain available after a job
+        # is deactivated; ownership and the active Auth session still apply.
+        require_application_link_mode()
+        client_access(client_id, user)
+        result = rows("talent_roles", user, {"id": str(job_id), "client_id": str(client_id)}, "id,client_id,owner_id")
+        if (not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict)
+                or result[0].get("id") != str(job_id) or result[0].get("client_id") != str(client_id)
+                or result[0].get("owner_id") != str(user[0])):
+            raise HTTPException(404, "Requisition unavailable.")
+        token = user[1]
+    else:
+        _, token = require_owned_application_job(client_id, job_id, user)
+    return cloud("POST", "/rest/v1/rpc/" + name, token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), **(extra or {})})
+
+
+def manager_rpc(name, user, extra=None):
+    require_manager_workspace()
+    return cloud("POST", "/rest/v1/rpc/" + name, user[1], json=extra or {})
+
+
+def manager_service_rpc(name, user, extra=None):
+    require_manager_workspace()
+    actor, token = user
+    session = verified_assessment_session_id(actor, token)
+    return assessment_service_rpc(name, {
+        "p_actor_id": str(actor), "p_session_id": str(session), **(extra or {})})
+
+
+def _manager_access(raw, *, owner=None, manager=None, client=None, job=None, version=None, invitation=None):
+    try:
+        item = ManagerAccess.model_validate(raw)
+        if ((owner is not None and item.owner_id != UUID(str(owner))) or
+                (manager is not None and item.manager_id != UUID(str(manager))) or
+                (client is not None and item.client_id != client) or
+                (job is not None and item.job_id != job) or
+                (version is not None and item.version != version) or
+                (invitation is not None and item.id != invitation)):
+            raise ValueError("Invalid manager scope.")
+        return item
+    except (ValidationError, ValueError, TypeError, AttributeError):
+        raise HTTPException(502, "Manager access could not be confirmed.") from None
+
+
+def _manager_items(raw, model, *, limit=250):
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"items"} or not isinstance(raw["items"], list) or len(raw["items"]) > limit:
+            raise ValueError("Invalid manager response.")
+        return [model.model_validate(item) for item in raw["items"]]
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Manager access could not be confirmed.") from None
+
+
+def _manager_invitation_parts(code):
+    # Exactly the canonical UUID and the 32-byte URL-safe random secret issued
+    # by this service. Never include the code in a URL, database or log.
+    import re
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43}", code, flags=re.IGNORECASE | re.ASCII):
+        raise HTTPException(422, "Invalid invitation.")
+    invitation, secret = code.split(".", 1)
+    invitation_id = UUID(invitation)
+    if not invitation_id.int:
+        raise HTTPException(422, "Invalid invitation.")
+    return invitation_id, hashlib.sha256(secret.encode("ascii")).hexdigest()
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/manager-invitations")
+def create_manager_invitation(client_id: UUID, job_id: UUID, data: ManagerInviteInput,
+                              response: Response, user=Depends(identity)):
+    require_manager_workspace()
+    require_owned_application_job(client_id, job_id, user)
+    if not data.invite_id.int or not data.manager_id.int or data.manager_id == UUID(str(user[0])):
+        raise HTTPException(422, "Invalid invitation.")
+    # Enforce the same runtime and source gates as an owner snapshot read
+    # before creating any invitation, including HUNT and captured domains.
+    read_shortlist_release(client_id, job_id, data.version, user)
+    secret = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(secret.encode("ascii")).hexdigest()
+    raw = manager_service_rpc("manager_create_invite", user, {
+        "p_client_id": str(client_id), "p_job_id": str(job_id), "p_version": data.version,
+        "p_invite_id": str(data.invite_id), "p_manager_id": str(data.manager_id), "p_digest": digest})
+    access = _manager_access(raw, owner=user[0], manager=data.manager_id, client=client_id,
+                             job=job_id, version=data.version, invitation=data.invite_id)
+    if access.state != "pending" or access.revision != 1:
+        raise HTTPException(502, "Manager invitation could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"invitation": access, "code": f"{data.invite_id}.{secret}"}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/manager-invitations")
+def list_manager_invitations(client_id: UUID, job_id: UUID, response: Response,
+                             version: int = Query(ge=1, le=2147483647), user=Depends(identity)):
+    raw = manager_owner_rpc("manager_list_access", client_id, job_id, user, {"p_version": version})
+    items = _manager_items(raw, ManagerAccess, limit=100)
+    for item in items:
+        _manager_access(item, owner=user[0], client=client_id, job=job_id, version=version)
+    if len({item.id for item in items}) != len(items):
+        raise HTTPException(502, "Manager access could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": items}
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/manager-invitations/{invitation_id}/revoke")
+def revoke_manager_invitation(client_id: UUID, job_id: UUID, invitation_id: UUID,
+                              data: ManagerRevokeInput, response: Response, user=Depends(identity)):
+    raw = manager_owner_rpc("manager_revoke_access", client_id, job_id, user, {
+        "p_invite_id": str(invitation_id), "p_expected_revision": data.expected_revision,
+        "p_request_id": str(data.request_id)})
+    access = _manager_access(raw, owner=user[0], client=client_id, job=job_id, invitation=invitation_id)
+    if access.state != "revoked" or access.revision != data.expected_revision + 1:
+        raise HTTPException(502, "Manager revocation could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return access
+
+
+@app.post("/manager/invitations/redeem")
+def redeem_manager_invitation(data: ManagerRedeemInput, response: Response, user=Depends(identity)):
+    require_manager_workspace()
+    invitation, digest = _manager_invitation_parts(data.code)
+    raw = manager_service_rpc("manager_redeem_invite", user, {
+        "p_invite_id": str(invitation), "p_digest": digest})
+    access = _manager_access(raw, manager=user[0], invitation=invitation)
+    if access.state != "active":
+        raise HTTPException(502, "Manager invitation could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return access
+
+
+@app.get("/manager/grants")
+def list_manager_grants(response: Response, user=Depends(identity)):
+    items = _manager_items(manager_rpc("manager_list_grants", user), ManagerAccess, limit=100)
+    if any(item.manager_id != UUID(str(user[0])) or item.state != "active" for item in items) or len({item.id for item in items}) != len(items):
+        raise HTTPException(502, "Manager access could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": items}
+
+
+def _manager_release(invitation_id, user):
+    raw = manager_rpc("manager_get_release", user, {"p_invite_id": str(invitation_id)})
+    if not isinstance(raw, dict) or set(raw) != {"access", "release"}:
+        raise HTTPException(502, "Manager release could not be confirmed.")
+    access = _manager_access(raw["access"], manager=user[0], invitation=invitation_id)
+    if access.state != "active":
+        raise HTTPException(502, "Manager release could not be confirmed.")
+    release = validate_shortlist_release(raw["release"], access.client_id, access.job_id, access.owner_id, access.version)
+    return access, release
+
+
+@app.get("/manager/grants/{invitation_id}")
+def get_manager_release(invitation_id: UUID, response: Response, user=Depends(identity)):
+    access, release = _manager_release(invitation_id, user)
+    response.headers["Cache-Control"] = "no-store"
+    return {"access": access, "release": release}
+
+
+@app.get("/manager/grants/{invitation_id}/feedback")
+def list_manager_feedback(invitation_id: UUID, response: Response, user=Depends(identity)):
+    _, release = _manager_release(invitation_id, user)
+    items = _manager_items(manager_rpc("manager_list_feedback", user, {"p_invite_id": str(invitation_id)}), ManagerFeedback)
+    candidates = {(item.kind, item.id) for item in release.items}
+    if any(item.invitation_id != invitation_id or item.actor_id != UUID(str(user[0])) or
+           (item.candidate_kind, item.candidate_id) not in candidates for item in items):
+        raise HTTPException(502, "Manager feedback could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": items}
+
+
+@app.post("/manager/grants/{invitation_id}/feedback")
+def write_manager_feedback(invitation_id: UUID, data: ManagerFeedbackInput, response: Response, user=Depends(identity)):
+    # Recheck the exact snapshot and all runtime gates before a write. The
+    # database independently checks the grant and membership under its locks.
+    _, release = _manager_release(invitation_id, user)
+    if not any(item.kind == data.candidate_kind and item.id == data.candidate_id for item in release.items):
+        raise HTTPException(404, "Candidate unavailable.")
+    raw = manager_rpc("manager_write_feedback", user, {
+        "p_invite_id": str(invitation_id), "p_kind": data.candidate_kind,
+        "p_candidate_id": str(data.candidate_id), "p_expected_revision": data.expected_revision,
+        "p_request_id": str(data.request_id), "p_strengths": data.strengths,
+        "p_concerns": data.concerns, "p_questions": data.questions})
+    try:
+        item = ManagerFeedback.model_validate(raw)
+        if (item.invitation_id != invitation_id or item.actor_id != UUID(str(user[0])) or
+                item.candidate_kind != data.candidate_kind or item.candidate_id != data.candidate_id or
+                item.request_id != data.request_id or item.revision != data.expected_revision + 1 or
+                (item.strengths, item.concerns, item.questions) != (data.strengths, data.concerns, data.questions)):
+            raise ValueError("Feedback differs from the submitted request.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Manager feedback could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return item
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/manager-feedback")
+def owner_manager_feedback(client_id: UUID, job_id: UUID, response: Response,
+                           version: int = Query(ge=1, le=2147483647), user=Depends(identity)):
+    access_rows = _manager_items(manager_owner_rpc("manager_list_access", client_id, job_id, user, {"p_version": version}), ManagerAccess, limit=100)
+    access = {row.id: _manager_access(row, owner=user[0], client=client_id, job=job_id, version=version) for row in access_rows}
+    if len(access) != len(access_rows):
+        raise HTTPException(502, "Manager access could not be confirmed.")
+    release = read_shortlist_release(client_id, job_id, version, user)
+    candidates = {(item.kind, item.id) for item in release.items}
+    raw = manager_owner_rpc("manager_owner_feedback", client_id, job_id, user, {"p_version": version})
+    items = _manager_items(raw, ManagerFeedback)
+    if any(item.invitation_id not in access or item.actor_id != access[item.invitation_id].manager_id or
+           (item.candidate_kind, item.candidate_id) not in candidates for item in items):
+        raise HTTPException(502, "Manager feedback could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": items}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/manager-history")
+def owner_manager_history(client_id: UUID, job_id: UUID, response: Response,
+                          version: int = Query(ge=1, le=2147483647), user=Depends(identity)):
+    access_rows = _manager_items(manager_owner_rpc("manager_list_access", client_id, job_id, user, {"p_version": version}), ManagerAccess, limit=100)
+    access = {row.id: _manager_access(row, owner=user[0], client=client_id, job=job_id, version=version) for row in access_rows}
+    if len(access) != len(access_rows):
+        raise HTTPException(502, "Manager access could not be confirmed.")
+    release = read_shortlist_release(client_id, job_id, version, user)
+    candidates = {(item.kind, item.id) for item in release.items}
+    raw = manager_owner_rpc("manager_owner_history", client_id, job_id, user, {"p_version": version})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"events"} or not isinstance(raw["events"], list) or len(raw["events"]) > 250:
+            raise ValueError("Invalid history.")
+        events = [ManagerAuditEvent.model_validate(event) for event in raw["events"]]
+        if (len({event.id for event in events}) != len(events) or any(
+                event.invitation_id not in access or
+                event.actor_id != (UUID(str(user[0])) if event.action in ("invited", "revoked")
+                                   else access[event.invitation_id].manager_id) or
+                (event.action == "feedback" and (event.candidate_kind, event.candidate_id) not in candidates)
+                for event in events)):
+            raise ValueError("Invalid manager history scope.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Manager history could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"events": events}

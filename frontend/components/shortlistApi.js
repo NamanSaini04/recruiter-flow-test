@@ -73,7 +73,7 @@ function validateItems(items, owner = null) {
   }
   return items;
 }
-function validateRelease(value, clientId, jobId, expectedVersion = null) {
+export function validateRelease(value, clientId, jobId, expectedVersion = null) {
   if (!value || value.client_id !== clientId || value.job_id !== jobId || !Number.isSafeInteger(value.version) || value.version < 1 || (expectedVersion !== null && value.version !== expectedVersion) || !id(value.release_id) || !id(value.released_by) || typeof value.released_at !== "string" || !Number.isFinite(Date.parse(value.released_at)) || !revision(value.draft_revision) || !note(value.note, 2000) || !Array.isArray(value.items) || value.items.length < 1 || value.items.length > 25) throw new Error("Invalid released shortlist.");
   validateItems(value.items, value.released_by);
   return value;

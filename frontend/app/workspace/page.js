@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { Brand } from "../../components/Brand";
 import { CompetencyEditor } from "../../components/CompetencyEditor";
 import { ScreeningQuestionnaireEditor } from "../../components/ScreeningQuestionnaireEditor";
+import { ManagerAccessControl } from "../../components/ManagerAccessControl";
 
 import {
   invitedStaging,
@@ -969,6 +970,7 @@ if (
     }
   />
 )}
+{job.status !== "Active" && <ManagerAccessControl key={`manager-access:${job.id}`} job={job} token={token} disabled={busy || editingJob !== null || job.client_id !== selected} onAuthError={report} />}
     </details>
   )}
 </div>

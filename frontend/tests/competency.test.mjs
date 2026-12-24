@@ -1,15 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+// Load a test-specific module instance: api.js captures its base URL at
+// import time and other test files may already have imported it with another
+// configuration when Node runs without process isolation.
+const previousEnv = {
+  NEXT_PUBLIC_INVITE_ONLY: process.env.NEXT_PUBLIC_INVITE_ONLY,
+  NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
+};
 process.env.NEXT_PUBLIC_INVITE_ONLY = "false";
 process.env.NEXT_PUBLIC_API_URL = "http://127.0.0.1:8000";
 
+let api;
+try {
+  api = await import("../components/api.js?competency-test");
+} finally {
+  for (const [key, value] of Object.entries(previousEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
 const {
   validateCompetencyFramework,
   prepareCompetencyFramework,
   generateCompetencies,
   approveCompetencyFramework,
-} = await import("../components/api.js");
+} = api;
 
 function framework() {
   return {
