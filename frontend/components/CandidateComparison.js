@@ -122,6 +122,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
     <p>Select two to four saved HUNT profiles or applications. This comparison is a point-in-time view; reload it after a review or assessment changes. Recruiters make all decisions.</p>
     <p>HUNT profile titles are unverified discovery metadata, not competency evidence. Linked HUNT and APPLY records remain separate; a recruiter-asserted identity link is not independent verification.</p>
     <p>Captured frameworks, weights and definitions may differ. A matching competency name does not establish identical assessment criteria.</p>
+    <p>Interview and psychometric records are loaded separately for each candidate. Their versions may have changed since the assessment comparison was loaded. No combined score or ranking is calculated; the recruiter decides.</p>
     {(["apply", "hunt"]).map(kind => {
       const page = pages[kind], heading = kind === "apply" ? "APPLY applications" : "saved HUNT profiles";
       return <section key={kind} aria-label={`Choose ${heading}`}>
@@ -163,6 +164,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
             <p>Captured definition: {capturedCompetency.description}</p>
             <p>Original AI score: {score(competency.score)}.</p>
             <p>Recruiter-adjusted score: {score(override ? override.score : competency.score)}{override ? " (manual override)" : " (no manual override)"}.</p>
+            {override && (override.event ? <p>Override reason: {override.event.reason}. Recorded by recruiter {override.event.actor_id}; {new Date(override.event.created_at).toLocaleString()} (audit event {override.event_id}).</p> : <p>Override audit event {override.event_id} was not returned in the loaded audit page; open the candidate's audit history for its reason and author.</p>)}
             <p>Rationale: {competency.rationale}</p>
             <strong>Supporting evidence</strong>{competency.evidence.length ? <ul>{competency.evidence.map((e, index) => <li key={index}>{e.source === "cv" ? "Submitted CV" : e.source === "screening" ? `Screening answer ${e.question_id}` : "Recruiter-submitted evidence (unverified)"}: “{e.quote}”</li>)}</ul> : <p>No supporting evidence.</p>}
             <strong>Missing information</strong>{competency.missing_evidence.length ? <ul>{competency.missing_evidence.map((text, index) => <li key={index}>{text}</li>)}</ul> : <p>None reported.</p>}

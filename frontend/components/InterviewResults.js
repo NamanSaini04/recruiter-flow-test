@@ -15,6 +15,7 @@ export function InterviewRecordView({ record }) {
     <ol>{record.questions.map(q => { const a = record.answers.find(x => x.question_id === q.id); return <li key={q.id}><strong>{q.competency_name}:</strong> {q.question}<p style={{whiteSpace:"pre-wrap"}}>Recorded answer: {a?.answer || "Not recorded"}</p></li>; })}</ol>
     <p style={{whiteSpace:"pre-wrap"}}>Interview notes: {record.notes || "None recorded"}</p>
     <h6>Human interview evaluations</h6>
+    <p>Recorded interview data: {record.evaluations.filter(e => e.rating !== null).length} of {record.framework.competencies.length} competencies rated; {record.answers.length} of {record.questions.length} structured questions answered. These counts describe recorded information, not candidate quality.</p>
     <p>Recruiter-entered interview observations; the interviewer's identity and the evidence are not independently verified. Ratings are not validated and remain separate from AI and recruiter-adjusted assessment scores.</p>
     <p>The captured interview framework may differ from earlier assessment frameworks. Matching names or numerical scales do not establish equivalent criteria.</p>
     <ul>{record.framework.competencies.map(c => { const e = record.evaluations.find(x => x.competency_name === c.name); return <li key={c.name}><strong>{c.name}:</strong> {!e ? "No evaluation recorded" : e.rating === null ? "No rating" : `${e.rating} / 100 (human-entered)`}{e && <><p style={{whiteSpace:"pre-wrap"}}>Recorded evidence: {e.evidence || "Not recorded"}</p><p style={{whiteSpace:"pre-wrap"}}>Evaluation note: {e.note || "None"}</p></>}</li>; })}</ul>
@@ -38,7 +39,7 @@ export function InterviewCandidateResults({clientId, jobId, candidateId, kind, t
     catch (err) {
       if (!current()) return;
       if ([401,403,404].includes(err.status)) { setLoaded(null); setHistory(null); setDenied(true); onAccessDenied?.(); if (err.status === 401) onAuthError?.(err); }
-      else if (err.status === 503 || err.code === "INTERVIEW_TIMEOUT") { setLoaded(null); setHistory(null); }
+      else { setLoaded(null); setHistory(null); }
       setError(err.status === 503 ? "Interview management is disabled or unavailable." : [401,403,404].includes(err.status) ? "Interview access is unavailable. Reload the workspace." : "Interview records could not be loaded. Please retry.");
     } finally { if (current()) { lock.current = false; setBusy(""); } if (controller.current === abort) controller.current = null; }
   }

@@ -28,6 +28,8 @@ test("candidate view and submission send capability only as bearer, use no-store
 test("completed candidate view contains no questionnaire and malformed receipts fail closed",async()=>{
  const fetch=mock.method(globalThis,"fetch",async()=>json({assignment_id:assignment,status:"completed",response_version:1,source_kind:"fictional_demo"}));
  assert.equal((await viewPsychometricCandidate(secret)).status,"completed");
+ fetch.mock.mockImplementation(async()=>json({assignment_id:assignment,status:"completed",response_version:0,source_kind:"fictional_demo"}));
+ await assert.rejects(viewPsychometricCandidate(secret),/Invalid completed/);
  fetch.mock.mockImplementation(async()=>json({assignment_id:assignment,status:"completed",response_version:1,source_kind:"fictional_demo",items:[{id:"leak"}]}));
  await assert.rejects(viewPsychometricCandidate(secret),/Invalid completed/);
  fetch.mock.mockImplementation(async()=>json({assignment_id:id(99),status:"completed",response_version:1}));
@@ -59,6 +61,8 @@ test("assessment results must match the assignment's frozen layer, kind, and sou
  const completed={...item,status:"completed",response_version:1,template_kind:"leadership",latest_result:demoLeadership};
  const fetch=mock.method(globalThis,"fetch",async()=>json({assignments:[completed]}));
  assert.equal((await listPsychometricAssignments(client,job,"fictional-recruiter-token","apply",candidate))[0].latest_result.leadership.core_index,66.67);
+ fetch.mock.mockImplementation(async()=>json({assignments:[{...completed,response_version:0,latest_result:null}]}));
+ await assert.rejects(listPsychometricAssignments(client,job,"fictional-recruiter-token","apply",candidate),/Invalid assignments/);
  fetch.mock.mockImplementation(async()=>json({assignments:[{...completed,layer:"executive"}]}));
  await assert.rejects(listPsychometricAssignments(client,job,"fictional-recruiter-token","apply",candidate),/Invalid assignments/);
  fetch.mock.mockImplementation(async()=>json({assignments:[{...completed,template_kind:"integrated"}]}));

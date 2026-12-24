@@ -10,6 +10,7 @@ const APP3 = "10000000-0000-4000-8000-000000000007", APP4 = "10000000-0000-4000-
 const AID = "10000000-0000-4000-8000-000000000009", HID = "10000000-0000-4000-8000-000000000010";
 const PSY_ID = "10000000-0000-4000-8000-000000000011", PSY_TEMPLATE = "10000000-0000-4000-8000-000000000012";
 const demoAssignment = {id:PSY_ID,status:"completed",candidate_kind:"apply",candidate_id:APP,template_id:PSY_TEMPLATE,template_version:1,template_kind:"leadership",layer:"foundation",response_version:1,link_revision:0,source_kind:"fictional_demo",source_version:"fictional-demo-v1",latest_result:demoResult};
+const pendingAssignment = {...demoAssignment, id: "10000000-0000-4000-8000-000000000013", candidate_id: APP2, status: "pending", response_version: 0, latest_result: null};
 const framework = { competencies: [{ name: "Python", description: "Programming", weight: 50 }, { name: "Design", description: "System design", weight: 50 }] };
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }, { competency_name: "Design", question: "Describe a design.", evaluation_guidance: "Look for examples." }] };
 const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
@@ -29,7 +30,7 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
-  let mode = "ok", psychUnavailable = false, releaseHeld, markHeld, held;
+  let mode = "ok", psychUnavailable = false, psychError = false, releaseHeld, markHeld, held;
   function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
   await page.route("**/*", route => {
     const req = route.request();
@@ -49,12 +50,12 @@ async function main() {
       const offset = Number(parsed.searchParams.get("offset"));
       data = offset === 0 ? { applications: [apply(APP)], has_more: true } : { applications: [apply(APP2), apply(APP3), apply(APP4)], has_more: false };
     } else if (path === root + "/hunt/candidates") data = Number(parsed.searchParams.get("offset")) === 0 ? { candidates: [hunt], has_more: true } : { candidates: [], has_more: false };
-    else if (path === root + "/psychometric/assignments") { if (psychUnavailable) {status=503;data={detail:"Unavailable"};} else {assert.equal(parsed.searchParams.get("candidate_kind"),"apply");data={assignments:parsed.searchParams.get("candidate_id")===APP?[demoAssignment]:[]};} }
+    else if (path === root + "/psychometric/assignments") { if (psychUnavailable) {status=503;data={detail:"Unavailable"};} else if (psychError) {status=500;data={detail:"Fictional failure"};} else {assert.equal(parsed.searchParams.get("candidate_kind"),"apply");const candidate = parsed.searchParams.get("candidate_id");data={assignments:candidate===APP?[demoAssignment]:candidate===APP2?[pendingAssignment]:[]};} }
     else if (path === root + `/applications/${APP}/review`) {
       if (mode === "unavailable") { status = 503; data = { detail: "Unavailable" }; }
       else if (mode === "changed") { status = 409; data = { detail: "Changed" }; }
       else { if (["held", "scope", "timeout"].includes(mode)) { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); }
-        data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [], has_more: false }; }
+        data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false }; }
     } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
       const id = path.split("/").at(-2); data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
     } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: applyAssessment };
@@ -93,6 +94,7 @@ async function main() {
     await table.getByText("No saved assessment. Scores and evidence are unavailable.").first().waitFor();
     await table.getByText("Original AI score: 80 / 100.").waitFor();
     await table.getByText("Recruiter-adjusted score: 75 / 100 (manual override).").waitFor();
+    await table.getByText("Override reason: Fictional review rationale.", { exact: false }).waitFor();
     await table.getByText("Design example missing").waitFor();
     await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
     // Psychometric results are opt-in, remain distinct from AI scores, and an
@@ -102,7 +104,17 @@ async function main() {
     await psych.nth(0).getByText("Fictional demonstration only; not validated; not for hiring.").waitFor();
     await psych.nth(0).getByText("Core index: 66.67", { exact: false }).waitFor();
     await psych.nth(1).getByRole("button", { name: "Load psychometric assessments" }).click();
-    await psych.nth(1).getByText("No psychometric assessments assigned.").waitFor();
+    await psych.nth(1).getByText("No response has been submitted; no result is available.").waitFor();
+    await psych.nth(1).getByText("response version 0", { exact: false }).waitFor();
+    await psych.nth(2).getByRole("button", { name: "Load psychometric assessments" }).click();
+    await psych.nth(2).getByText("No psychometric assessments assigned.").waitFor();
+    psychError = true;
+    await psych.nth(0).getByRole("button", { name: "Load psychometric assessments" }).click();
+    await psych.nth(0).getByText("Could not load psychometric assessments.", { exact: false }).waitFor();
+    assert.equal(await psych.nth(0).getByText("Core index: 66.67", { exact: false }).count(), 0);
+    psychError = false;
+    await psych.nth(0).getByRole("button", { name: "Load psychometric assessments" }).click();
+    await psych.nth(0).getByText("Core index: 66.67", { exact: false }).waitFor();
     assert.equal(await table.getByText("Original AI score: 80 / 100.").count(), 1);
     psychUnavailable = true;
     await psych.nth(0).getByRole("button", { name: "Load psychometric assessments" }).click();

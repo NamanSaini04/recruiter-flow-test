@@ -39,7 +39,7 @@ export function PsychometricCandidateResults({clientId, jobId, candidateId, kind
     try { await action(() => n===seq.current && currentScope.current===scope, abort.signal); }
     catch (err) {
       if(n!==seq.current || currentScope.current!==scope)return;
-      if(err.status===503){setLoaded(null);setHistory(null);}
+      setLoaded(null);setHistory(null);
       if([401,403,404].includes(err.status)) {setLoaded(null);setHistory(null);onAccessDenied?.();if(err.status===401)onAuthError?.(err);}
       setError(err.status===503 ? "Psychometric assessments are disabled or unavailable." : [401,403,404].includes(err.status) ? "Psychometric access is unavailable." : "Could not load psychometric assessments. Please retry.");
     } finally {if(n===seq.current&&currentScope.current===scope){lock.current=false;setBusy(false);}if(controller.current===abort)controller.current=null;}
@@ -53,7 +53,9 @@ export function PsychometricCandidateResults({clientId, jobId, candidateId, kind
     {safe && safe.length===0&&<p>No psychometric assessments assigned.</p>}
     {safe && safe.map(assignment => <section key={assignment.id}>
       <p>Assessment {assignment.id}: {assignment.status}; {assignment.source_kind === "fictional_demo" ? "FICTIONAL DEMONSTRATION ONLY; NOT VALIDATED; NOT FOR HIRING" : "authorized private source"}; {assignment.template_kind}, {assignment.layer}; template version {assignment.template_version}; response version {assignment.response_version}.</p>
-      {assignment.status === "completed" && <PsychometricResult result={assignment.latest_result} />}
+      {assignment.response_version === 0 && <p>No response has been submitted; no result is available.</p>}
+      {assignment.response_version > 0 && assignment.status !== "completed" && <p>A prior response exists in version history; the assignment is currently {assignment.status}. Review the historical result in context.</p>}
+      {assignment.status === "completed" && assignment.response_version > 0 && <PsychometricResult result={assignment.latest_result} />}
       <button type="button" disabled={disabled||busy} onClick={() => run(async (current,signal)=>{const value=await psychometricHistory(clientId,jobId,token,assignment.id,signal);if(value.assignment.candidate_kind!==kind||value.assignment.candidate_id!==candidateId||value.assignment.template_id!==assignment.template_id||value.assignment.template_version!==assignment.template_version||value.assignment.template_kind!==assignment.template_kind||value.assignment.layer!==assignment.layer||value.assignment.source_version!==assignment.source_version)throw new Error("Invalid assessment history scope.");if(current())setHistory({scope,assignmentId:assignment.id,value});})}>View response and audit history</button>
       {!disabled&&history?.scope===scope&&history.assignmentId===assignment.id&&<div><h6>Response versions</h6>{history.value.versions.length===0?<p>No responses submitted.</p>:history.value.versions.map(v=><details key={v.version}><summary>Version {v.version}, {v.submitted_at}</summary><PsychometricResult result={v.result} />{Array.isArray(v.responses)&&<ul>{v.responses.map((r,i)=>{const item=history.value.items.find(x=>x.id===r.item_id);const response=item?.part==="A"?item.options.find(o=>o.id===r.value)?.text:String(r.value);return <li key={i}>{item?.stem || "Question unavailable"}: {response || "Response unavailable"}</li>;})}</ul>}</details>)}<h6>Audit history</h6>{history.value.events.length===0?<p>No audit events.</p>:<ul>{history.value.events.map((event,i)=><li key={i}>{event.action} — {event.created_at}</li>)}</ul>}</div>}
     </section>)}

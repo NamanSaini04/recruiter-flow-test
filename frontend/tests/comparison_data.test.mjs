@@ -91,6 +91,45 @@ test("rejects human overrides that do not belong to the captured framework", asy
   await assert.rejects(loadComparison(client, job, "fictional-token", selections), /Invalid comparison overrides/);
 });
 
+test("binds an override reason to the exact assessment, competency, score and event", async () => {
+  const event = { id: 1, action: "score_override", assessment_id: applyAssessmentId, competency_name: "SQL", previous_value: null, updated_value: 70, actor_id: client, reason: "Fictional reviewer rationale", created_at: "2026-12-23T10:00:00Z" };
+  const fetch = fetchFixture({ review: json({ ...review, events: [event] }) });
+  const [applied] = await loadComparison(client, job, "fictional-token", selections);
+  assert.equal(applied.overrides[0].event.reason, event.reason);
+  for (const bad of [{ ...event, competency_name: "Python" }, { ...event, assessment_id: huntAssessmentId }, { ...event, updated_value: 69 }]) {
+    fetch.mock.mockImplementation(async url => {
+      if (url.includes("/hunt/candidates/")) return json(huntResult);
+      if (url.endsWith("/assessment-context")) return json(context);
+      if (url.includes("/review?")) return json({ ...review, events: [bad] });
+      if (url.endsWith("/assessment")) return json({ assessment });
+      throw new Error("Unexpected network request");
+    });
+    await assert.rejects(loadComparison(client, job, "fictional-token", selections), error => error.status === 409);
+  }
+});
+
+test("HUNT override audit provenance is bound to its own captured assessment", async () => {
+  const event = { id: 7, assessment_id: huntAssessmentId, competency_name: "Python", previous_value: 80, updated_value: 70, actor_id: client, reason: "Fictional HUNT review", created_at: "2026-12-23T10:00:00Z" };
+  const data = { ...huntResult, overrides: [{ competency_name: "Python", score: 70, event_id: 7 }], events: [event] };
+  const fetch = fetchFixture({ hunt: json(data) });
+  const [, sourced] = await loadComparison(client, job, "fictional-token", selections);
+  assert.equal(sourced.overrides[0].event.reason, event.reason);
+  fetch.mock.mockImplementation(async url => {
+    if (url.includes("/hunt/candidates/")) return json({ ...data, events: [{ ...event, assessment_id: applyAssessmentId }] });
+    if (url.endsWith("/assessment-context")) return json(context);
+    if (url.includes("/review?")) return json(review);
+    if (url.endsWith("/assessment")) return json({ assessment });
+    throw new Error("Unexpected network request");
+  });
+  await assert.rejects(loadComparison(client, job, "fictional-token", selections), error => error.status === 409);
+});
+
+test("an override whose audit event is outside the loaded page retains an explicit unavailable provenance", async () => {
+  fetchFixture();
+  const [applied] = await loadComparison(client, job, "fictional-token", selections);
+  assert.equal(applied.overrides[0].event, null);
+});
+
 test("does not suppress the HUNT development gate or access-denial errors", async () => {
   const fetch = fetchFixture({ hunt: json({ detail: "Unavailable" }, 503) });
   await assert.rejects(loadComparison(client, job, "fictional-token", selections), error => error.status === 503);

@@ -11,7 +11,7 @@ const scope = (clientId, jobId, token) => {
 };
 const validVersion = n => Number.isSafeInteger(n) && n >= 0 && n <= 2147483647;
 const validTemplate = t => plain(t) && uuid(t.id) && Number.isSafeInteger(t.version) && t.version > 0 && ["leadership", "saboteur", "integrated"].includes(t.kind) && bounded(t.label, 150) && bounded(t.layer, 40) && ["fictional_demo","authorized_private"].includes(t.source_kind) && bounded(t.source_version,120) && ((t.source_kind === "fictional_demo") === (t.source_version === "fictional-demo-v1"));
-const validAssignment = a => plain(a) && uuid(a.id) && ["pending", "completed", "revoked"].includes(a.status) && ["apply", "hunt"].includes(a.candidate_kind) && uuid(a.candidate_id) && uuid(a.template_id) && Number.isSafeInteger(a.template_version) && a.template_version > 0 && validVersion(a.response_version) && validVersion(a.link_revision) && ["integrated","leadership","saboteur"].includes(a.template_kind) && ["foundation","management","executive"].includes(a.layer) && ["fictional_demo","authorized_private"].includes(a.source_kind) && bounded(a.source_version,120) && ((a.source_kind === "fictional_demo") === (a.source_version === "fictional-demo-v1"));
+const validAssignment = a => plain(a) && uuid(a.id) && ["pending", "completed", "revoked"].includes(a.status) && ["apply", "hunt"].includes(a.candidate_kind) && uuid(a.candidate_id) && uuid(a.template_id) && Number.isSafeInteger(a.template_version) && a.template_version > 0 && validVersion(a.response_version) && (a.status !== "completed" || a.response_version > 0) && validVersion(a.link_revision) && ["integrated","leadership","saboteur"].includes(a.template_kind) && ["foundation","management","executive"].includes(a.layer) && ["fictional_demo","authorized_private"].includes(a.source_kind) && bounded(a.source_version,120) && ((a.source_kind === "fictional_demo") === (a.source_version === "fictional-demo-v1"));
 const validResult = (r,a) => plain(r) && r.schema_version === 1 && r.source_version === a.source_version && bounded(r.source,300) && bounded(r.layer,40) &&
   r.layer === a.layer && r.validity === (a.source_kind === "fictional_demo" ? "Fictional demonstration only; not validated; not for hiring" : "Indicative; not validated") &&
   (a.source_kind === "fictional_demo") === (r.source_version === "fictional-demo-v1") &&
@@ -79,6 +79,7 @@ export async function revokePsychometricAssignment(clientId, jobId, token, assig
 export function validatePsychometricPresentation(data) {
   if (!plain(data) || !only(data,["assignment_id","status","response_version","items","source_kind"]) || !uuid(data.assignment_id) || !["pending", "completed"].includes(data.status) || !validVersion(data.response_version) || !["fictional_demo","authorized_private"].includes(data.source_kind)) throw new Error("Invalid questionnaire.");
   if (data.status === "completed") {
+    if (data.response_version < 1) throw new Error("Invalid completed assessment.");
     if (data.items !== undefined && (!Array.isArray(data.items) || data.items.length)) throw new Error("Invalid completed assessment.");
     return data;
   }

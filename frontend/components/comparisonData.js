@@ -72,6 +72,21 @@ function validateOverrides(overrides, assessment, framework) {
   }
 }
 
+// The review endpoints return a bounded first page of events. Attach a reason
+// only when its ID and captured assessment/competency/score all match. Older
+// events may be outside that page; their absence is not an absence of an audit.
+function withOverrideProvenance(overrides, events, assessment, kind) {
+  return overrides.map(override => {
+    const matches = events.filter(event => event.id === override.event_id);
+    if (matches.length > 1) throw conflict();
+    const event = matches[0] ?? null;
+    if (event && ((kind === "apply" && event.action !== "score_override") ||
+        event.assessment_id.toLowerCase() !== assessment.assessment_id.toLowerCase() ||
+        event.competency_name !== override.competency_name || event.updated_value !== override.score)) throw conflict();
+    return { ...override, event };
+  });
+}
+
 async function loadCandidate(clientId, jobId, token, selection) {
   const { kind, id } = selection;
   if (kind === "hunt") {
@@ -80,7 +95,7 @@ async function loadCandidate(clientId, jobId, token, selection) {
     const assessment = result.assessment;
     const framework = result.framework ?? null;
     validateOverrides(result.overrides, assessment, framework);
-    return { kind, id, assessment, framework, overrides: result.overrides,
+    return { kind, id, assessment, framework, overrides: withOverrideProvenance(result.overrides, result.events, assessment, kind),
       adjusted_overall_score: result.adjusted_overall_score,
       adjusted_coverage: result.adjusted_coverage };
   }
@@ -95,7 +110,7 @@ async function loadCandidate(clientId, jobId, token, selection) {
   }
   if ((assessment?.assessment_id ?? null) !== review.assessment_id) throw conflict();
   validateOverrides(review.overrides, assessment, framework);
-  return { kind, id, assessment, framework, overrides: review.overrides,
+  return { kind, id, assessment, framework, overrides: withOverrideProvenance(review.overrides, review.events, assessment, kind),
     adjusted_overall_score: review.adjusted_overall_score,
     adjusted_coverage: review.adjusted_coverage };
 }
