@@ -196,8 +196,20 @@ def recruiter(cloud_app, monkeypatch):
     )
 
     def fake_cloud(method, path, token=None, **kwargs):
-        assert method == "GET"
         assert token == "recruiter-test-token"
+        if method == "POST":
+            assert path == "/rest/v1/rpc/m9_list_job_applications"
+            assert set(kwargs) == {"json"}
+            payload = kwargs["json"]
+            assert set(payload) == {"p_client_id", "p_job_id", "p_limit", "p_offset"}
+            assert payload["p_client_id"] == CLIENT and payload["p_job_id"] == JOB
+            assert type(payload["p_limit"]) is int and 1 <= payload["p_limit"] <= 100
+            assert type(payload["p_offset"]) is int and payload["p_offset"] >= 0
+            calls.append((path, payload))
+            offset, limit = payload["p_offset"], payload["p_limit"]
+            page = state["applications"][offset:offset + limit + 1]
+            return {"access": "available", "applications": page[:limit], "has_more": len(page) > limit}
+        assert method == "GET"
         params = kwargs["params"]
         calls.append((path, params))
         if path == "/rest/v1/talent_clients":

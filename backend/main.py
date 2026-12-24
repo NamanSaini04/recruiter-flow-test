@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from fastapi import Response
 from fastapi.exceptions import RequestValidationError
+from m9_applicant_listing import load_applicant_page
 from competency_framework import CompetencyApprovalInput
 import httpx
 import jwt
@@ -3387,64 +3388,12 @@ def list_job_applications(
         user,
     )
 
-    records = cloud(
-        "GET",
-        "/rest/v1/talent_applications",
-        token,
-        params={
-            "select": (
-                "id,job_id,candidate_name,"
-                "candidate_email,cv_size_bytes,"
-                "answers,screening_revision,"
-                "status,submitted_at"
-            ),
-            "job_id": f"eq.{job_id}",
-            "order": "submitted_at.desc,id.desc",
-            "limit": str(limit + 1),
-            "offset": str(offset),
-        },
+    result = load_applicant_page(
+        cloud, CandidateApplicantResponse, client_id, job_id, token,
+        role["screening_revision"], limit, offset,
     )
-
-    if (
-        not isinstance(records, list)
-        or len(records) > limit + 1
-    ):
-        raise HTTPException(
-            502,
-            "Invalid applicant response.",
-        )
-
-    try:
-        applicants = [
-            CandidateApplicantResponse.model_validate(
-                record
-            )
-            for record in records
-        ]
-
-    except ValidationError as exc:
-        raise HTTPException(
-            502,
-            "Invalid applicant data.",
-        ) from exc
-
-    for applicant in applicants:
-        if (
-            applicant.job_id != job_id
-            or applicant.screening_revision
-            != role["screening_revision"]
-        ):
-            raise HTTPException(
-                502,
-                "Invalid applicant metadata.",
-            )
-
     response.headers["Cache-Control"] = "no-store"
-
-    return {
-        "applications": applicants[:limit],
-        "has_more": len(applicants) > limit,
-    }
+    return result
 
 
 CandidateStage = Literal["Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"]
