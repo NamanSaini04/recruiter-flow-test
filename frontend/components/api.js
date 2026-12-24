@@ -1240,7 +1240,7 @@ export async function getApplicationAssessment(clientId, jobId, applicationId, t
   const framework = validateCompetencyFramework(context?.competency_framework);
   const validScore = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
   if (
-    assessment.application_id !== applicationId || assessment.job_id !== jobId || (assessmentId && assessment.assessment_id !== assessmentId) ||
+    (typeof assessment.model_id !== "string" || !assessment.model_id.trim() || assessment.model_id.length > 120) || assessment.application_id !== applicationId || assessment.job_id !== jobId || (assessmentId && assessment.assessment_id !== assessmentId) ||
     context.application_id !== applicationId || context.job_id !== jobId ||
     !Number.isInteger(assessment.competency_revision) ||
     !Number.isInteger(assessment.screening_revision) ||
@@ -1375,7 +1375,7 @@ export async function getHuntAssessment(clientId, jobId, candidateId, token, off
       !Number.isInteger(assessment.competency_revision) || assessment.competency_revision < 0 ||
       !Number.isInteger(assessment.version) || assessment.version < 1 || !validApplicationToken(assessment.generated_by) ||
       typeof assessment.generated_at !== "string" || !Number.isFinite(Date.parse(assessment.generated_at)) ||
-      typeof assessment.model_id !== "string" || !assessment.model_id.trim() || typeof assessment.rubric_version !== "string" || !assessment.rubric_version.trim() ||
+      typeof assessment.model_id !== "string" || !assessment.model_id.trim() || assessment.model_id.length > 120 || typeof assessment.rubric_version !== "string" || !assessment.rubric_version.trim() ||
       assessment.evidence_source !== "recruiter_submitted_unverified" || typeof assessment.evidence_text !== "string" || !assessment.evidence_text.trim() || assessment.evidence_text.length > 10000 ||
       !validScore(assessment.coverage) || !(assessment.overall_score === null || validScore(assessment.overall_score)) ||
       (assessment.coverage === 100) !== (assessment.overall_score !== null) ||

@@ -6,6 +6,7 @@ import { CandidateApplicantList } from "./CandidateApplicantList";
 import { HuntWorkspace } from "./HuntWorkspace";
 import { CandidateComparison } from "./CandidateComparison";
 import { ShortlistPanel } from "./ShortlistPanel";
+import { BulkAssessmentPanel } from "./BulkAssessmentPanel";
 import {
   request,
   prepareScreeningQuestionnaire,
@@ -491,6 +492,7 @@ export function ScreeningQuestionnaireEditor({
 />
         <HuntWorkspace key={`hunt:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
+        <BulkAssessmentPanel key={`bulk:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <ShortlistPanel key={`shortlist:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} selected={visibleShortlistSelection} selectionMessage={shortlistSelection.scope === shortlistScope ? shortlistSelection.message : ""} accessEpoch={shortlistAccessEpoch} onAccessDenied={clearShortlistAccess} onRemoveSelected={(kind, id) => setShortlistSelection(previous => previous.scope === shortlistScope ? { ...previous, items: previous.items.filter(item => item.kind !== kind || item.id !== id), message: "" } : previous)} onClearSelected={() => setShortlistSelection({ scope: shortlistScope, items: [], message: "" })} />
       </section>
     );

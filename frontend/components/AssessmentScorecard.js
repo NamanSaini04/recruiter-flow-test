@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { generateApplicationAssessment, getApplicationAssessment, getApplicationAssessmentHistory } from "./api";
 import { assessmentAttemptStore } from "./assessmentAttempts";
+import { assessmentProvenance } from "./assessmentProvenance";
 
 export function AssessmentScorecard({ ownerId, clientId, jobId, applicationId, token, disabled, onAuthError, onAccessDenied, onGenerationStateChange }) {
   const [state, setState] = useState({ status: "idle" });
@@ -161,6 +162,7 @@ export function AssessmentScorecard({ ownerId, clientId, jobId, applicationId, t
       {visible.status === "error" && <p role="alert">{visible.message}</p>}
       {visible.status === "ready" && <div>
         <h4>Assessment scorecard</h4>
+        <p><strong>{assessmentProvenance(assessment.model_id)}</strong></p>
         {visible.historical && <p>Historical assessment view. Candidate review and overrides apply to the latest assessment.</p>}
         <p>AI recommendations require recruiter review. Humans make hiring decisions.</p>
         <p>Overall score: {assessment.overall_score === null ? "Not available — evidence is incomplete" : `${assessment.overall_score} / 100`}</p>

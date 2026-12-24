@@ -156,7 +156,7 @@ export function CandidateApplicantList({
 
   if (visibleEpoch !== accessEpoch) return <section aria-label="Candidate applications"><h3>Candidate applications</h3><p role="status">Refreshing candidate access…</p></section>;
   return (
-    <section style={{ marginTop: 32 }}>
+    <section id={`applications-${job.id}`} style={{ marginTop: 32 }}>
       <h3>Candidate applications</h3>
 
       <button
@@ -183,6 +183,7 @@ export function CandidateApplicantList({
           style={{ marginTop: 20, padding: 16 }}
         >
           <legend>{application.candidate_name}</legend>
+          <p>Application record ID: {application.id}</p>
 
           <p>{application.candidate_email}</p>
 

@@ -9,7 +9,7 @@ const OWNER = "10000000-0000-4000-8000-000000000005";
 const root = `/clients/${CLIENT}/jobs/${JOB}/applications/${APP}`;
 const framework = { competencies: [{ name: "Python", description: "Programming", weight: 100 }] };
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }] };
-const assessment = { assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1,
+const assessment = { model_id: "fictional-mock-only", assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1,
   overall_score: 80, coverage: 100, assessment_result: { competencies: [
     { competency_name: "Python", score: 80, rationale: "Relevant work", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
   ] } };
@@ -63,7 +63,7 @@ async function main() {
     await page.goto(new URL("/workspace", url).href);
     await page.getByText("View requisition details").click();
     await page.getByRole("button", { name: "Load applicants" }).click();
-    await page.getByText("Fictional Candidate").waitFor();
+    await page.getByText("Fictional Candidate", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Load or refresh review" }).click();
     await page.getByText("Current stage: Applied").waitFor();
     await page.getByLabel("Next stage").selectOption("Screening");
@@ -91,8 +91,8 @@ async function main() {
     await page.getByText("The application or assessment changed.", { exact: false }).waitFor();
     denied = true;
     await page.getByRole("button", { name: "Load or refresh review" }).click();
-    await page.getByText("Applicant access is unavailable.", { exact: false }).waitFor();
-    assert.equal(await page.getByText("Fictional Candidate").count(), 0);
+    await page.locator(`#applications-${JOB}`).getByText("Candidate access is unavailable.", { exact: false }).waitFor();
+    assert.equal(await page.getByText("Fictional Candidate", { exact: true }).count(), 0);
     console.log("PASS mocked fictional stage, reason, score override, audit, conflict and denied-access workflow");
   } catch (error) { console.error((await page.locator("body").innerText()).slice(0, 2000)); throw error; }
   finally { await browser.close(); }

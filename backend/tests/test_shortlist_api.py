@@ -268,6 +268,38 @@ def test_exports_use_requested_immutable_snapshot_and_safe_response_headers(api)
             assert "Built a fictional caf\u00e9 report" in values
 
 
+def test_historical_snapshot_without_model_provenance_keeps_its_field_shape(api):
+    _, client, _, rpc = api
+    rpc.return_value = deepcopy(RELEASE)
+    response = client.get(ROOT + "/releases/1")
+    assert response.status_code == 200
+    assert "model_id" not in response.json()["items"][0]["assessment"]
+    snapshot = Release.model_validate(deepcopy(RELEASE))
+    assert "model_id" not in snapshot.model_dump(mode="json")["items"][0]["assessment"]
+    workbook = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)
+    assert "Not recorded in this release" in [cell.value for row in workbook.active for cell in row]
+
+
+def test_mock_provenance_is_retained_and_prominent_in_both_exports(api):
+    _, client, _, rpc = api
+    fictional = deepcopy(RELEASE)
+    fictional["items"][0]["assessment"]["model_id"] = "fictional-mock-only"
+    rpc.return_value = fictional
+    response = client.get(ROOT + "/releases/1")
+    assert response.status_code == 200
+    assert response.json()["items"][0]["assessment"]["model_id"] == "fictional-mock-only"
+    for fmt in ("pdf", "xlsx"):
+        response = client.get(ROOT + f"/releases/1/export?format={fmt}")
+        assert response.status_code == 200
+        if fmt == "pdf":
+            values = "\n".join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages)
+        else:
+            workbook = load_workbook(BytesIO(response.content), data_only=False)
+            values = "\n".join(str(cell.value) for row in workbook.active for cell in row if cell.value is not None)
+        assert "fictional-mock-only" in values
+        assert "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT" in values
+
+
 def test_export_capacity_is_checked_before_fetching_snapshot(api):
     module, client, _, rpc = api
     assert module._shortlist_export_capacity.acquire(blocking=False)

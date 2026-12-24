@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getShortlistDraft, saveShortlistDraft, releaseShortlist, reconcileShortlistRelease, listShortlistReleases, getShortlistRelease, getShortlistHistory, downloadShortlistRelease } from "./shortlistApi";
 import { shortlistAttemptStore } from "./shortlistAttempts";
+import { assessmentProvenance } from "./assessmentProvenance";
 
 const key = item => `${item.kind}:${item.id}`;
 const displayScore = value => value === null ? "Not available" : `${value} / 100`;
@@ -202,6 +203,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
       <button type="button" disabled={inactive} onClick={() => download("pdf")}>Download this version as PDF</button>{" "}<button type="button" disabled={inactive} onClick={() => download("xlsx")}>Download this version as Excel</button>
       {snapshot.items.map(item => <section key={key(item)}><h5>{item.kind.toUpperCase()}: {item.label}{item.kind === "hunt" ? " (unverified profile title)" : ""}</h5><p>Recruiter note: {item.note || "None"}</p>
         {!item.assessment ? <p>No captured assessment. Scores and evidence are unavailable.</p> : <><p>Captured framework revision {item.assessment.competency_revision}; assessment {item.assessment.assessment_id}.</p>
+          <p><strong>{assessmentProvenance(item.assessment.model_id)}</strong></p>
           <p>Original AI overall: {displayScore(item.assessment.overall_score)}; coverage: {item.assessment.coverage}%.</p><p>Recruiter-adjusted overall: {displayScore(item.assessment.adjusted_overall_score)}; coverage: {item.assessment.adjusted_coverage}%.</p>
           {item.assessment.assessment_result.competencies.map(c => { const f = item.assessment.framework.competencies.find(x => x.name === c.competency_name), override = item.assessment.overrides.find(x => x.competency_name === c.competency_name); return <section key={c.competency_name}><h6>{c.competency_name} ({f.weight}% captured weight)</h6><p>{f.description}</p><p>Original AI score: {displayScore(c.score)}. Recruiter-adjusted score: {displayScore(override ? override.score : c.score)}{override ? " (manual override)" : " (no manual override)"}.</p><p>Rationale: {c.rationale}</p><strong>Supporting evidence</strong>{c.evidence.length ? <ul>{c.evidence.map((e, index) => <li key={index}>{e.source === "cv" ? "Submitted CV" : e.source === "screening" ? `Screening answer ${e.question_id}` : "Recruiter-submitted evidence (unverified)"}: “{e.quote}”</li>)}</ul> : <p>No supporting evidence.</p>}<strong>Missing information</strong>{c.missing_evidence.length ? <ul>{c.missing_evidence.map((value, index) => <li key={index}>{value}</li>)}</ul> : <p>None reported.</p>}</section>; })}</>}
       </section>)}

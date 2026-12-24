@@ -11,7 +11,7 @@ const framework = { competencies: [{ name: "Python", description: "Programming",
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }, { competency_name: "Design", question: "Describe a design.", evaluation_guidance: "Look for examples." }] };
 const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
 const hunt = { id: HUNT, job_id: JOB, source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Unverified profile title", source_provider: "recruiter_submitted", status: "Hunted", linked_application_id: APP, link_revision: 1, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" };
-const applyAssessment = { assessment_id: AID, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 50, assessment_result: { competencies: [
+const applyAssessment = { model_id: "fictional-mock-only", assessment_id: AID, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 50, assessment_result: { competencies: [
   { competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
   { competency_name: "Design", score: null, rationale: "No supporting design evidence", evidence: [], missing_evidence: ["Design example missing"] },
 ] } };
@@ -85,6 +85,7 @@ async function main() {
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     const table = compare.getByRole("table", { name: "Candidate assessment comparison" });
     await table.waitFor();
+    await table.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).waitFor();
     await table.getByText("No saved assessment. Scores and evidence are unavailable.").first().waitFor();
     await table.getByText("Original AI score: 80 / 100.").waitFor();
     await table.getByText("Recruiter-adjusted score: 75 / 100 (manual override).").waitFor();

@@ -1,4 +1,5 @@
 import { request } from "./api.js";
+import { validOptionalModelId } from "./assessmentProvenance.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const id = value => typeof value === "string" && UUID.test(value);
@@ -31,7 +32,7 @@ function validateRelease(value, clientId, jobId, expectedVersion = null) {
     seen.add(key);
     if (item.assessment === null) continue;
     const a = item.assessment, competencies = a?.assessment_result?.competencies, framework = a?.framework?.competencies;
-    if (!a || !id(a.assessment_id) || !revision(a.competency_revision) || !nullableScore(a.overall_score) || !score(a.coverage) || !nullableScore(a.adjusted_overall_score) || !score(a.adjusted_coverage) || !Array.isArray(a.overrides) || !Array.isArray(competencies) || !Array.isArray(framework) || competencies.length !== framework.length || competencies.length > 10) throw new Error("Invalid captured assessment.");
+    if (!a || !validOptionalModelId(a.model_id) || !id(a.assessment_id) || !revision(a.competency_revision) || !nullableScore(a.overall_score) || !score(a.coverage) || !nullableScore(a.adjusted_overall_score) || !score(a.adjusted_coverage) || !Array.isArray(a.overrides) || !Array.isArray(competencies) || !Array.isArray(framework) || competencies.length !== framework.length || competencies.length > 10) throw new Error("Invalid captured assessment.");
     const names = new Set();
     for (const c of competencies) {
       const f = framework.find(entry => entry.name === c?.competency_name);

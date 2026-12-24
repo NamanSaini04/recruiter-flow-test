@@ -102,31 +102,11 @@ from candidate_assessment_result import (
     CandidateAssessmentResult,
     validate_assessment_for_framework,
 )
+from assessment_runtime import is_isolated_assessment_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
 ORIGIN = os.environ["FRONTEND_ORIGIN"]
-
-
-def is_isolated_assessment_runtime(base, origin):
-    """Explicit, loopback-only development mode; never enable on a hosted service."""
-    if (os.getenv("RECRUITER_ASSESSMENT_DEV_ENABLED") != "true"
-            or os.getenv("ASSESSMENT_ISOLATED_LOCAL_ONLY") != "true"
-            or any(value for key, value in os.environ.items() if key.startswith(("RAILWAY_", "VERCEL_", "RENDER_"))
-                   or key in ("RENDER", "VERCEL", "K_SERVICE", "DYNO", "AWS_LAMBDA_FUNCTION_NAME",
-                              "FLY_APP_NAME", "GAE_ENV", "FUNCTION_TARGET", "AZURE_FUNCTIONS_ENVIRONMENT"))
-            or any(os.getenv(key) for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"))):
-        return False
-    try:
-        backend = urlsplit(base)
-        frontend = urlsplit(origin)
-        return (backend.scheme == "http" and backend.hostname == "127.0.0.1" and backend.port is not None and backend.port > 0
-                and str(backend.port) == os.getenv("ASSESSMENT_LOCAL_SUPABASE_PORT")
-                and frontend.scheme == "http" and frontend.hostname in ("localhost", "127.0.0.1") and frontend.port is not None and frontend.port > 0
-                and all(not (url.username or url.password or url.query or url.fragment or url.path not in ("", "/"))
-                        for url in (backend, frontend)))
-    except ValueError:
-        return False
 
 
 if LOCAL and (os.getenv("RAILWAY_ENVIRONMENT") or ORIGIN != "http://localhost:3000"):
@@ -179,10 +159,14 @@ class HuntSearchBodyLimitMiddleware:
         is_shortlist_release = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
                                 and ((len(parts) == 7 and parts[5:] == ["shortlist", "releases"]) or
                                      (len(parts) == 8 and parts[5:] == ["shortlist", "releases", "reconcile"])))
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release):
+        is_bulk_create = (is_post and len(parts) == 6 and parts[1:2] == ["clients"]
+                          and parts[3:4] == ["jobs"] and parts[5] == "bulk-assessments")
+        is_bulk_cancel = (is_post and len(parts) == 8 and parts[1:2] == ["clients"]
+                          and parts[3:4] == ["jobs"] and parts[5] == "bulk-assessments" and parts[7] in ("cancel", "reconcile"))
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_bulk_create or is_bulk_cancel):
             await self.app(scope, receive, send)
             return
-        max_bytes = 65536 if is_hunt_assessment or is_shortlist_draft else self.MAX_BYTES
+        max_bytes = 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -708,7 +692,12 @@ def cloud(method, path, token=None, **kwargs):
         "/rest/v1/rpc/reserve_recruiter_application_assessment",
         "/rest/v1/rpc/list_recruiter_application_assessments",
         "/rest/v1/rpc/get_recruiter_application_assessment_version",
+        "/rest/v1/rpc/create_bulk_assessment", "/rest/v1/rpc/get_bulk_assessment",
+        "/rest/v1/rpc/list_bulk_assessments", "/rest/v1/rpc/cancel_bulk_assessment", "/rest/v1/rpc/reconcile_bulk_assessment",
     }
+    if path in {"/rest/v1/rpc/create_bulk_assessment", "/rest/v1/rpc/get_bulk_assessment",
+                "/rest/v1/rpc/list_bulk_assessments", "/rest/v1/rpc/cancel_bulk_assessment", "/rest/v1/rpc/reconcile_bulk_assessment"} and response.status_code in (401, 403):
+        raise HTTPException(response.status_code, "Recruiter assessment access unavailable.")
     if path in assessment_rpcs and response.status_code in (401, 404, 409, 422, 429, 503):
         try:
             error = response.json()
@@ -4592,6 +4581,162 @@ def generate_recruiter_application_assessment(client_id: UUID, job_id: UUID, app
         raise
     finally:
         _assessment_dispatch_limiter.release()
+
+
+# Bulk is a separate opt-in, even when ordinary development assessments are
+# enabled. The worker is a separate process and has no live-provider path.
+def require_bulk_assessment_mode():
+    require_isolated_recruiter_assessment_access()
+    if os.getenv("BULK_ASSESSMENT_FIXTURES_ENABLED") != "true":
+        raise HTTPException(503, "Fictional bulk assessment is unavailable.")
+
+
+class BulkSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["apply", "hunt"]
+    candidate_id: UUID
+
+
+class BulkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    batch_id: UUID
+    items: list[BulkSelection] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def unique_candidates(self):
+        if len({(item.kind, item.candidate_id) for item in self.items}) != len(self.items):
+            raise ValueError("Duplicate candidate.")
+        return self
+
+
+BulkState = Literal["pending", "processing", "completed", "failed", "cancelled"]
+
+
+class BulkItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    kind: Literal["apply", "hunt"]
+    candidate_id: UUID
+    state: BulkState
+    started: bool = Field(strict=True)
+    assessment_id: UUID | None
+
+
+class BulkJob(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    state: BulkState
+    items: list[BulkItem] = Field(max_length=100)
+
+    @model_validator(mode="after")
+    def valid_items(self):
+        if not self.items and self.state != "cancelled":
+            raise ValueError("Only a cancelled request may have no items.")
+        if len({x.id for x in self.items}) != len(self.items) or len({(x.kind, x.candidate_id) for x in self.items}) != len(self.items):
+            raise ValueError("Duplicate candidate or item.")
+        if any((x.state == "completed") != (x.assessment_id is not None) for x in self.items):
+            raise ValueError("Invalid assessment status.")
+        if any((x.state == "completed" and (not x.started or x.assessment_id != x.id))
+               or (x.state in ("pending", "cancelled", "failed") and x.started) for x in self.items):
+            raise ValueError("Invalid dispatch status.")
+        if self.items:
+            states = {x.state for x in self.items}
+            derived = next((s for s in ("processing", "pending", "failed", "cancelled") if s in states), "completed")
+            if self.state != derived:
+                raise ValueError("Invalid batch progress.")
+        return self
+
+
+class BulkJobSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    state: BulkState
+    created_at: AwareDatetime
+
+
+class BulkJobList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    jobs: list[BulkJobSummary] = Field(max_length=25)
+    has_more: bool = Field(strict=True)
+
+
+def bulk_rpc(name, client_id, job_id, user, extra=None):
+    require_bulk_assessment_mode()
+    _, token = require_owned_application_job(client_id, job_id, user)
+    return cloud("POST", "/rest/v1/rpc/" + name, token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), **(extra or {})})
+
+
+def validate_bulk_job(raw, batch_id):
+    try:
+        job = BulkJob.model_validate(raw)
+        if job.id != batch_id:
+            raise ValueError("Invalid batch id.")
+        if any(item.kind == "hunt" for item in job.items) and os.getenv("HUNT_ENABLED") != "true":
+            raise HTTPException(503, "HUNT functionality is unavailable.")
+        return job
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Bulk assessment could not be confirmed.") from None
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/bulk-assessments")
+def create_bulk_assessment(client_id: UUID, job_id: UUID, data: BulkCreate, response: Response, user=Depends(identity)):
+    if any(item.kind == "hunt" for item in data.items) and os.getenv("HUNT_ENABLED") != "true":
+        raise HTTPException(503, "HUNT functionality is unavailable.")
+    raw = bulk_rpc("create_bulk_assessment", client_id, job_id, user, {
+        "p_batch_id": str(data.batch_id), "p_items": [item.model_dump(mode="json") for item in data.items]})
+    job = validate_bulk_job(raw, data.batch_id)
+    if [(x.kind, x.candidate_id) for x in job.items] != [(x.kind, x.candidate_id) for x in data.items]:
+        raise HTTPException(502, "Bulk assessment could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return job
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/bulk-assessments")
+def list_bulk_assessments(client_id: UUID, job_id: UUID, response: Response,
+                          offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    raw = bulk_rpc("list_bulk_assessments", client_id, job_id, user, {"p_offset": offset})
+    try:
+        result = BulkJobList.model_validate(raw)
+        if len({x.id for x in result.jobs}) != len(result.jobs):
+            raise ValueError("Duplicate job.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Invalid bulk assessment history.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/bulk-assessments/{batch_id}")
+def get_bulk_assessment(client_id: UUID, job_id: UUID, batch_id: UUID, response: Response, user=Depends(identity)):
+    job = validate_bulk_job(bulk_rpc("get_bulk_assessment", client_id, job_id, user, {"p_batch_id": str(batch_id)}), batch_id)
+    response.headers["Cache-Control"] = "no-store"
+    return job
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/bulk-assessments/{batch_id}/cancel")
+def cancel_bulk_assessment(client_id: UUID, job_id: UUID, batch_id: UUID, response: Response, user=Depends(identity)):
+    # The selected items are immutable. Check HUNT's runtime gate before the
+    # mutation, not merely while parsing the cancellation response.
+    validate_bulk_job(bulk_rpc("get_bulk_assessment", client_id, job_id, user, {"p_batch_id": str(batch_id)}), batch_id)
+    job = validate_bulk_job(bulk_rpc("cancel_bulk_assessment", client_id, job_id, user, {"p_batch_id": str(batch_id)}), batch_id)
+    response.headers["Cache-Control"] = "no-store"
+    return job
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/bulk-assessments/{batch_id}/reconcile")
+def reconcile_bulk_assessment(client_id: UUID, job_id: UUID, batch_id: UUID, response: Response, user=Depends(identity)):
+    # Existing HUNT jobs must pass the runtime gate before any reconciliation
+    # call. A 404 is not proof of absence: the RPC serializes against a late
+    # create and either returns that job or records a permanent cancellation.
+    try:
+        raw = bulk_rpc("get_bulk_assessment", client_id, job_id, user, {"p_batch_id": str(batch_id)})
+        validate_bulk_job(raw, batch_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+    job = validate_bulk_job(bulk_rpc("reconcile_bulk_assessment", client_id, job_id, user, {"p_batch_id": str(batch_id)}), batch_id)
+    response.headers["Cache-Control"] = "no-store"
+    return job
 
 
 # A shortlist is assembled only by owner/session-checked database functions.

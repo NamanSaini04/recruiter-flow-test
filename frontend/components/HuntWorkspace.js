@@ -91,7 +91,7 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
     });
   }
   if (visibleEpoch !== accessEpoch) return <section aria-label="HUNT candidates"><h3>HUNT: source candidates</h3><p role="status">Refreshing candidate access…</p></section>;
-  return <section aria-label="HUNT candidates" style={{ marginTop: 32 }}>
+  return <section id={`hunt-${job.id}`} aria-label="HUNT candidates" style={{ marginTop: 32 }}>
     <h3>HUNT: source candidates</h3>
     <p>Search public professional profiles using job-related terms. Search terms are sent to Serper; do not enter personal or confidential information. Filters are search terms, not verified employment or experience. Titles are unverified search results; source information is not automatically assessment evidence. Recruiters make decisions.</p>
     <form onSubmit={search}>
@@ -146,6 +146,7 @@ function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAcc
     await run(async current => { await linkHuntApplication(job.client_id, job.id, candidate.id, token, candidate.linked_application_id, candidate.link_revision, application || null, linkReason, Boolean(application) && confirmed); if (current()) { setLinkReason(""); setConfirmed(false); setHistory(null); } }, true);
   }
   return <fieldset style={{ marginTop: 16 }}><legend>Saved profile</legend>
+    <p>HUNT record ID: {candidate.id}</p>
     <a href={candidate.source_url} target="_blank" rel="noopener noreferrer">{candidate.source_title}</a>
     <p>Source: recruiter-submitted profile URL and title; both are unverified. Stage: {candidate.status}.</p>
     <button type="button" disabled={disabled} onClick={() => onSelectForShortlist?.([{ kind: "hunt", id: candidate.id, label: candidate.source_title }])}>Select for shortlist draft</button>

@@ -16,7 +16,7 @@ const framework = { competencies: [
   { name: "SQL", description: "Data", weight: 40 },
 ] };
 const context = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
-const assessment = { assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 60,
+const assessment = { model_id: "fictional-mock-only", assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 60,
   assessment_result: { competencies: [
     { competency_name: "Python", score: 80, rationale: "Relevant example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
     { competency_name: "SQL", score: null, rationale: "Insufficient evidence", evidence: [], missing_evidence: ["A SQL example"] },
@@ -115,6 +115,7 @@ async function main() {
     await page.getByRole("button", { name: "Load assessment", exact: true }).click();
     await page.getByRole("status").getByText("Loading assessment...").waitFor();
     await page.getByText("Evidence coverage: 60%").waitFor();
+    await page.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).first().waitFor();
     for (const text of ["Python (60% weight)", "SQL (40% weight)", "Built a fictional report.", "A SQL example", "Overall score: Not available", "AI recommendations require recruiter review."]) {
       assert.ok(await page.getByText(text, { exact: false }).count(), `Missing ${text}`);
     }
@@ -160,12 +161,15 @@ async function main() {
     await page.getByRole("button", { name: "Refresh assessment" }).click();
     await deniedStarted; holdList = true; await page.getByRole("button", { name: "Refresh applicants" }).click(); await listStarted;
     releaseDenied();
-    await page.getByText("Applicant access is unavailable.", { exact: false }).waitFor();
+    await page.locator(`#applications-${JOB}`).getByText("Candidate access is unavailable.", { exact: false }).waitFor();
     holdList = false; releaseList(); await page.waitForTimeout(250);
     assert.equal(await page.getByRole("heading", { name: "Assessment scorecard" }).count(), 0);
     assert.equal(await page.getByText("Demo Candidate", { exact: true }).count(), 0);
     assert.ok(calls.filter(c => c.path.endsWith("/assessment") || c.path.endsWith("/assessment-context")).every(c => c.authorization === "Bearer fictional-recruiter-token"));
     assessmentMode = "saved"; addSecond = true; gatedMode = true;
+    // The shared access epoch intentionally blocks the denied view until reload.
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.getByText("View requisition details").click();
     await page.getByRole("button", { name: "Load applicants" }).click();
     const first = page.getByRole("group", { name: "Demo Candidate" });
     const second = page.getByRole("group", { name: "Another Candidate" });
@@ -175,7 +179,9 @@ async function main() {
     await firstStarted;
     assert.equal(await page.getByRole("button", { name: "Refresh applicants" }).isDisabled(), true);
     await second.getByRole("button", { name: "Load or refresh review" }).click();
-    await page.getByText("Applicant access is unavailable.", { exact: false }).waitFor();
+    await page.locator(`#applications-${JOB}`).getByText("Candidate access is unavailable.", { exact: false }).waitFor();
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.getByText("View requisition details").click();
     await page.getByRole("button", { name: "Load applicants" }).click();
     await first.waitFor();
     await first.getByRole("button", { name: "Generate assessment", exact: true }).click();

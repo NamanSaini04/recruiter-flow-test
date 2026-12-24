@@ -7,7 +7,7 @@ const APP = "10000000-0000-4000-8000-000000000005", ASSESSMENT = "10000000-0000-
 const framework = { competencies: [{ name: "Python", description: "Programming", weight: 100 }] };
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }] };
 const source = { source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Fictional Person - Engineer", source_provider: "serper" };
-const assessment = { assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1,
+const assessment = { model_id: "fictional-mock-only", assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1,
   overall_score: 80, coverage: 100, assessment_result: { competencies: [{ competency_name: "Python", score: 80, rationale: "Fictional", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] }] } };
 async function main() {
   const url = new URL(process.env.TEST_URL || "http://127.0.0.1:13000");
@@ -20,7 +20,7 @@ async function main() {
   const searchStarted = new Promise(resolve => { markSearchStarted = resolve; });
   const linkedStarted = new Promise(resolve => { markLinkedStarted = resolve; });
   const huntEvidence = "Built a fictional Python report.";
-  const huntAssessmentFixture = { assessment_id: ASSESSMENT, candidate_id: CANDIDATE, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fixture", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: 80, coverage: 100, assessment_result: { competencies: [{ competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] }] } };
+  const huntAssessmentFixture = { assessment_id: ASSESSMENT, candidate_id: CANDIDATE, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fictional-mock-only", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: 80, coverage: 100, assessment_result: { competencies: [{ competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] }] } };
   const root = `/clients/${CLIENT}/jobs/${JOB}/hunt`;
   const candidate = () => ({ ...source, source_provider: "recruiter_submitted", id: CANDIDATE, job_id: JOB, status: stage, linked_application_id: linked, link_revision: revision, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" });
   await page.route("**/*", route => {
@@ -106,7 +106,7 @@ async function main() {
     await independent.getByLabel("I attest this is separately supplied, job-relevant evidence for this candidate.").check();
     await independent.getByLabel("I confirm this evidence is not a search snippet or profile title.").check();
     await independent.getByRole("button", { name: "Generate HUNT assessment" }).click();
-    await independent.getByRole("alert").waitFor();
+    await hunt.getByText("Candidate service is unavailable.", { exact: false }).waitFor();
     const savedRequest = await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith("assessment-attempt:v1:")));
     assert.equal(savedRequest.length, 1); assert.equal(savedRequest[0][1], generationRequest);
     assert.equal(JSON.stringify(savedRequest).includes(huntEvidence), false);
@@ -118,6 +118,7 @@ async function main() {
     await independent.getByLabel("I attest this is separately supplied, job-relevant evidence for this candidate.").check();
     await independent.getByLabel("I confirm this evidence is not a search snippet or profile title.").check();
     await independent.getByRole("button", { name: "Retry HUNT assessment" }).click();
+    await independent.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).waitFor();
     await independent.getByText("Original overall score: 80 / 100", { exact: false }).waitFor();
     assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("assessment-attempt:v1:")).length), 0);
     terminalMode = true;
@@ -151,12 +152,17 @@ async function main() {
     holdSearch = false; releaseSearch(); await page.waitForTimeout(400);
     assert.equal(await independent.count(), 0);
     assert.equal(await hunt.getByRole("heading", { name: "Search results" }).count(), 0);
-    denyLinked = false; await hunt.getByRole("button", { name: "Load saved HUNT candidates" }).click();
+    denyLinked = false;
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.getByText("View requisition details").click();
+    await hunt.getByRole("button", { name: "Load saved HUNT candidates" }).click();
     await hunt.getByText("Stage: Under Review", { exact: false }).waitFor();
     await hunt.getByLabel("Job title").fill("Data Engineer"); await hunt.getByLabel("Maximum results").selectOption("25");
     failSearch = true; await hunt.getByRole("button", { name: "Search profiles" }).click();
-    await hunt.getByRole("alert").filter({ hasText: "HUNT request could not be completed" }).waitFor();
-    failSearch = false; await hunt.getByRole("button", { name: "Search profiles" }).click();
+    await hunt.getByRole("alert").filter({ hasText: "Candidate service is unavailable" }).waitFor();
+    failSearch = false;
+    await hunt.getByRole("button", { name: "Load saved HUNT candidates" }).click();
+    await hunt.getByRole("button", { name: "Search profiles" }).click();
     assert.equal(await hunt.getByRole("button", { name: "Load review history" }).isDisabled(), true);
     await hunt.getByRole("heading", { name: "Search results" }).waitFor();
     denyHistory = true; await hunt.getByRole("button", { name: "Load review history" }).click();

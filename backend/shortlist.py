@@ -7,7 +7,7 @@ import json
 import threading
 import unicodedata
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 from openpyxl import Workbook
 from openpyxl.styles import Alignment
 from reportlab import __file__ as reportlab_file
@@ -91,6 +91,9 @@ class SnapshotAssessment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     assessment_id: UUID
     competency_revision: int = Field(strict=True, ge=0, le=2147483647)
+    # Older releases did not capture model provenance; do not invent it or
+    # change their JSON field shape when validating and returning snapshots.
+    model_id: str | None = Field(default=None, strict=True, min_length=1, max_length=120)
     framework: CompetencyFramework
     assessment_result: CandidateAssessmentResult
     overall_score: float | None = Field(strict=True, ge=0, le=100, allow_inf_nan=False)
@@ -98,6 +101,13 @@ class SnapshotAssessment(BaseModel):
     overrides: list[Override] = Field(max_length=10)
     adjusted_overall_score: float | None = Field(strict=True, ge=0, le=100, allow_inf_nan=False)
     adjusted_coverage: float = Field(strict=True, ge=0, le=100, allow_inf_nan=False)
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_shape(self, handler):
+        data = handler(self)
+        if "model_id" not in self.model_fields_set:
+            data.pop("model_id", None)
+        return data
 
     def validate_for_kind(self, kind):
         sources = frozenset(("cv", "screening")) if kind == "apply" else frozenset(("recruiter_submitted_unverified",))
@@ -171,6 +181,8 @@ def _rows(release: Release):
             rows.append(("Assessment", "No saved assessment. Scores and evidence unavailable."))
             continue
         rows.extend([("Assessment ID", str(assessment.assessment_id)),
+                     ("Assessment model", assessment.model_id if assessment.model_id is not None else "Not recorded in this release"),
+                     ("Assessment provenance", "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT" if assessment.model_id == "fictional-mock-only" else "Review source and evidence"),
                      ("Captured framework revision", str(assessment.competency_revision)),
                      ("Original AI overall score", _value(assessment.overall_score)),
                      ("Original AI coverage", str(assessment.coverage)),

@@ -15,7 +15,7 @@ const entries = [
   { competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "screening", question_id: 1, quote: "Built a report" }], missing_evidence: [] },
   { competency_name: "SQL", score: null, rationale: "Not evidenced", evidence: [], missing_evidence: ["SQL example"] },
 ];
-const assessment = { assessment_id: applyAssessmentId, application_id: application, job_id: job, competency_revision: 1, screening_revision: 2,
+const assessment = { model_id: "fictional-mock-only", assessment_id: applyAssessmentId, application_id: application, job_id: job, competency_revision: 1, screening_revision: 2,
   overall_score: null, coverage: 60, assessment_result: { competencies: entries } };
 const review = { application_id: application, job_id: job, stage: "Applied", assessment_id: applyAssessmentId,
   overrides: [{ competency_name: "SQL", score: 70, event_id: 1 }], events: [], has_more: false, adjusted_overall_score: 76, adjusted_coverage: 100 };

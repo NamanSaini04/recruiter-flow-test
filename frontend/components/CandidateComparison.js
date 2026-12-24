@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getJobApplications, listHunt } from "./api";
 import { loadComparison } from "./comparisonData";
+import { assessmentProvenance } from "./assessmentProvenance";
 
 const MAX_SELECTED = 4;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -145,6 +146,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       <table><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => <th scope="col" key={candidateKey(item)}>{selected[index].label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}</th>)}</tr></thead>
         <tbody><tr><th scope="row">Version and overall scores</th>{result.map(item => <td key={candidateKey(item)}>{item.assessment ? <>
           <p>Assessment {item.assessment.assessment_id}{item.assessment.version ? `, version ${item.assessment.version}` : ""}; captured framework revision {item.assessment.competency_revision}.</p>
+          <p><strong>{assessmentProvenance(item.assessment.model_id)}</strong></p>
           <p>Original AI overall: {score(item.assessment.overall_score)}; coverage: {item.assessment.coverage}%.</p>
           <p>Recruiter-adjusted overall: {score(item.adjusted_overall_score)}; coverage: {item.adjusted_coverage}%.</p>
         </> : <p>No saved assessment. Scores and evidence are unavailable.</p>}</td>)}</tr>

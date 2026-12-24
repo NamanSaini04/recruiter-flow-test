@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { assessmentProvenance } from "./assessmentProvenance";
 import { generateHuntAssessment, getHuntAssessment, getHuntAssessmentHistory, overrideHuntScore } from "./api";
 import { assessmentAttemptStore } from "./assessmentAttempts";
 
@@ -137,6 +138,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
     {error && <p role="alert">{error}</p>}
     {snapshot && !assessment && <p>No saved HUNT assessment is available.</p>}
     {assessment && <div>
+      <p><strong>{assessmentProvenance(assessment.model_id)}</strong></p>
       {(snapshot.selectedId || !snapshot.is_latest) && <p>Historical assessment view. Load the latest assessment to record an override.</p>}
       <p>Evidence source: recruiter-attested and not independently verified.</p>
       <p>Assessment version {assessment.version}; generated {new Date(assessment.generated_at).toLocaleString()} for recruiter {assessment.generated_by}. Model: {assessment.model_id}; rubric: {assessment.rubric_version}.</p>

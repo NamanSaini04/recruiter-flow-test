@@ -11,7 +11,7 @@ const context = { application_id: app, job_id: job, competency_revision: 1, scre
     { name: "Python", description: "Programming", weight: 60 },
     { name: "SQL", description: "Data", weight: 40 },
   ] } };
-const assessment = { application_id: app, job_id: job, competency_revision: 1, screening_revision: 2,
+const assessment = { model_id: "fictional-mock-only", application_id: app, job_id: job, competency_revision: 1, screening_revision: 2,
   overall_score: null, coverage: 60, assessment_result: { competencies: [
     { competency_name: "Python", score: 80, rationale: "Relevant work", evidence: [{ source: "screening", question_id: 1, quote: "Built a report" }], missing_evidence: [] },
     { competency_name: "SQL", score: null, rationale: "Insufficient evidence", evidence: [], missing_evidence: ["SQL example"] },
@@ -74,4 +74,15 @@ test("rejects mismatched application identity and incomplete scored evidence", a
   bad.assessment_result.competencies[0].evidence = [];
   await assert.rejects(getApplicationAssessment(client, job, app, "demo-token"), /Invalid assessment/);
   assert.equal(fetch.mock.callCount(), 4);
+});
+
+
+test("assessment retrieval refuses missing or malformed model provenance", async () => {
+  const bad = { ...assessment, model_id: undefined };
+  const fetch = mock.method(globalThis, "fetch", async url => url.endsWith("assessment-context") ? json(context) : json({ assessment: bad }));
+  await assert.rejects(getApplicationAssessment(client, job, app, "demo-token"), /Invalid assessment/);
+  bad.model_id = "x".repeat(121);
+  await assert.rejects(getApplicationAssessment(client, job, app, "demo-token"), /Invalid assessment/);
+  bad.model_id = "fictional-mock-only";
+  assert.equal((await getApplicationAssessment(client, job, app, "demo-token")).assessment.model_id, "fictional-mock-only");
 });
