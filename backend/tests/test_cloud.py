@@ -126,3 +126,37 @@ def test_cloud_updates_requisition(cloud_app, monkeypatch):
     assert call.kwargs["json"] == {
         "title": "Lead AI Engineer"
     }
+
+
+def test_job_list_includes_owner_with_authenticated_owner_filters(cloud_app, monkeypatch):
+    owner = "0a9c9000-0000-4000-8000-000000000001"
+    other = "0a9c9000-0000-4000-8000-000000000004"
+    client_id = "0a9c9000-0000-4000-8000-000000000002"
+    job_id = "0a9c9000-0000-4000-8000-000000000003"
+    calls = []
+
+    def respond(method, url, **kwargs):
+        token = kwargs["headers"]["Authorization"]
+        authenticated_owner = other if token == "Bearer other-token" else owner
+        if url.endswith("/auth/v1/user"):
+            return httpx.Response(200, json={"id": authenticated_owner})
+        calls.append((url, kwargs["params"]))
+        assert method == "GET"
+        assert kwargs["params"]["owner_id"] == f"eq.{authenticated_owner}"
+        if url.endswith("/talent_clients"):
+            assert kwargs["params"]["id"] == f"eq.{client_id}"
+            return httpx.Response(200, json=[{"id": client_id}] if authenticated_owner == owner else [])
+        assert url.endswith("/talent_roles")
+        assert kwargs["params"]["client_id"] == f"eq.{client_id}"
+        assert "owner_id" in kwargs["params"]["select"].split(",")
+        return httpx.Response(200, json=[{"id": job_id, "client_id": client_id, "owner_id": owner}])
+
+    monkeypatch.setattr(cloud_app.httpx, "request", respond)
+    with TestClient(cloud_app.app) as client:
+        path = f"/clients/{client_id}/jobs"
+        response = client.get(path, headers={"Authorization": "Bearer test-token"})
+        assert response.status_code == 200
+        assert response.json() == [{"id": job_id, "client_id": client_id, "owner_id": owner}]
+        response = client.get(path, headers={"Authorization": "Bearer other-token"})
+        assert response.status_code == 404
+        assert len(calls) == 3  # A non-owner never reaches the roles query.

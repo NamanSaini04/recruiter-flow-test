@@ -76,6 +76,7 @@ def test_client_job_persist_after_relogin(client, local_app, auth_headers):
         {key: record[key] for key in (
     "id",
     "client_id",
+    "owner_id",
     "title",
     "location",
     "status",
@@ -152,6 +153,11 @@ def test_owner_isolation(client, local_app, auth_headers):
     assert client.get(path, headers=other).status_code == 404
     assert client.post(path, headers=other, json={"title": "Engineer", "location": "Dubai"}).status_code == 404
     assert client.get(path, headers=auth_headers).json() == []
+    created = client.post(path, headers=auth_headers, json={"title": "Engineer", "location": "Dubai", "owner_id": other_owner})
+    assert created.status_code == 201
+    assert created.json()["owner_id"] == local_app.DEMO_ID
+    assert client.get(path, headers=auth_headers).json()[0]["owner_id"] == local_app.DEMO_ID
+    assert client.get(path, headers=other).status_code == 404
 
 
 def test_unknown_client(client, auth_headers):
@@ -199,6 +205,7 @@ def test_requistion_details_persist_after_relogin(client, local_app, auth_header
         {key: record[key] for key in (
             "id",
             "client_id",
+            "owner_id",
             "title",
             "location",
             "status",

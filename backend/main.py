@@ -1506,7 +1506,7 @@ def jobs(client_id: UUID, user=Depends(identity)):
         "talent_roles",
         user,
         {"client_id": str(client_id)},
-        "id,client_id,title,location,status,"
+        "id,client_id,owner_id,title,location,status,"
         "job_description,jd_requirements,competency_framework,hiring_manager_notes,"
         "competency_approved_at,competency_approved_by,"
         "competency_revision,"
