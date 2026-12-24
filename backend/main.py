@@ -181,10 +181,12 @@ class HuntSearchBodyLimitMiddleware:
         is_manager = (is_post and (parts[1:2] == ["manager"] or
                       (parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
                        and parts[5:6] == ["manager-invitations"])))
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager):
+        is_module9_access = is_post and parts[1:3] == ["module9", "access"]
+        is_module9_stage = is_post and parts[1:3] == ["module9", "stage-settings"]
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage):
             await self.app(scope, receive, send)
             return
-        max_bytes = 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager else self.MAX_BYTES
+        max_bytes = 4096 if is_module9_stage else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -684,6 +686,17 @@ def cloud(method, path, token=None, **kwargs):
             return response.json()
         except ValueError:
             raise HTTPException(502, "Upstream response was not valid JSON.")
+    if path.startswith(("/rest/v1/rpc/m9_access_", "/rest/v1/rpc/m9_stage_")):
+        if response.status_code in (401, 403):
+            raise HTTPException(response.status_code, "Access management is unavailable.")
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if (response.status_code in (404, 409, 422, 429, 503) and isinstance(error, dict)
+                and error.get("code") == f"PT{response.status_code}"):
+            raise HTTPException(response.status_code, "Access management could not be confirmed.")
+        raise HTTPException(502, "Access management response could not be confirmed.")
     if path.startswith("/rest/v1/rpc/manager_"):
         if response.status_code in (401, 403):
             raise HTTPException(response.status_code, "Manager access is unavailable.")
@@ -6633,3 +6646,20 @@ def owner_manager_history(client_id: UUID, job_id: UUID, response: Response,
         raise HTTPException(502, "Manager history could not be confirmed.") from None
     response.headers["Cache-Control"] = "no-store"
     return {"events": events}
+
+
+# Module 9 development foundation: the router and its independent database
+# gate do not change authorization for any existing application endpoints.
+from module9_access import make_access_router
+from module9_stage_settings import make_stage_settings_router
+
+app.include_router(make_access_router(
+    identity,
+    require_isolated_recruiter_assessment_access,
+    lambda name, user, payload: cloud("POST", "/rest/v1/rpc/" + name, user[1], json=payload),
+))
+app.include_router(make_stage_settings_router(
+    identity,
+    require_isolated_recruiter_assessment_access,
+    lambda name, user, payload: cloud("POST", "/rest/v1/rpc/" + name, user[1], json=payload),
+))
