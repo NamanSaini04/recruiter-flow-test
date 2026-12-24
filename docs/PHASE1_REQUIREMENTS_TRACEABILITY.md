@@ -14,7 +14,9 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **Manager role prototype:** A separately activated, sticky database cutover binds new manager invitations to exact owner/manager grants and released versions; legacy invitations are not backfilled. Before activation legacy behavior is unchanged. Admin service issuance/redeem are unavailable, opaque owner offboarding has no application adapter, and real local Auth/PostgREST and additional concurrency checks remain outstanding. This is not complete RBAC or global Admin MFA; see the [handover](PROJECT_HANDOVER.md).
 
-**Legacy interview owner guard:** A separate sticky local cutover adds exact recruiter-grant checks to the five existing owner interview RPCs without delegation. It does not cover shortlist capture, delegated interviewer APIs or legacy candidate-source reincarnation. The older APPLY/HUNT guard gates can still be disabled to restore their legacy owner-only checks. Real local Auth/PostgREST and the complete migration chain remain unverified.
+**Legacy interview owner guard:** A separate sticky local cutover adds exact recruiter-grant checks to the five existing owner interview RPCs without delegation. It does not cover shortlist capture, delegated interviewer APIs or legacy candidate-source reincarnation. Real local Auth/PostgREST and the complete migration chain remain unverified.
+
+**APPLY/HUNT gate cutover:** Migration 018 replaces the older downgradeable gates with conservative unknown/legacy/enforced states. Previously disabled gates, including on fresh databases, become unavailable until a trusted local DBA initializes each gate; fresh provenance is an external assertion. Strict cutover requires draining old database sessions. This does not cover all candidate routes or constitute a complete role cutover. See the [handover](PROJECT_HANDOVER.md) before any local migration.
 
 ## Modules 1–9
 
