@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { getShortlistDraft, saveShortlistDraft, releaseShortlist, reconcileShortlistRelease, listShortlistReleases, getShortlistRelease, getShortlistHistory, downloadShortlistRelease } from "./shortlistApi";
 import { shortlistAttemptStore } from "./shortlistAttempts";
 import { assessmentProvenance } from "./assessmentProvenance";
+import { InterviewCandidateResults } from "./InterviewResults";
 
 const key = item => `${item.kind}:${item.id}`;
 const displayScore = value => value === null ? "Not available" : `${value} / 100`;
@@ -187,6 +188,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
       {draft.items.map((item, index) => <fieldset key={key(item)}><legend>{item.kind.toUpperCase()}: {item.label}{item.kind === "hunt" ? " (unverified profile title)" : ""}</legend>
         <label>Recruiter note<textarea maxLength={1000} value={item.note} disabled={inactive || Boolean(pending) || conflict} onChange={e => { setDraft({ ...draft, items: draft.items.map((x, i) => i === index ? { ...x, note: e.target.value } : x) }); setDirty(true); setConfirmed(false); }} /></label>{" "}
         <button type="button" disabled={inactive || Boolean(pending) || conflict} onClick={() => { setDraft({ ...draft, items: draft.items.filter((_, i) => i !== index) }); setDirty(true); setConfirmed(false); }}>Remove {item.label} from draft</button>
+        <InterviewCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={inactive || Boolean(pending)} onAuthError={onAuthError} onAccessDenied={onAccessDenied} shortlistDraft />
       </fieldset>)}
       <button type="button" disabled={inactive || !dirty || conflict || Boolean(pending)} onClick={() => save()}>Save shortlist draft</button>{" "}
       <button type="button" disabled={inactive || dirty || conflict || Boolean(pending) || !draft.items.length} onClick={() => save(true)}>I reviewed the assessments; refresh draft bindings</button>{" "}

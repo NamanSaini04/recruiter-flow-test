@@ -104,6 +104,8 @@ from candidate_assessment_result import (
 )
 from assessment_runtime import is_isolated_assessment_runtime
 from psychometric import source_template, source_kind, validate_source_template, validate_presentation, validate_responses, score_responses
+from interviews import InterviewCreate, InterviewUpdate, InterviewRecord
+from interview_integrations import integration_capabilities
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
@@ -166,10 +168,12 @@ class HuntSearchBodyLimitMiddleware:
                           and parts[3:4] == ["jobs"] and parts[5] == "bulk-assessments" and parts[7] in ("cancel", "reconcile"))
         is_psychometric = (is_post and (parts[1:3] == ["psychometric", "candidate"]
                             or (parts[1:2] == ["clients"] and parts[3:4] == ["jobs"] and parts[5:6] == ["psychometric"])))
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_bulk_create or is_bulk_cancel or is_psychometric):
+        is_interview = (is_post and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
+                        and parts[5:6] == ["interviews"])
+        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview):
             await self.app(scope, receive, send)
             return
-        max_bytes = 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric else self.MAX_BYTES
+        max_bytes = 131072 if is_interview else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -699,10 +703,13 @@ def cloud(method, path, token=None, **kwargs):
         "/rest/v1/rpc/list_bulk_assessments", "/rest/v1/rpc/cancel_bulk_assessment", "/rest/v1/rpc/reconcile_bulk_assessment",
         "/rest/v1/rpc/psych_list_templates", "/rest/v1/rpc/psych_assign", "/rest/v1/rpc/psych_list_assignments",
         "/rest/v1/rpc/psych_rotate_capability", "/rest/v1/rpc/psych_revoke", "/rest/v1/rpc/psych_get_assignment", "/rest/v1/rpc/psych_get_history",
+        "/rest/v1/rpc/create_interview", "/rest/v1/rpc/update_interview", "/rest/v1/rpc/list_interviews",
+        "/rest/v1/rpc/get_interview", "/rest/v1/rpc/get_interview_history",
     }
     if (path in {"/rest/v1/rpc/create_bulk_assessment", "/rest/v1/rpc/get_bulk_assessment",
                 "/rest/v1/rpc/list_bulk_assessments", "/rest/v1/rpc/cancel_bulk_assessment", "/rest/v1/rpc/reconcile_bulk_assessment"}
-        or path.startswith("/rest/v1/rpc/psych_")) and response.status_code in (401, 403):
+        or path.startswith("/rest/v1/rpc/psych_") or path in {"/rest/v1/rpc/create_interview", "/rest/v1/rpc/update_interview",
+            "/rest/v1/rpc/list_interviews", "/rest/v1/rpc/get_interview", "/rest/v1/rpc/get_interview_history"}) and response.status_code in (401, 403):
         raise HTTPException(response.status_code, "Recruiter assessment access unavailable.")
     if path in assessment_rpcs and response.status_code in (401, 404, 409, 422, 429, 503):
         try:
@@ -5179,6 +5186,170 @@ def psychometric_candidate_submit(data: PsychSubmitInput, request: Request, resp
         raise HTTPException(502, "Assessment submission could not be confirmed.") from None
     response.headers["Cache-Control"] = "no-store"
     return {"assignment_id": str(assignment_id), "status": "completed", "response_version": raw["response_version"]}
+
+
+# Interview records are separate from assessments, hiring stages and shortlist
+# snapshots. Scheduling is local metadata, not a calendar invitation or meeting.
+def require_interview_mode():
+    require_isolated_recruiter_assessment_access()
+    if os.getenv("INTERVIEW_DEV_ENABLED") != "true":
+        raise HTTPException(503, "Interview functionality is unavailable.")
+
+
+def require_interview_hunt(kind):
+    if kind == "hunt" and os.getenv("HUNT_ENABLED") != "true":
+        raise HTTPException(503, "HUNT functionality is unavailable.")
+
+
+def interview_rpc(name, client_id, job_id, user, extra=None):
+    require_interview_mode()
+    _, token = require_owned_application_job(client_id, job_id, user)
+    return cloud("POST", "/rest/v1/rpc/" + name, token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), **(extra or {})})
+
+
+def validate_interview_record(raw, owner, *, expected_id=None, candidate_kind=None, candidate_id=None):
+    try:
+        record = InterviewRecord.model_validate(raw)
+        if (record.created_by != UUID(str(owner)) or record.updated_by != UUID(str(owner))
+                or record.framework_approved_by != UUID(str(owner))
+                or (expected_id is not None and record.id != expected_id)
+                or (candidate_kind is not None and record.candidate_kind != candidate_kind)
+                or (candidate_id is not None and record.candidate_id != candidate_id)):
+            raise ValueError("Invalid interview scope.")
+        require_interview_hunt(record.candidate_kind)
+        return record
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Interview record could not be confirmed.") from None
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/interviews/integrations")
+def interview_integration_capabilities(client_id: UUID, job_id: UUID, response: Response, user=Depends(identity)):
+    require_interview_mode()
+    require_owned_application_job(client_id, job_id, user)
+    response.headers["Cache-Control"] = "no-store"
+    return integration_capabilities()
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/interviews")
+def create_interview(client_id: UUID, job_id: UUID, data: InterviewCreate, response: Response, user=Depends(identity)):
+    require_interview_hunt(data.candidate_kind)
+    values = data.model_dump(mode="json")
+    raw = interview_rpc("create_interview", client_id, job_id, user, {
+        "p_interview_id": values["interview_id"], "p_candidate_kind": values["candidate_kind"],
+        "p_candidate_id": values["candidate_id"], "p_expected_competency_revision": data.expected_framework_revision,
+        "p_scheduled_at": values["scheduled_at"], "p_duration_minutes": data.duration_minutes,
+        "p_interviewer_name": data.interviewer_name, "p_questions": values["questions"]})
+    record = validate_interview_record(raw, user[0], expected_id=data.interview_id,
+                                       candidate_kind=data.candidate_kind, candidate_id=data.candidate_id)
+    # An identical create retry can return a newer current version after later
+    # edits. The RPC binds the request to the original create payload; immutable
+    # guide fields still have to match here.
+    initial_mismatch = (record.revision == 1 and (record.status != "scheduled" or record.scheduled_at != data.scheduled_at
+                        or record.duration_minutes != data.duration_minutes or record.interviewer_name != data.interviewer_name
+                        or record.notes != "" or record.answers or record.evaluations))
+    if (record.framework_revision != data.expected_framework_revision or record.questions != data.questions or initial_mismatch):
+        raise HTTPException(502, "Interview creation could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return record
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/interviews")
+def list_interviews(client_id: UUID, job_id: UUID, response: Response,
+                    candidate_kind: Literal["apply", "hunt"], candidate_id: UUID,
+                    offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    require_interview_hunt(candidate_kind)
+    raw = interview_rpc("list_interviews", client_id, job_id, user, {
+        "p_candidate_kind": candidate_kind, "p_candidate_id": str(candidate_id), "p_offset": offset})
+    if (not isinstance(raw, dict) or set(raw) != {"interviews", "has_more"}
+            or not isinstance(raw["interviews"], list) or len(raw["interviews"]) > 25 or type(raw["has_more"]) is not bool):
+        raise HTTPException(502, "Interview list could not be confirmed.")
+    records = [validate_interview_record(value, user[0], candidate_kind=candidate_kind, candidate_id=candidate_id)
+               for value in raw["interviews"]]
+    if len({record.id for record in records}) != len(records):
+        raise HTTPException(502, "Interview list could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"interviews": records, "has_more": raw["has_more"]}
+
+
+def get_validated_interview(client_id, job_id, interview_id, user):
+    raw = interview_rpc("get_interview", client_id, job_id, user, {"p_interview_id": str(interview_id)})
+    return validate_interview_record(raw, user[0], expected_id=interview_id)
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/interviews/{interview_id}")
+def get_interview(client_id: UUID, job_id: UUID, interview_id: UUID, response: Response, user=Depends(identity)):
+    record = get_validated_interview(client_id, job_id, interview_id, user)
+    response.headers["Cache-Control"] = "no-store"
+    return record
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/interviews/{interview_id}/update")
+def update_interview(client_id: UUID, job_id: UUID, interview_id: UUID, data: InterviewUpdate, response: Response, user=Depends(identity)):
+    # Check HUNT's runtime gate before making the mutation; candidate source is
+    # immutable. Do not reject an old revision here: the database handles
+    # idempotent retries before reporting stale changes.
+    before = get_validated_interview(client_id, job_id, interview_id, user)
+    guide_ids = {q.id for q in before.questions}
+    names = {c.name for c in before.framework.competencies}
+    if any(a.question_id not in guide_ids for a in data.answers) or any(e.competency_name not in names for e in data.evaluations):
+        raise HTTPException(422, "Answers and evaluations must belong to the captured interview guide.")
+    values = data.model_dump(mode="json")
+    raw = interview_rpc("update_interview", client_id, job_id, user, {
+        "p_interview_id": str(interview_id), "p_expected_revision": data.expected_revision,
+        "p_request_id": values["request_id"], "p_status": data.status, "p_scheduled_at": values["scheduled_at"],
+        "p_duration_minutes": data.duration_minutes, "p_interviewer_name": data.interviewer_name,
+        "p_notes": data.notes, "p_answers": values["answers"], "p_evaluations": values["evaluations"]})
+    record = validate_interview_record(raw, user[0], expected_id=interview_id,
+                                       candidate_kind=before.candidate_kind, candidate_id=before.candidate_id)
+    if (record.revision != data.expected_revision + 1 or record.status != data.status
+            or record.scheduled_at != data.scheduled_at or record.duration_minutes != data.duration_minutes
+            or record.interviewer_name != data.interviewer_name or record.notes != data.notes
+            or record.answers != data.answers or record.evaluations != data.evaluations
+            or record.framework != before.framework or record.framework_revision != before.framework_revision
+            or record.framework_approved_at != before.framework_approved_at or record.framework_approved_by != before.framework_approved_by
+            or record.questions != before.questions or record.created_by != before.created_by or record.created_at != before.created_at):
+        raise HTTPException(502, "Interview update could not be confirmed.")
+    response.headers["Cache-Control"] = "no-store"
+    return record
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/interviews/{interview_id}/history")
+def get_interview_history(client_id: UUID, job_id: UUID, interview_id: UUID, response: Response,
+                          offset: int = Query(0, ge=0, le=1000000), user=Depends(identity)):
+    raw = interview_rpc("get_interview_history", client_id, job_id, user,
+                        {"p_interview_id": str(interview_id), "p_offset": offset})
+    if (not isinstance(raw, dict) or set(raw) != {"interview", "versions", "has_more"}
+            or not isinstance(raw["versions"], list) or len(raw["versions"]) > 25 or type(raw["has_more"]) is not bool):
+        raise HTTPException(502, "Interview history could not be confirmed.")
+    current = validate_interview_record(raw["interview"], user[0], expected_id=interview_id)
+    versions = []
+    try:
+        for entry in raw["versions"]:
+            if not isinstance(entry, dict) or set(entry) != {"revision", "action", "actor_id", "created_at", "record"}:
+                raise ValueError("Invalid history entry.")
+            revision = entry["revision"]
+            if type(revision) is not int or not 1 <= revision <= current.revision or entry["action"] not in ("created", "updated"):
+                raise ValueError("Invalid history revision.")
+            if UUID(entry["actor_id"]) != UUID(str(user[0])):
+                raise ValueError("Invalid history actor.")
+            timestamp = datetime.fromisoformat(entry["created_at"].replace("Z", "+00:00"))
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise ValueError("Invalid history timestamp.")
+            old = validate_interview_record(entry["record"], user[0], expected_id=interview_id,
+                                            candidate_kind=current.candidate_kind, candidate_id=current.candidate_id)
+            if (old.revision != revision or old.framework_revision != current.framework_revision or old.framework != current.framework
+                    or old.framework_approved_at != current.framework_approved_at or old.framework_approved_by != current.framework_approved_by
+                    or old.questions != current.questions or old.created_at != current.created_at or old.created_by != current.created_by):
+                raise ValueError("Interview history differs from captured guide.")
+            versions.append({"revision": revision, "action": entry["action"], "actor_id": str(UUID(entry["actor_id"])),
+                             "created_at": entry["created_at"], "record": old})
+        if any(versions[i]["revision"] <= versions[i + 1]["revision"] for i in range(len(versions) - 1)):
+            raise ValueError("Invalid interview history order.")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise HTTPException(502, "Interview history could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"interview": current, "versions": versions, "has_more": raw["has_more"]}
 
 
 # A shortlist is assembled only by owner/session-checked database functions.

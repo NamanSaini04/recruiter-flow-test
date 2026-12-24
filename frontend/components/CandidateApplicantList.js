@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from "react";
 import { AssessmentScorecard } from "./AssessmentScorecard";
 import { PsychometricCandidateResults } from "./PsychometricResults";
+import { InterviewCandidateResults } from "./InterviewResults";
 import { CandidateReview } from "./CandidateReview";
 
 import {
@@ -243,6 +244,7 @@ export function CandidateApplicantList({
             }); }}
           />
           <PsychometricCandidateResults clientId={job.client_id} jobId={job.id} candidateId={application.id} kind="apply" token={token} disabled={busy || disabled} onAuthError={reportCurrentAuthError} onAccessDenied={clearAccess} />
+          <InterviewCandidateResults clientId={job.client_id} jobId={job.id} candidateId={application.id} kind="apply" token={token} disabled={busy || disabled} onAuthError={reportCurrentAuthError} onAccessDenied={clearAccess} />
           <CandidateReview key={`${application.id}:${assessmentRuns[application.id]?.version || 0}`} job={job} application={application} token={token} disabled={busy || disabled || Boolean(assessmentRuns[application.id]?.busy)}
             onAuthError={reportCurrentAuthError} onAccessDenied={clearAccess}
             onStageChanged={(id, stage) => { if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return; setLoaded(previous => previous && ({

@@ -5,6 +5,7 @@ import { getJobApplications, listHunt } from "./api";
 import { loadComparison } from "./comparisonData";
 import { assessmentProvenance } from "./assessmentProvenance";
 import { PsychometricCandidateResults } from "./PsychometricResults";
+import { InterviewCandidateResults } from "./InterviewResults";
 
 const MAX_SELECTED = 4;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -152,6 +153,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
           <p>Recruiter-adjusted overall: {score(item.adjusted_overall_score)}; coverage: {item.adjusted_coverage}%.</p>
         </> : <p>No saved assessment. Scores and evidence are unavailable.</p>}</td>)}</tr>
         <tr><th scope="row">Psychometric assessments (separate and indicative)</th>{result.map(item => <td key={candidateKey(item)}><PsychometricCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
+        <tr><th scope="row">Human interview evaluations (separate)</th>{result.map(item => <td key={candidateKey(item)}><InterviewCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
         {competencies.map(name => <tr key={name}><th scope="row">{name}</th>{result.map(item => {
           const competency = item.assessment?.assessment_result.competencies.find(c => c.competency_name === name);
           const capturedCompetency = item.framework?.competencies.find(c => c.name === name);
