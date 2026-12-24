@@ -20,6 +20,11 @@ export default function ApplyPage() {
   const [submitted, setSubmitted] = useState(false);
 
   const inFlight = useRef(false);
+  const confirmationHeading = useRef(null);
+
+  useEffect(() => {
+    if (submitted) confirmationHeading.current?.focus();
+  }, [submitted]);
 
   useEffect(() => {
     let active = true;
@@ -152,7 +157,7 @@ export default function ApplyPage() {
 
       {submitted && (
         <section role="status">
-          <h1>Application received</h1>
+          <h1 ref={confirmationHeading} tabIndex={-1}>Application received</h1>
           <p>Thank you for your application.</p>
           <p>
             If you previously applied using the same email
@@ -186,6 +191,9 @@ export default function ApplyPage() {
           <hr />
 
           <form onSubmit={handleSubmit}>
+            <h2>Before you begin</h2>
+            <p>All fields are required. You will need a PDF CV and an answer to each screening question.</p>
+            <p>This form does not save drafts. Submit your application before leaving this page.</p>
             <fieldset
               disabled={submitting}
               style={{ border: 0, padding: 0 }}
@@ -227,10 +235,11 @@ export default function ApplyPage() {
                 name="cv"
                 type="file"
                 accept=".pdf,application/pdf"
+                aria-describedby="cv-size-help"
                 required
               />
 
-              <p>Maximum file size: 5 MB.</p>
+              <p id="cv-size-help">Maximum file size: 5 MB.</p>
 
               <h2>Screening questionnaire</h2>
 

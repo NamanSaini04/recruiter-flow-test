@@ -43,6 +43,9 @@ async function main() {
     assert.deepEqual(colors, {bg: 'rgb(245, 235, 217)', color: 'rgb(14, 20, 40)'});
     release();
     await page.getByRole('heading', {name: 'Fictional Engineer'}).waitFor();
+    await page.getByText('This form does not save drafts.', {exact: false}).waitFor();
+    assert.equal(await page.getByLabel('CV (PDF only)').getAttribute('aria-describedby'), 'cv-size-help');
+    assert.equal(await page.locator('#cv-size-help').innerText(), 'Maximum file size: 5 MB.');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Application should fit a 320px viewport.');
     await page.getByLabel('Full name').fill('Fictional Candidate');
     await page.getByLabel('Email address', {exact: true}).fill('fictional@example.test');
@@ -51,6 +54,7 @@ async function main() {
     await page.locator('input[name="privacy_acknowledged"]').check();
     await page.getByRole('button', {name: 'Submit application'}).click();
     await page.getByRole('status').getByRole('heading', {name: 'Application received'}).waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Application received');
     assert.equal(submitted, true);
     assert.equal(await page.getByLabel('Full name').count(), 0);
     failSubmission = true;
@@ -64,6 +68,8 @@ async function main() {
     await page.getByRole('button', {name: 'Submit application'}).click();
     await page.getByRole('alert').getByText('Application receipt could not be confirmed.', {exact: false}).waitFor();
     assert.equal(await page.getByLabel('Full name').inputValue(), 'Fictional Candidate');
+    assert.equal(await page.getByLabel('1. Describe a fictional project.').inputValue(), 'A fictional example.');
+    assert.equal(await page.getByRole('heading', {name: 'Application received'}).count(), 0);
     await page.goto(new URL('/apply', base).href);
     await page.getByRole('alert').getByText('This application link is unavailable.').waitFor();
     console.log('PASS: fictional mobile application, scoped theme, status and submission');
