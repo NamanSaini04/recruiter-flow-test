@@ -26,6 +26,8 @@ The owner's explicit current constraints govern implementation: no paid API call
 
 **APPLY assessment guard:** Five signed context/latest/version/reserve RPCs use the 018 scoped recruiter gate. Unknown gate state now denies historical assessment reads until local initialization, and context/latest are VOLATILE so direct GET/read-only compatibility may change. Direct application RLS/Storage, service save/finalize/fail and bulk dispatch remain separate; no complete APPLY RBAC or full local integration is claimed.
 
+**Mock assessment completion:** The default-off notification foundation now enqueues a private, idempotent metadata-only intent for each committed psychometric response version. AI-assessment completion, top-tier alert logic, recipients and actual delivery remain unimplemented; no notifications are sent.
+
 ## Modules 1–9
 
 | Module and source | Confirmed scope | Current implementation and gaps at the review baseline | Outstanding integration or acceptance evidence |
