@@ -41,7 +41,14 @@ async function main() {
     assert.equal(await paths.getByRole('link', { name: 'Interviewer workspace' }).count(), 0);
     assert.equal(await paths.getByRole('link', { name: 'Hiring manager workspace' }).count(), 0);
     assert.equal(await paths.getByText('Currently unavailable.').count(), 2);
+    await page.goto(new URL(`/signup#invite=${proof}&invite=${proof}`, base).href);
+    await page.getByRole('alert').getByText('This invitation link is invalid or incomplete.', { exact: false }).waitFor();
+    assert.equal(new URL(page.url()).hash, '', 'Invalid invitation proof must be removed from the URL.');
+    assert.equal(calls.length, 0, 'Ambiguous invitation must not be submitted.');
     await page.goto(new URL(`/signup#invite=${proof}`, base).href);
+    await page.getByText('Your invitation is ready.', { exact: false }).waitFor();
+    assert.equal(new URL(page.url()).hash, '');
+    await page.goto(new URL(`/invitation#invite=${proof}`, base).href);
     await page.getByText('Your invitation is ready.', { exact: false }).waitFor();
     assert.equal(new URL(page.url()).hash, '', 'Invitation proof must be removed from the URL.');
     assert.equal(await page.getByLabel('Email').count(), 0);

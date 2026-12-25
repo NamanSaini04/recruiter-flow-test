@@ -13,7 +13,10 @@ function readInvite(value) {
       !["/invitation", "/signup"].includes(link.pathname)
     )
       return "";
-    const proof = new URLSearchParams(link.hash.slice(1)).get("invite") || "";
+    const fragment = new URLSearchParams(link.hash.slice(1));
+    if ([...fragment.keys()].length !== 1 || fragment.getAll("invite").length !== 1)
+      return "";
+    const proof = fragment.get("invite") || "";
     return /^[a-zA-Z0-9_-]{24,256}$/.test(proof) ? proof : "";
   } catch {
     return "";
@@ -31,16 +34,20 @@ export default function Account({ signup = false }) {
   const inviteSignup = signup && invitedStaging && !legacy;
   useEffect(() => {
     const url = new URL(window.location.href);
+    function receiveInvitation() {
+      const current = new URL(window.location.href);
+      if (!current.hash) return;
+      const incoming = readInvite(current.href);
+      history.replaceState(null, "", current.pathname + current.search);
+      sessionStorage.removeItem(setupKey);
+      setSetup(null);
+      setProof(incoming);
+      setMessage(incoming ? "" : "This invitation link is invalid or incomplete. Ask your staging coordinator for a new link.");
+    }
+    if (signup) window.addEventListener("hashchange", receiveInvitation);
     setLegacy(url.searchParams.get("access") === "passcode");
     if (signup && url.hash) {
-      const incoming = readInvite(url.href);
-      history.replaceState(null, "", url.pathname + url.search);
-      sessionStorage.removeItem(setupKey);
-      if (incoming) setProof(incoming);
-      else
-        setMessage(
-          "This invitation link is incomplete. Paste the full link below.",
-        );
+      receiveInvitation();
     } else if (signup) {
       try {
         setSetup(JSON.parse(sessionStorage.getItem(setupKey)));
@@ -62,6 +69,7 @@ export default function Account({ signup = false }) {
       return;
     }
     setReady(true);
+    return () => { if (signup) window.removeEventListener("hashchange", receiveInvitation); };
   }, [signup]);
 
   async function submit(event) {
@@ -180,7 +188,7 @@ export default function Account({ signup = false }) {
               ? inviteSignup
                 ? proof || setup
                   ? "Your invitation is ready. Choose a password for your account."
-                  : "Use the personal invitation link from your staging coordinator."
+                  : "Open the personal invitation link from your staging coordinator. To request access, contact your staging coordinator; this page cannot submit a request yet."
                 : "Use an email address where you can confirm your account."
               : "Enter your recruiter email and password."}
           </p>
