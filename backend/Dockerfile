@@ -3,6 +3,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY *.py ./
+COPY assets/ ./assets/
 RUN groupadd --gid 10001 recruiter \
     && useradd --uid 10001 --gid 10001 --no-create-home --no-log-init --shell /usr/sbin/nologin recruiter \
     && install -d -m 0700 -o recruiter -g recruiter /var/lib/recruiter

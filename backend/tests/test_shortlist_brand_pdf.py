@@ -3,6 +3,7 @@ from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 import sys
+from shutil import copytree
 
 import pytest
 from pypdf import PdfReader
@@ -38,3 +39,28 @@ def test_branded_pdf_keeps_page_limit_for_long_captured_notes(monkeypatch):
     with pytest.raises(ExportError) as error:
         export_pdf(Release.model_validate(data))
     assert error.value.status == 413
+
+
+def test_pdf_includes_unaltered_approved_logo_asset_on_every_page():
+    # The public app logo is the same asset used by report rendering.
+    public_logo = Path(__file__).resolve().parents[2] / "frontend/components/assets/ai-by-ai.png"
+    assert shortlist.REPORT_LOGO.read_bytes() == public_logo.read_bytes()
+    data = deepcopy(RELEASE)
+    data["note"] = "Fictional release line\n" * 80
+    pages = PdfReader(BytesIO(export_pdf(Release.model_validate(data)))).pages
+    for page in pages:
+        objects = page["/Resources"]["/XObject"].get_object()
+        images = [ref.get_object() for ref in objects.values() if ref.get_object().get("/Subtype") == "/Image"]
+        assert any(image.get("/Width") == 800 and image.get("/Height") == 800 for image in images)
+
+
+@pytest.mark.parametrize("dockerfile,copy_line", [
+    ("backend/Dockerfile", "COPY assets/ ./assets/"),
+    ("Dockerfile.staging", "COPY backend/assets/ ./assets/"),
+])
+def test_runtime_image_assets_are_in_report_path(dockerfile, copy_line, tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[2]
+    assert copy_line in (root / dockerfile).read_text().splitlines()
+    copytree(root / "backend/assets", tmp_path / "assets")
+    monkeypatch.setattr(shortlist, "REPORT_LOGO", tmp_path / "assets/ai-by-ai.png")
+    assert PdfReader(BytesIO(export_pdf(Release.model_validate(deepcopy(RELEASE))))).pages

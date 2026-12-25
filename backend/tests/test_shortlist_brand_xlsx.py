@@ -3,6 +3,7 @@ from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 import sys
+from uuid import uuid4
 
 from openpyxl import load_workbook
 
@@ -26,3 +27,34 @@ def test_excel_branding_preserves_literal_snapshot_values_and_freezes_header():
         assert cell.font.bold and cell.font.color.rgb == "FFF5EBD9"
         assert cell.border.bottom.style == "medium" and cell.border.bottom.color.rgb == "FFF96167"
     assert snapshot.model_dump(mode="json") == original
+
+
+def test_overview_uses_only_selected_release_and_preserves_missing_scores_and_literal_text():
+    data = deepcopy(RELEASE)
+    data["items"][0]["label"] = '=HYPERLINK("https://example.test", "fictional")'
+    data["items"].append({"kind": "hunt", "id": str(uuid4()), "note": "Fictional note", "label": "Unverified title", "assessment": None})
+    snapshot = Release.model_validate(data)
+    original = snapshot.model_dump(mode="json")
+    workbook = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)
+    assert workbook.sheetnames == ["Released shortlist", "Candidate overview"]
+    sheet = workbook["Candidate overview"]
+    assert sheet.freeze_panes == "A2" and sheet.auto_filter.ref == sheet.dimensions
+    first = [cell.value for cell in sheet[2]]
+    assert first == ["1", str(snapshot.release_id), "APPLY", str(snapshot.items[0].id), snapshot.items[0].label,
+                     "Review", "Not available", "60.0", "76.0", "100.0", "Not recorded in this release",
+                     "Not captured", "Not captured"]
+    assert sheet["E2"].data_type == "s"
+    second = [cell.value for cell in sheet[3]]
+    assert second[2] == "HUNT (title unverified)" and second[6:10] == ["Not available"] * 4
+    assert snapshot.model_dump(mode="json") == original
+
+
+def test_overview_keeps_zero_score_distinct_from_unavailable():
+    data = deepcopy(RELEASE)
+    assessment = data["items"][0]["assessment"]
+    for competency in assessment["assessment_result"]["competencies"]:
+        competency["score"] = 0
+        competency["evidence"] = [{"source": "cv", "question_id": None, "quote": "Fictional evidence"}]
+    assessment.update(overall_score=0, coverage=100, overrides=[], adjusted_overall_score=0, adjusted_coverage=100)
+    sheet = load_workbook(BytesIO(export_xlsx(Release.model_validate(data))), data_only=False)["Candidate overview"]
+    assert sheet["G2"].value == "0.0" and sheet["I2"].value == "0.0"

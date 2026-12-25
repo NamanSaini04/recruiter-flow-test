@@ -12,6 +12,7 @@ const PSY_ID = "10000000-0000-4000-8000-000000000011", PSY_TEMPLATE = "10000000-
 const demoAssignment = {id:PSY_ID,status:"completed",candidate_kind:"apply",candidate_id:APP,template_id:PSY_TEMPLATE,template_version:1,template_kind:"leadership",layer:"foundation",response_version:1,link_revision:0,source_kind:"fictional_demo",source_version:"fictional-demo-v1",latest_result:demoResult};
 const pendingAssignment = {...demoAssignment, id: "10000000-0000-4000-8000-000000000013", candidate_id: APP2, status: "pending", response_version: 0, latest_result: null};
 const framework = { competencies: [{ name: "Python", description: "Programming", weight: 50 }, { name: "Design", description: "System design", weight: 50 }] };
+const radarFramework = { competencies: [{ name: "Python", description: "Programming", weight: 40 }, { name: "Design", description: "System design", weight: 35 }, { name: "Delivery", description: "Project delivery", weight: 25 }] };
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }, { competency_name: "Design", question: "Describe a design.", evaluation_guidance: "Look for examples." }] };
 const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
 const hunt = { id: HUNT, job_id: JOB, source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Unverified profile title", source_provider: "recruiter_submitted", status: "Hunted", linked_application_id: APP, link_revision: 1, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" };
@@ -19,6 +20,8 @@ const applyAssessment = { model_id: "fictional-mock-only", assessment_id: AID, a
   { competency_name: "Python", score: 80, rationale: "Fictional example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
   { competency_name: "Design", score: null, rationale: "No supporting design evidence", evidence: [], missing_evidence: ["Design example missing"] },
 ] } };
+const radarAssessment = { ...applyAssessment, overall_score: 63, coverage: 100, assessment_result: { competencies: radarFramework.competencies.map((c, index) => ({ competency_name: c.name, score: [80, 60, 40][index], rationale: "Fictional example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] })) } };
+const radarIncomplete = { ...radarAssessment, overall_score: null, coverage: 75, assessment_result: { competencies: radarAssessment.assessment_result.competencies.map((c, i) => i === 2 ? {...c, score: null, evidence: [], missing_evidence: ["No delivery evidence"]} : c) } };
 const huntEvidence = "Built a fictional Python service.";
 const huntAssessment = { assessment_id: HID, candidate_id: HUNT, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fictional", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: null, coverage: 50, assessment_result: { competencies: [
   { competency_name: "Python", score: 0, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] },
@@ -63,6 +66,14 @@ async function main() {
         if (["disabled-denial", "scope-denial"].includes(mode)) { status = 403; data = { detail: "Denied" }; }
         else {
           data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false };
+          if (mode === "radar") { data.adjusted_overall_score = 61; data.adjusted_coverage = 100; }
+          if (mode === "radar-no-override") { data.adjusted_overall_score = 63; data.adjusted_coverage = 100; data.overrides = []; data.events = []; }
+          if (mode === "radar-missing") { data.adjusted_coverage = 75; }
+          if (mode === "radar-filled") {
+            data.adjusted_overall_score = 51; data.adjusted_coverage = 100;
+            data.overrides.push({ competency_name: "Delivery", score: 0, event_id: 2 });
+            data.events.push({id:2,action:"score_override",assessment_id:AID,competency_name:"Delivery",previous_value:null,updated_value:0,reason:"Fictional manual review",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"});
+          }
           if (mode === "missing-original-override") {
             data.adjusted_overall_score = 37.5;
             data.adjusted_coverage = 100;
@@ -72,9 +83,9 @@ async function main() {
         } }
     } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
       const id = path.split("/").at(-2); data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
-    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: applyAssessment };
+    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: ["radar", "radar-no-override"].includes(mode) ? radarAssessment : mode.startsWith("radar-") ? radarIncomplete : applyAssessment };
     else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/assessment`)) data = { assessment: null };
-    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
+    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: mode.startsWith("radar") ? radarFramework : framework };
     else if (path === root + `/hunt/candidates/${HUNT}/assessment`) {
       if (mode === "held") { status = 403; data = { detail: "Denied" }; }
       else data = { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
@@ -134,6 +145,38 @@ async function main() {
     await table.getByText("Override reason: Fictional review rationale.", { exact: false }).waitFor();
     await table.getByText("Design example missing").waitFor();
     await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
+    // A radar is drawn only from a single candidate's complete captured values.
+    mode = "radar";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    const visualizations = compare.getByRole("region", { name: "Competency visualizations" });
+    const radar = visualizations.getByRole("region", { name: "Competency visualization for Fictional Applicant 5" });
+    await radar.getByText("Captured framework revision 1.", { exact: false }).waitFor();
+    await page.setViewportSize({ width: 320, height: 720 });
+    assert.equal(await visualizations.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    assert.equal(await radar.locator(".radar-original").count(), 1);
+    assert.equal(await radar.locator(".radar-adjusted").count(), 1);
+    await radar.getByRole("row", { name: "1. Python 40% 80 / 100 75 / 100 (manual override)" }).waitFor();
+    await radar.getByRole("row", { name: "3. Delivery 25% 40 / 100 40 / 100 (no override)" }).waitFor();
+    const huntRadar = visualizations.getByRole("region", { name: "Competency visualization for Unverified profile title" });
+    await huntRadar.getByText("At least three captured competencies are needed for a radar chart.").waitFor();
+    assert.equal(await huntRadar.locator(".radar-original").count(), 0);
+    mode = "radar-missing";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await radar.getByText("Original AI chart unavailable: at least one score is missing.").waitFor();
+    await radar.getByText("Effective score chart unavailable: at least one score is missing.").waitFor();
+    assert.equal(await radar.locator(".radar-original, .radar-adjusted").count(), 0);
+    await radar.getByRole("row", { name: "3. Delivery 25% Not available Not available (no override)" }).waitFor();
+    mode = "radar-filled";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await radar.getByRole("row", { name: "3. Delivery 25% Not available 0 / 100 (manual override)" }).waitFor();
+    assert.equal(await radar.locator(".radar-original").count(), 0);
+    assert.equal(await radar.locator(".radar-adjusted").count(), 1);
+    mode = "radar-no-override";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await radar.getByText("No manual overrides; effective scores match the original AI scores.").waitFor();
+    assert.equal(await radar.locator(".radar-original").count(), 1);
+    assert.equal(await radar.locator(".radar-adjusted").count(), 0);
     // A manual score can exist even when the original AI score is missing.
     mode = "missing-original-override";
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
@@ -150,7 +193,7 @@ async function main() {
     const upload = page.locator('#job-form input[type="file"]');
     prepareUpload(); await upload.setInputFiles({name:"fictional.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional fixture\n%%EOF")}); await uploadHeld;
     await compare.getByText("Candidate comparison is temporarily unavailable.").waitFor();
-    assert.equal(await table.count(), 0); assert.equal(await compare.getByRole("meter").count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
+    assert.equal(await table.count(), 0); assert.equal(await compare.getByRole("meter").count(), 0); assert.equal(await visualizations.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
     releaseUpload(); await upload.waitFor({state:"visible"}); await page.waitForFunction(() => !document.querySelector('#job-form input[type="file"]').disabled);
     assert.equal(await table.count(), 0); assert.equal(await compare.getByLabel("Selected candidates").count(), 0);
     assert.equal(await compare.getByText("Fictional Applicant 5").count(), 0);

@@ -422,6 +422,22 @@ small,
 }
 .comparison-score-meter::-webkit-meter-optimum-value { background: var(--coral); border-radius: 6px; }
 .comparison-score-meter::-moz-meter-bar { background: var(--coral); border-radius: 6px; }
+.comparison-visualizations { margin-top: 24px; }
+.comparison-radar-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.comparison-radar-card { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.comparison-radar { display: block; width: min(100%, 280px); margin: 12px auto; }
+.radar-grid { fill: none; stroke: var(--line); stroke-width: 1; }
+.radar-axis { stroke: var(--line); stroke-width: 1; }
+.radar-index { fill: var(--cream); font-size: 10px; }
+.radar-original { fill: var(--coral); fill-opacity: .14; stroke: var(--coral); stroke-width: 2; }
+.radar-adjusted { fill: none; stroke: var(--cream); stroke-width: 2; stroke-dasharray: 5 3; }
+.radar-original-point { fill: var(--coral); }
+.radar-adjusted-point { fill: var(--cream); }
+.radar-key-original { color: var(--coral); }
+.radar-key-adjusted { color: var(--cream); }
+.radar-values { width: 100%; border-collapse: collapse; font-size: .85rem; }
+.radar-values caption { text-align: left; font-weight: 600; padding: 8px 0; }
+.radar-values th, .radar-values td { padding: 6px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
 .account-layout {
   display: grid;
   grid-template-columns: 1fr 1fr;

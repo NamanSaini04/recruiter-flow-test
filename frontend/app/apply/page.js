@@ -18,13 +18,29 @@ export default function ApplyPage() {
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [hasChanges, setHasChanges] = useState(false);
 
   const inFlight = useRef(false);
   const confirmationHeading = useRef(null);
+  const submissionError = useRef(null);
 
   useEffect(() => {
     if (submitted) confirmationHeading.current?.focus();
   }, [submitted]);
+
+  useEffect(() => {
+    if (submitError) submissionError.current?.focus();
+  }, [submitError]);
+
+  useEffect(() => {
+    if (!hasChanges || submitted) return;
+    const warnBeforeLeaving = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+  }, [hasChanges, submitted]);
 
   useEffect(() => {
     let active = true;
@@ -125,6 +141,7 @@ export default function ApplyPage() {
       await submitCandidateApplication(token, payload);
 
       form.reset();
+      setHasChanges(false);
       setSubmitted(true);
     } catch (err) {
       if (err.status === 404) {
@@ -190,7 +207,7 @@ export default function ApplyPage() {
 
           <hr />
 
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} onChange={() => setHasChanges(true)}>
             <h2>Before you begin</h2>
             <p>All fields are required. You will need a PDF CV and an answer to each screening question.</p>
             <p>This form does not save drafts. Submit your application before leaving this page.</p>
@@ -299,7 +316,7 @@ export default function ApplyPage() {
               </label>
 
               {submitError && (
-                <p role="alert">{submitError}</p>
+                <p ref={submissionError} role="alert" tabIndex={-1}>{submitError}</p>
               )}
 
               <button type="submit" disabled={submitting}>

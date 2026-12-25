@@ -47,7 +47,10 @@ async function main() {
     assert.equal(await page.getByLabel('CV (PDF only)').getAttribute('aria-describedby'), 'cv-size-help');
     assert.equal(await page.locator('#cv-size-help').innerText(), 'Maximum file size: 5 MB.');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Application should fit a 320px viewport.');
+    const leaveBlocked = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true})));
+    assert.equal(await leaveBlocked(), false, 'An untouched application must not warn on exit.');
     await page.getByLabel('Full name').fill('Fictional Candidate');
+    await page.waitForFunction(() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true})));
     await page.getByLabel('Email address', {exact: true}).fill('fictional@example.test');
     await page.getByLabel('CV (PDF only)').setInputFiles({name: 'fictional.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nfictional\n%%EOF')});
     await page.getByLabel('1. Describe a fictional project.').fill('A fictional example.');
@@ -55,6 +58,7 @@ async function main() {
     await page.getByRole('button', {name: 'Submit application'}).click();
     await page.getByRole('status').getByRole('heading', {name: 'Application received'}).waitFor();
     await page.waitForFunction(() => document.activeElement?.textContent === 'Application received');
+    assert.equal(await leaveBlocked(), false, 'A received application must not warn on exit.');
     assert.equal(submitted, true);
     assert.equal(await page.getByLabel('Full name').count(), 0);
     failSubmission = true;
@@ -67,9 +71,12 @@ async function main() {
     await page.locator('input[name="privacy_acknowledged"]').check();
     await page.getByRole('button', {name: 'Submit application'}).click();
     await page.getByRole('alert').getByText('Application receipt could not be confirmed.', {exact: false}).waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'alert');
+    assert.equal(await leaveBlocked(), true, 'A failed application retains its exit warning.');
     assert.equal(await page.getByLabel('Full name').inputValue(), 'Fictional Candidate');
     assert.equal(await page.getByLabel('1. Describe a fictional project.').inputValue(), 'A fictional example.');
     assert.equal(await page.getByRole('heading', {name: 'Application received'}).count(), 0);
+    page.once('dialog', dialog => dialog.accept());
     await page.goto(new URL('/apply', base).href);
     await page.getByRole('alert').getByText('This application link is unavailable.').waitFor();
     console.log('PASS: fictional mobile application, scoped theme, status and submission');

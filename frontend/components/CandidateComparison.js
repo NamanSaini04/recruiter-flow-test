@@ -7,6 +7,7 @@ import { getScorePreview } from "./scorePreview";
 import { assessmentProvenance } from "./assessmentProvenance";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
+import { ComparisonRadar } from "./ComparisonRadar";
 
 const MAX_SELECTED = 4;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -189,6 +190,11 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
         <p>Stage score eligibility is unavailable for these candidates; completion has not been determined. No overall score or ranking is available.</p>
         <ul>{preview.candidates.map((item, index) => <li key={candidateKey(item)}>{selected[index].label}: CV, questionnaire, psychometric and interview stage scores unavailable.</li>)}</ul>
       </>}
+    </section>}
+    {result && <section aria-label="Competency visualizations" className="comparison-visualizations">
+      <h4>Competency visualizations</h4>
+      <p>Each chart uses that candidate’s captured framework. Frameworks and evidence can differ; these charts do not rank candidates. Recruiters make all decisions.</p>
+      <div className="comparison-radar-grid">{result.map((item, index) => <ComparisonRadar key={candidateKey(item)} item={item} label={selected[index].label} />)}</div>
     </section>}
     {result && <div className="comparison-table-region" role="region" aria-label="Scrollable candidate assessment comparison" tabIndex={0}>
       <table className="comparison-table"><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => <th scope="col" key={candidateKey(item)}>{selected[index].label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}</th>)}</tr></thead>

@@ -28,6 +28,7 @@ MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 MAX_PDF_CHARACTERS = 200000
 MAX_PDF_PAGES = 250
 PDF_FONT = "ShortlistVera"
+REPORT_LOGO = Path(__file__).resolve().parent / "assets" / "ai-by-ai.png"
 _PDF_RENDER_LOCK = threading.Lock()
 
 
@@ -355,32 +356,64 @@ def _finish_export(data: bytes):
     return data
 
 
+def _append_literal_excel_row(sheet, row):
+    cells = []
+    for value in row:
+        # Explicit strings avoid formula interpretation for every value,
+        # including whitespace or control prefixes. Never truncate cells.
+        if len(value) > 32767 or any(ord(ch) < 32 and ch not in "\t\n\r" for ch in value):
+            raise ExportError("Released snapshot contains text unsupported by Excel.")
+        cells.append(value)
+    sheet.append(cells)
+    for cell in sheet[sheet.max_row]:
+        cell.data_type = "s"
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
+
+
+def _style_excel_header(sheet):
+    for cell in sheet[1]:
+        cell.fill = PatternFill(fill_type="solid", fgColor="FF0E1428")
+        cell.font = Font(bold=True, color="FFF5EBD9")
+        cell.border = Border(bottom=Side(style="medium", color="FFF96167"))
+    sheet.freeze_panes = "A2"
+
+
 def export_xlsx(release: Release) -> bytes:
     output = BytesIO()
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Released shortlist"
     for row in [("Field", "Captured value"), *_rows(release)]:
-        cells = []
-        for value in row:
-            # Explicit strings avoid formula interpretation for every value,
-            # including whitespace or control prefixes. Never truncate cells.
-            if len(value) > 32767 or any(ord(ch) < 32 and ch not in "\t\n\r" for ch in value):
-                raise ExportError("Released snapshot contains text unsupported by Excel.")
-            cells.append(value)
-        sheet.append(cells)
-        for cell in sheet[sheet.max_row]:
-            cell.data_type = "s"
-            cell.alignment = Alignment(wrap_text=True, vertical="top")
+        _append_literal_excel_row(sheet, row)
     # Styling only: the sheet remains an exact field/value rendering of the
     # selected release, with all cells explicitly stored as literal strings.
-    for cell in sheet[1]:
-        cell.fill = PatternFill(fill_type="solid", fgColor="FF0E1428")
-        cell.font = Font(bold=True, color="FFF5EBD9")
-        cell.border = Border(bottom=Side(style="medium", color="FFF96167"))
-    sheet.freeze_panes = "A2"
+    _style_excel_header(sheet)
     sheet.column_dimensions["A"].width = 34
     sheet.column_dimensions["B"].width = 90
+
+    # A candidate-per-row index complements, but does not replace, the full
+    # field/value evidence sheet. Values come only from this validated release.
+    overview = workbook.create_sheet("Candidate overview")
+    _append_literal_excel_row(overview, ("Release version", "Release ID", "Candidate source", "Candidate ID",
+        "Candidate label", "Recruiter note", "Original AI overall score", "Original AI coverage",
+        "Recruiter-adjusted overall score", "Recruiter-adjusted coverage", "Assessment model",
+        "Interview records captured", "Psychometric assessments captured"))
+    for item in release.items:
+        assessment = item.assessment
+        _append_literal_excel_row(overview, (
+            str(release.version), str(release.release_id), "APPLY" if item.kind == "apply" else "HUNT (title unverified)",
+            str(item.id), item.label, item.note,
+            _value(assessment.overall_score) if assessment else "Not available",
+            _value(assessment.coverage) if assessment else "Not available",
+            _value(assessment.adjusted_overall_score) if assessment else "Not available",
+            _value(assessment.adjusted_coverage) if assessment else "Not available",
+            assessment.model_id if assessment and assessment.model_id is not None else "Not recorded in this release",
+            str(len(item.interviews)) if item.interviews is not None else "Not captured",
+            str(len(item.psychometric)) if item.psychometric is not None else "Not captured"))
+    _style_excel_header(overview)
+    overview.auto_filter.ref = overview.dimensions
+    for column in overview.columns:
+        overview.column_dimensions[column[0].column_letter].width = 26
     try:
         workbook.save(output)
     except (ValueError, TypeError) as exc:
@@ -420,6 +453,10 @@ def _export_pdf_locked(release: Release) -> bytes:
             pdf.setFillColor(HexColor("#f96167"))
             pdf.rect(0, height - 63, width, 3, fill=1, stroke=0)
             pdf.setFillColor(HexColor("#f5ebd9"))
+            # The tracked asset is byte-identical to the approved logo. Scale
+            # it proportionally and leave all image content unaltered.
+            pdf.drawImage(str(REPORT_LOGO), width - margin - 54, height - 58,
+                          width=54, height=54, preserveAspectRatio=True, mask="auto")
             pdf.setFont(PDF_FONT, 10)
             pdf.drawString(margin, height - 26, "AI by AI | Released shortlist")
             pdf.setFont(PDF_FONT, 8)
