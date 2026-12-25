@@ -904,25 +904,10 @@ if (
         </button>
       )}
 
-  {(job.department ||
-  job.hiring_manager_name ||
-  job.hiring_manager_email ||
-  job.job_description ||
-  job.hiring_manager_notes ||
-  job.seniority_tier ||
-  job.salary_min != null ||
-  job.salary_max != null ||
-  job.salary_currency ||
-  job.salary_period ||
-  job.employment_type ||
-  job.notice_period_days != null ||
-  job.target_start_date ||
-  job.number_of_openings != null ||
-  job.jd_requirements != null ||
-  job.competency_framework != null) && (
     <details className="job-details">
 
       <summary>View requisition details</summary>
+      {job.status === "Draft" && !job.competency_framework && <p>Edit the requisition to add a competency framework before preparing screening questions.</p>}
 
       {job.jd_requirements && (
   <div className="saved-jd-requirements">
@@ -1135,7 +1120,6 @@ if (
 )}
 {job.status !== "Active" && <ManagerAccessControl key={`manager-access:${job.id}`} job={job} token={token} disabled={busy || editingJob !== null || job.client_id !== selected} onAuthError={report} />}
     </details>
-  )}
 </div>
 
                         <span className="draft">

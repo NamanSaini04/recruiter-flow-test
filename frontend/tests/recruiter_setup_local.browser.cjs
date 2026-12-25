@@ -30,13 +30,23 @@ async function main(){
   await page.getByRole("button",{name:"Fictional Beta",pressed:true}).waitFor();
   await panel().getByText("Client selection saved.").waitFor();
   await page.getByRole("button",{name:"Fictional Alpha"}).click();await page.getByRole("button",{name:"Fictional Alpha",pressed:true}).waitFor();
+  await page.getByLabel("Role title").fill("Fictional Engineer");
+  await page.getByLabel("Location",{exact:true}).fill("Fictional location");
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await page.getByText("Fictional Engineer",{exact:true}).waitFor();
+  await page.getByText("View requisition details").click();
+  await page.getByText("Edit the requisition to add a competency framework",{exact:false}).waitFor();
+  await page.getByText("Approve the competency framework before preparing screening questions.",{exact:false}).waitFor();
   await page.getByRole("button",{name:"Sign out"}).click();await page.waitForURL(/\/login/);
   await signIn();
   assert.equal(await panel().getByLabel("Workspace name (optional)").inputValue(),"Fictional Workspace");
   await page.getByRole("button",{name:"Fictional Alpha",pressed:true}).waitFor();
+  await page.getByText("Fictional Engineer",{exact:true}).waitFor();
+  await page.getByText("View requisition details").click();
+  await page.getByText("Edit the requisition to add a competency framework",{exact:false}).waitFor();
   const storage=await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]));
   assert.equal(storage.includes("Fictional Recruiter"),false);assert.equal(storage.includes("Fictional Workspace"),false);assert.equal(storage.includes("Fictional Alpha"),false);
-  console.log("PASS: fictional local login, saved setup, client selection, logout and restored workspace");
+  console.log("PASS: fictional local login, saved setup, client selection, job draft, logout and restored workspace");
  }catch(error){try{console.error((await page.locator("body").innerText({timeout:2000})).slice(0,2000));}catch{}throw error;}
  finally{await browser.close();}
 }
