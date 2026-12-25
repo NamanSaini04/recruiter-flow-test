@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from fastapi import Response
 from fastapi.exceptions import RequestValidationError
 from m9_applicant_listing import load_applicant_page
+from recruiter_setup import SetupInput, SetupRecord
 from competency_framework import CompetencyApprovalInput
 import httpx
 import jwt
@@ -253,10 +254,15 @@ class HuntSearchBodyLimitMiddleware:
         is_module9_access = is_post and parts[1:3] == ["module9", "access"]
         is_module9_stage = is_post and parts[1:3] == ["module9", "stage-settings"]
         is_module9_interviewer = is_post and parts[1:3] == ["module9", "interviewer"]
-        if not (is_search or is_hunt_import_commit or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer or is_score_preview):
+        route_path = scope.get("path", "")
+        root_path = scope.get("root_path", "").rstrip("/")
+        if root_path and route_path.startswith(root_path + "/"):
+            route_path = route_path[len(root_path):]
+        is_recruiter_setup = scope["type"] == "http" and scope["method"] == "PUT" and route_path.rstrip("/") == "/recruiter/setup"
+        if not (is_search or is_hunt_import_commit or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer or is_score_preview or is_recruiter_setup):
             await self.app(scope, receive, send)
             return
-        max_bytes = 4096 if is_module9_stage or is_score_preview else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_import_commit or is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
+        max_bytes = 4096 if is_module9_stage or is_score_preview or is_recruiter_setup else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_import_commit or is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -756,6 +762,16 @@ def cloud(method, path, token=None, **kwargs):
             return response.json()
         except ValueError:
             raise HTTPException(502, "Upstream response was not valid JSON.")
+    if path in ("/rest/v1/rpc/get_recruiter_setup", "/rest/v1/rpc/put_recruiter_setup"):
+        if response.status_code in (401, 403):
+            raise HTTPException(response.status_code, "Recruiter setup is unavailable.")
+        try:
+            error = response.json()
+        except ValueError:
+            error = None
+        if response.status_code in (404, 409, 422, 503) and isinstance(error, dict) and error.get("code") == f"PT{response.status_code}":
+            raise HTTPException(response.status_code, "Recruiter setup could not be confirmed.")
+        raise HTTPException(502, "Recruiter setup is unavailable.")
     if path.startswith(("/rest/v1/rpc/m9_access_", "/rest/v1/rpc/m9_stage_", "/rest/v1/rpc/m9_score_", "/rest/v1/rpc/m9_interview_", "/rest/v1/rpc/m9_interviewer_", "/rest/v1/rpc/m9_owner_interview")):
         if response.status_code in (401, 403):
             raise HTTPException(response.status_code, "Access management is unavailable.")
@@ -1594,6 +1610,89 @@ def insert(table, user, fields):
 def client_access(client_id, user):
     if not rows("talent_clients", user, {"id":str(client_id)}, "id"):
         raise HTTPException(404, "Client unavailable.")
+
+
+def _setup_response(value, user, expected=None):
+    owner, _ = user
+    try:
+        if not isinstance(value, dict) or set(value) != {"setup"}:
+            raise ValueError("Invalid setup response.")
+        if value["setup"] is None:
+            if expected is not None:
+                raise ValueError("Unconfirmed setup.")
+            return {"setup": None}
+        record = SetupRecord.model_validate(value["setup"])
+        if str(record.owner_id) != str(UUID(str(owner))):
+            raise ValueError("Invalid setup owner.")
+        if expected is not None and (record.display_name != expected.display_name or record.workspace_name != expected.workspace_name
+                                     or record.selected_client_id != expected.selected_client_id or record.selected_client_unavailable):
+            raise ValueError("Unconfirmed setup.")
+    except (ValidationError, ValueError, TypeError) as exc:
+        raise HTTPException(502, "Recruiter setup could not be confirmed.") from exc
+    if record.selected_client_id is not None:
+        try:
+            client_access(record.selected_client_id, user)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise HTTPException(502, "Recruiter setup could not be confirmed.") from None
+            raise
+    return {"setup": record.model_dump(mode="json")}
+
+
+def _local_setup(user, data=None):
+    owner = str(UUID(str(user[0])))
+    with closing(connect()) as db:
+        if data is None:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='talent_recruiter_setup'").fetchone()
+            if not exists:
+                return {"setup": None}
+            record = db.execute("SELECT id,owner_id,display_name,workspace_name,selected_client_id,revision FROM talent_recruiter_setup WHERE owner_id=?", (owner,)).fetchone()
+            if record is None:
+                return {"setup": None}
+            result = dict(record)
+            result["selected_client_unavailable"] = False
+            if result["selected_client_id"] and not db.execute("SELECT 1 FROM talent_clients WHERE id=? AND owner_id=?", (result["selected_client_id"], owner)).fetchone():
+                result["selected_client_id"] = None
+                result["selected_client_unavailable"] = True
+            return {"setup": result}
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS talent_recruiter_setup (owner_id TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, workspace_name TEXT, selected_client_id TEXT, revision INTEGER NOT NULL)")
+            selected = str(data.selected_client_id) if data.selected_client_id else None
+            if selected and not db.execute("SELECT 1 FROM talent_clients WHERE id=? AND owner_id=?", (selected, owner)).fetchone():
+                raise HTTPException(404, "Client unavailable.")
+            record = db.execute("SELECT id,owner_id,display_name,workspace_name,selected_client_id,revision FROM talent_recruiter_setup WHERE owner_id=?", (owner,)).fetchone()
+            if record is None:
+                if data.expected_revision != 0:
+                    raise HTTPException(409, "Recruiter setup changed; reload.")
+                db.execute("INSERT INTO talent_recruiter_setup VALUES (?,?,?,?,?,1)", (owner, str(uuid4()), data.display_name, data.workspace_name, selected))
+            elif (record["display_name"], record["workspace_name"], record["selected_client_id"]) != (data.display_name, data.workspace_name, selected):
+                if record["revision"] != data.expected_revision or record["revision"] >= 2147483647:
+                    raise HTTPException(409, "Recruiter setup changed; reload.")
+                db.execute("UPDATE talent_recruiter_setup SET display_name=?,workspace_name=?,selected_client_id=?,revision=revision+1 WHERE owner_id=?", (data.display_name,data.workspace_name,selected,owner))
+            record = db.execute("SELECT id,owner_id,display_name,workspace_name,selected_client_id,revision FROM talent_recruiter_setup WHERE owner_id=?", (owner,)).fetchone()
+            return {"setup": {**dict(record), "selected_client_unavailable": False}}
+
+
+@app.get("/recruiter/setup")
+def get_recruiter_setup(response: Response, user=Depends(identity)):
+    raw = _local_setup(user) if LOCAL else cloud("POST", "/rest/v1/rpc/get_recruiter_setup", user[1], json={})
+    response.headers["Cache-Control"] = "no-store"
+    return _setup_response(raw, user)
+
+
+@app.put("/recruiter/setup")
+def put_recruiter_setup(data: SetupInput, response: Response, user=Depends(identity)):
+    if LOCAL:
+        raw = _local_setup(user, data)
+    else:
+        raw = cloud("POST", "/rest/v1/rpc/put_recruiter_setup", user[1], json={
+            "p_display_name": data.display_name, "p_workspace_name": data.workspace_name,
+            "p_selected_client_id": str(data.selected_client_id) if data.selected_client_id else None,
+            "p_expected_revision": data.expected_revision,
+        })
+    response.headers["Cache-Control"] = "no-store"
+    return _setup_response(raw, user, expected=data)
 
 
 @app.get("/clients")

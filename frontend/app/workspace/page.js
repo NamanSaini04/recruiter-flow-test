@@ -6,6 +6,8 @@ import { CompetencyEditor } from "../../components/CompetencyEditor";
 import { ScreeningQuestionnaireEditor } from "../../components/ScreeningQuestionnaireEditor";
 import { ManagerAccessControl } from "../../components/ManagerAccessControl";
 import { WorkspaceGettingStarted } from "../../components/WorkspaceGettingStarted";
+import { RecruiterSetup } from "../../components/RecruiterSetup";
+import { getRecruiterSetup, saveRecruiterSetup, setupMatches, validRecruiterSetupInput } from "../../components/recruiterSetupApi";
 
 import {
   invitedStaging,
@@ -38,6 +40,17 @@ export default function Workspace() {
   const tokenScopeRef = useRef({ value: token });
   if (tokenScopeRef.current.value !== token) tokenScopeRef.current = { value: token };
   const tokenScope = tokenScopeRef.current;
+  const [setupState, setSetupState] = useState(null);
+  const [setupMessageState, setSetupMessageState] = useState(null);
+  const [setupSavingState, setSetupSavingState] = useState(null);
+  const [setupPendingState, setSetupPendingState] = useState(null);
+  const setupSequence = useRef(0), setupLock = useRef(false), setupPending = useRef(null);
+  const selectionTouched = useRef(null), clientsRef = useRef(null);
+  clientsRef.current = clientsScope === tokenScope ? clients : null;
+  const visibleSetup = setupState?.scope === tokenScope ? setupState : null;
+  const setupSaving = setupSavingState?.scope === tokenScope && setupSavingState.value;
+  const visiblePending = setupPendingState?.scope === tokenScope ? setupPendingState.operation : null;
+  const setupMessage = setupMessageState?.scope === tokenScope ? setupMessageState.value : "";
   const workspaceKey = JSON.stringify([token, selected]);
   const workspaceScopeRef = useRef({ value: workspaceKey });
   if (workspaceScopeRef.current.value !== workspaceKey) workspaceScopeRef.current = { value: workspaceKey };
@@ -146,7 +159,6 @@ function changeCompetencyRows(rows) {
           if (!Array.isArray(list)) throw new Error("Unexpected client response.");
           setClients(list);
           setClientsScope(tokenScope);
-          select(list[0]?.id || "");
         }
       })
       .catch((err) => {
@@ -156,6 +168,148 @@ function changeCompetencyRows(rows) {
       active = false;
     };
   }, [token]);
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    setupSequence.current++; setupLock.current = false; setupPending.current = null;
+    selectionTouched.current = null;
+    setSetupPendingState(null); setSetupMessageState(null);
+    setSetupState({scope:tokenScope, status:"loading", setup:null});
+    select(""); setJobs(null);
+    getRecruiterSetup(token, controller.signal)
+      .then(setup => { if (active && tokenScopeRef.current === tokenScope) setSetupState({scope:tokenScope, status:"ready", setup}); })
+      .catch(err => {
+        if (!active || tokenScopeRef.current !== tokenScope) return;
+        if (err.status === 401) { sessionStorage.removeItem("session"); window.location.replace("/login?expired=1"); return; }
+        if (err.status === 403) {
+          setSetupState({scope:tokenScope, status:"denied", setup:null});
+          setSetupMessageState({scope:tokenScope, value:"Workspace access is unavailable. Reload after access is restored."});
+          select(""); setJobs(null); return;
+        }
+        setSetupState({scope:tokenScope, status:"unavailable", setup:null});
+        setSetupMessageState({scope:tokenScope, value:"Saved setup is unavailable. Client selection may not persist; reload to try again."});
+      }).finally(() => clearTimeout(timer));
+    return () => { active = false; clearTimeout(timer); controller.abort(); setupSequence.current++; };
+  }, [token]);
+  useEffect(() => {
+    if (clientsScope !== tokenScope || !Array.isArray(clients) || !visibleSetup || ["loading", "denied"].includes(visibleSetup.status) || selectionTouched.current === tokenScope) return;
+    const saved = visibleSetup.setup?.selected_client_id;
+    selectionTouched.current = tokenScope;
+    if (visibleSetup.setup?.selected_client_unavailable || (saved && !clients.some(item => item.id === saved))) {
+      select("");
+      setSetupMessageState({scope:tokenScope, value:"Your previously selected client is unavailable. Choose an available client."});
+      return;
+    }
+    if (visibleSetup.setup && !saved) {
+      select("");
+      if (clients.length) setSetupMessageState({scope:tokenScope, value:"Choose a client to continue."});
+      return;
+    }
+    select(saved || clients[0]?.id || "");
+  }, [clients, clientsScope, tokenScope, visibleSetup]);
+
+  async function attemptSetup(operation) {
+    if (setupLock.current || tokenScopeRef.current !== operation.scope) return;
+    setupLock.current = true;
+    setSetupSavingState({scope:operation.scope, value:true});
+    setSetupMessageState({scope:operation.scope, value:""});
+    const version = ++setupSequence.current;
+    const current = () => tokenScopeRef.current === operation.scope && setupSequence.current === version && !signingOutRef.current;
+    const timed = async action => {
+      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 10000);
+      try { return await action(controller.signal); } finally { clearTimeout(timer); }
+    };
+    function finish(result) {
+      if (!current()) return;
+      setupPending.current = null; setSetupPendingState(null);
+      setSetupState({scope:operation.scope, status:"ready", setup:result});
+      if (operation.selectClient) {
+        if (!Array.isArray(clientsRef.current) || !clientsRef.current.some(client => client.id === operation.selectClient)) {
+          select(""); setJobs(null);
+          setSetupMessageState({scope:operation.scope, value:"The selected client is unavailable. Reload the workspace."});
+          return;
+        }
+        setJobs(null); setEditingJob(null); setCompetencyDraft(null); select(operation.selectClient);
+      }
+      setSetupMessageState({scope:operation.scope, value:operation.selectionOnly ? "Client selection saved." : "Workspace setup saved."});
+    }
+    try {
+      const result = await timed(signal => saveRecruiterSetup(token, operation.desired, operation.previous, signal));
+      finish(result);
+    } catch (err) {
+      if (!current()) return;
+      if (err.status === 401) { setupPending.current = null; setSetupPendingState(null); sessionStorage.removeItem("session"); window.location.replace("/login?expired=1"); return; }
+      if ([403, 404].includes(err.status)) {
+        setupPending.current = null; setSetupPendingState(null);
+        setSetupState({scope:operation.scope, status:"denied", setup:null});
+        setSetupMessageState({scope:operation.scope, value:"Workspace access is unavailable. Reload after access is restored."});
+        select(""); setJobs(null); return;
+      }
+      if (err.status === 409) {
+        setupPending.current = null; setSetupPendingState(null);
+        setSetupState({scope:operation.scope, status:"unavailable", setup:null});
+        setSetupMessageState({scope:operation.scope, value:"Workspace setup changed elsewhere. Reload before editing it again."});
+        return;
+      }
+      if ([413, 422].includes(err.status)) {
+        setupPending.current = null; setSetupPendingState(null);
+        setSetupMessageState({scope:operation.scope, value:"Setup was not saved. Check the name and workspace details, then try again."});
+        return;
+      }
+      try {
+        const latest = await timed(signal => getRecruiterSetup(token, signal));
+        if (!current()) return;
+        if (setupMatches(latest, operation.desired, operation.previous)) { finish(latest); return; }
+        if ((operation.previous && (!latest || latest.id !== operation.previous.id || latest.owner_id !== operation.previous.owner_id || latest.revision !== operation.previous.revision)) || (!operation.previous && latest)) {
+          setupPending.current = null; setSetupPendingState(null);
+          setSetupState({scope:operation.scope, status:"unavailable", setup:null});
+          setSetupMessageState({scope:operation.scope, value:"Workspace setup changed elsewhere. Reload before editing it again."});
+          return;
+        }
+      } catch (checkError) {
+        if (!current()) return;
+        if (checkError.status === 401) { setupPending.current = null; setSetupPendingState(null); sessionStorage.removeItem("session"); window.location.replace("/login?expired=1"); return; }
+        if (checkError.status === 403) {
+          setupPending.current = null; setSetupPendingState(null); setSetupState({scope:operation.scope, status:"denied", setup:null});
+          setSetupMessageState({scope:operation.scope, value:"Workspace access is unavailable. Reload after access is restored."});
+          select(""); setJobs(null); return;
+        }
+      }
+      setSetupMessageState({scope:operation.scope, value:"Setup could not be confirmed. Retry the same request or reload to check saved progress."});
+    } finally {
+      if (current()) { setupLock.current = false; setSetupSavingState({scope:operation.scope, value:false}); }
+    }
+  }
+
+  function startSetup(displayName, workspaceName, selectedClient, selectClient = null, selectionOnly = false) {
+    if (!visibleSetup || visibleSetup.status !== "ready" || setupLock.current || setupPending.current) return;
+    if (visibleSetup.setup?.selected_client_unavailable && !selectedClient) {
+      setSetupMessageState({scope:tokenScope, value:"Choose an available client before saving the workspace selection."});
+      return;
+    }
+    if (!validRecruiterSetupInput(displayName, workspaceName, selectedClient || null)) {
+      setSetupMessageState({scope:tokenScope, value:"Enter a valid recruiter name and workspace name without control characters."});
+      return;
+    }
+    const previous = visibleSetup.setup;
+    const operation = {scope:tokenScope, previous, selectClient, selectionOnly, desired:{display_name:displayName, workspace_name:workspaceName,
+      selected_client_id:selectedClient || null, expected_revision:previous?.revision || 0}};
+    setupPending.current = operation; setSetupPendingState({scope:tokenScope, operation});
+    void attemptSetup(operation);
+  }
+
+  function chooseClient(id) {
+    if (selected === id || setupSaving || visiblePending || busy) return;
+    selectionTouched.current = tokenScope;
+    if (visibleSetup?.status === "ready" && visibleSetup.setup) {
+      startSetup(visibleSetup.setup.display_name, visibleSetup.setup.workspace_name, id, id, true);
+    } else {
+      setJobs(null); setEditingJob(null); setCompetencyDraft(null); select(id);
+      setSetupMessageState({scope:tokenScope, value:"This client selection is not saved to a recruiter setup yet."});
+    }
+  }
   useEffect(() => {
     if (!selected || !token || clientsScope !== tokenScope || !Array.isArray(clients) || !clients.some(client => client.id === selected)) return;
     let active = true;
@@ -512,7 +666,7 @@ async function generateJobCompetencies(event) {
 
   async function submit(event, action) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || setupSaving || visiblePending || visibleSetup?.status === "denied") return;
     const form = event.currentTarget;
     const actionScope = workspaceScope;
     let body = Object.fromEntries(new FormData(form));
@@ -544,7 +698,11 @@ if (
         if (!scopeCurrent(actionScope)) return;
         setClients((list) => [...list, item]);
         setJobs(null);
+        selectionTouched.current = tokenScope;
         select(item.id);
+        if (visibleSetup?.status === "ready" && visibleSetup.setup) {
+          startSetup(visibleSetup.setup.display_name, visibleSetup.setup.workspace_name, item.id, null, true);
+        }
         setCreatedClientNotice({
           tokenScope,
           clientId: item.id,
@@ -631,8 +789,9 @@ if (
     );
   }
 
-  const visibleClients = clientsScope === tokenScope ? clients : null;
-  const visibleJobs = jobsScope === workspaceScope && Array.isArray(jobs) && jobs.every(job => job && job.client_id === selected) ? jobs : null;
+  const setupBlocked = !visibleSetup || ["loading", "denied"].includes(visibleSetup.status);
+  const visibleClients = setupBlocked ? null : clientsScope === tokenScope ? clients : null;
+  const visibleJobs = !setupBlocked && jobsScope === workspaceScope && Array.isArray(jobs) && jobs.every(job => job && job.client_id === selected) ? jobs : null;
   const client = visibleClients?.find((item) => item.id === selected);
   return (
     <>
@@ -664,7 +823,12 @@ if (
             </button>
           )}
         </div>
-        <WorkspaceGettingStarted clients={visibleClients} selectedClientId={selected} jobs={visibleJobs} failed={error} />
+        {visibleSetup?.status === "ready" ? <RecruiterSetup setup={visibleSetup.setup} saving={setupSaving} pending={visiblePending} message={setupMessage}
+          onSave={(displayName, workspaceName) => startSetup(displayName, workspaceName, selected)}
+          onRetry={() => { if (setupPending.current?.scope === tokenScope) void attemptSetup(setupPending.current); }} /> :
+          <section className="panel workspace-setup" aria-label="Recruiter workspace setup"><h2>Recruiter workspace setup</h2>
+            <p role="status">{setupMessage || "Loading workspace setup…"}</p></section>}
+        <WorkspaceGettingStarted clients={visibleClients} selectedClientId={selected} jobs={visibleJobs} failed={error || visibleSetup?.status === "denied"} />
         <div className="work-grid">
           <aside className="panel">
             <h2>Clients</h2>
@@ -678,15 +842,12 @@ if (
                   <button
                     key={item.id}
                     aria-pressed={selected === item.id}
-                    disabled={busy}
+                    disabled={busy || setupSaving || Boolean(visiblePending)}
                     onClick={() => {
                       if (selected !== item.id) {
-                        setJobs(null);
-                        setEditingJob(null);
-                        setCompetencyDraft(null);
-                        select(item.id);
                         say("");
                         setError(false);
+                        chooseClient(item.id);
                       }
                     }}
                   >
@@ -700,7 +861,7 @@ if (
                 New client name
                 <input name="name" maxLength={160} required />
               </label>
-              <button className="btn" disabled={busy || visibleClients === null}>
+              <button className="btn" disabled={busy || setupSaving || Boolean(visiblePending) || visibleClients === null}>
                 Add client
               </button>
             </form>

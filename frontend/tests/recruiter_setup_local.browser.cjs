@@ -1,0 +1,43 @@
+// Fictional local demo only. A fresh private DEMO_DB and loopback API are required.
+const assert=require("node:assert/strict"),{chromium}=require("playwright");
+async function main(){
+ const front=new URL(process.env.TEST_URL||"http://127.0.0.1:13033"),api=new URL(process.env.TEST_API_URL||"http://127.0.0.1:18090");
+ for(const url of [front,api])if(url.protocol!=="http:"||!["localhost","127.0.0.1"].includes(url.hostname)||url.username||url.password||!url.port)throw Error("A loopback-only demo is required.");
+ const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox"]});
+ const page=await browser.newPage({viewport:{width:375,height:812}});page.setDefaultTimeout(15000);
+ await page.route("**/*",route=>{const origin=new URL(route.request().url()).origin;return [front.origin,api.origin].includes(origin)?route.continue():route.abort();});
+ const panel=()=>page.getByRole("region",{name:"Recruiter workspace setup"});
+ async function signIn(){
+  await page.goto(new URL("/login",front).href);
+  await page.getByLabel("Email",{exact:true}).fill("demo@example.test");
+  await page.getByLabel("Password",{exact:true}).fill("fictional-onboarding-password");
+  await page.getByRole("button",{name:"Log in",exact:true}).click();
+  await panel().getByLabel("Recruiter name").waitFor();
+ }
+ try{
+  await signIn();
+  await panel().getByLabel("Recruiter name").fill("Fictional Recruiter");
+  await panel().getByRole("button",{name:"Save recruiter setup"}).click();
+  await panel().getByText("Workspace setup saved.").waitFor();
+  await page.reload();await panel().getByLabel("Recruiter name").waitFor();
+  assert.equal(await panel().getByLabel("Recruiter name").inputValue(),"Fictional Recruiter");
+  await panel().getByLabel("Workspace name (optional)").fill("Fictional Workspace");
+  await panel().getByRole("button",{name:"Save setup changes"}).click();await panel().getByText("Workspace setup saved.").waitFor();
+  await page.getByLabel("New client name").fill("Fictional Alpha");await page.getByRole("button",{name:"Add client",exact:true}).click();
+  await page.getByRole("button",{name:"Fictional Alpha",pressed:true}).waitFor();
+  await panel().getByText("Client selection saved.").waitFor();
+  await page.getByLabel("New client name").fill("Fictional Beta");await page.getByRole("button",{name:"Add client",exact:true}).click();
+  await page.getByRole("button",{name:"Fictional Beta",pressed:true}).waitFor();
+  await panel().getByText("Client selection saved.").waitFor();
+  await page.getByRole("button",{name:"Fictional Alpha"}).click();await page.getByRole("button",{name:"Fictional Alpha",pressed:true}).waitFor();
+  await page.getByRole("button",{name:"Sign out"}).click();await page.waitForURL(/\/login/);
+  await signIn();
+  assert.equal(await panel().getByLabel("Workspace name (optional)").inputValue(),"Fictional Workspace");
+  await page.getByRole("button",{name:"Fictional Alpha",pressed:true}).waitFor();
+  const storage=await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]));
+  assert.equal(storage.includes("Fictional Recruiter"),false);assert.equal(storage.includes("Fictional Workspace"),false);assert.equal(storage.includes("Fictional Alpha"),false);
+  console.log("PASS: fictional local login, saved setup, client selection, logout and restored workspace");
+ }catch(error){try{console.error((await page.locator("body").innerText({timeout:2000})).slice(0,2000));}catch{}throw error;}
+ finally{await browser.close();}
+}
+main().catch(error=>{console.error(error.message);process.exitCode=1;});
