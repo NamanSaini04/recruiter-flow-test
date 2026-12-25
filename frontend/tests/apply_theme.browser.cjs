@@ -34,6 +34,10 @@ async function main() {
       assert.equal(body.get('salary_currency'), emptyTerms ? null : failSubmission ? 'USD' : 'AED');
       assert.equal(body.get('salary_period'), emptyTerms ? null : failSubmission ? 'annual' : 'monthly');
       assert.equal(body.get('notice_period_days'), emptyTerms ? null : failSubmission ? '0' : '30');
+      assert.equal(body.get('mobile_number'), (failSubmission || emptyTerms) ? null : '+971 50 123 4567');
+      assert.equal(body.get('current_location'), (failSubmission || emptyTerms) ? null : 'Fictional City');
+      assert.equal(body.get('linkedin_url'), (failSubmission || emptyTerms) ? null : 'https://www.linkedin.com/in/fictional-engineer/');
+      assert.equal(body.get('work_status'), (failSubmission || emptyTerms) ? null : 'Available to work');
       submitted = true;
       if (failSubmission) return route.fulfill({status: 503, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify({detail: 'Unavailable'})});
       return route.fulfill({status: 202, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify({status: 'received'})});
@@ -50,7 +54,7 @@ async function main() {
     release();
     await page.getByRole('heading', {name: 'Fictional Engineer'}).waitFor();
     await page.getByText('This form does not save drafts.', {exact: false}).waitFor();
-    await page.getByText('CV, screening answers, and any salary and notice details will be shared', {exact: false}).waitFor();
+    await page.getByText('CV, screening answers, and any contact, work status, salary and notice details will be shared', {exact: false}).waitFor();
     assert.equal(await page.getByLabel('CV (PDF only)').getAttribute('aria-describedby'), 'cv-size-help');
     assert.equal(await page.locator('#cv-size-help').innerText(), 'Maximum file size: 5 MB.');
     await page.getByRole('status').getByText('0 of 1 question answered.').waitFor();
@@ -65,6 +69,10 @@ async function main() {
     await page.getByLabel('Full name').fill('Fictional Candidate');
     await page.waitForFunction(() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true})));
     await page.getByLabel('Email address', {exact: true}).fill('fictional@example.test');
+    await page.getByLabel('Mobile number (optional)').fill('+971 50 123 4567');
+    await page.getByLabel('Current location (optional)').fill('Fictional City');
+    await page.getByLabel('LinkedIn profile URL (optional)').fill('https://linkedin.com/in/Fictional-Engineer?tracking=fictional');
+    await page.getByLabel('Work status, if relevant (optional)').fill('Available to work');
     await page.getByLabel('Current salary (optional)').fill('0.00');
     await page.getByLabel('Expected salary (optional)').fill('12500.50');
     await page.getByLabel('Salary currency (three-letter code)').fill('aed');

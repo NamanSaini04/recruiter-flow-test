@@ -8,6 +8,7 @@ import {
 } from "../../components/api";
 import styles from "./apply.module.css";
 import { validSalaryText } from "../../components/candidateTerms";
+import { normalizeLinkedIn, validContactText, validMobile } from "../../components/candidateContact";
 
 const MAX_CV_BYTES = 5 * 1024 * 1024;
 
@@ -95,6 +96,10 @@ export default function ApplyPage() {
     const salaryCurrency = String(values.get("salary_currency") || "").trim();
     const salaryPeriod = String(values.get("salary_period") || "").trim();
     const noticePeriod = String(values.get("notice_period_days") || "").trim();
+    const mobile = String(values.get("mobile_number") || "").trim();
+    const currentLocation = String(values.get("current_location") || "").trim();
+    const profile = String(values.get("linkedin_url") || "").trim();
+    const workStatus = String(values.get("work_status") || "").trim();
 
     const cv = values.get("cv");
 
@@ -107,6 +112,20 @@ export default function ApplyPage() {
 
     if (!name || !email) {
       setSubmitError("Enter your name and email address.");
+      return;
+    }
+
+    if (mobile && !validMobile(mobile)) {
+      setSubmitError("Enter a valid mobile number with at least five digits.");
+      return;
+    }
+    if ([currentLocation, workStatus].some(value => value && !validContactText(value))) {
+      setSubmitError("Check your location and work status for unsupported characters.");
+      return;
+    }
+    const normalizedProfile = profile ? normalizeLinkedIn(profile) : null;
+    if (profile && !normalizedProfile) {
+      setSubmitError("Enter a valid LinkedIn profile URL.");
       return;
     }
 
@@ -157,6 +176,10 @@ export default function ApplyPage() {
 
     payload.append("candidate_name", name);
     payload.append("candidate_email", email);
+    if (mobile) payload.append("mobile_number", mobile);
+    if (currentLocation) payload.append("current_location", currentLocation);
+    if (normalizedProfile) payload.append("linkedin_url", normalizedProfile);
+    if (workStatus) payload.append("work_status", workStatus);
     if (currentSalary) payload.append("current_salary", currentSalary);
     if (expectedSalary) payload.append("expected_salary", expectedSalary);
     if (hasSalary) { payload.append("salary_currency", salaryCurrency); payload.append("salary_period", salaryPeriod); }
@@ -274,6 +297,18 @@ export default function ApplyPage() {
                 required
               />
 
+              <label htmlFor="mobile_number">Mobile number (optional)</label>
+              <input id="mobile_number" name="mobile_number" type="tel" autoComplete="tel" maxLength={32} />
+
+              <label htmlFor="current_location">Current location (optional)</label>
+              <input id="current_location" name="current_location" type="text" autoComplete="address-level2" maxLength={160} />
+
+              <label htmlFor="linkedin_url">LinkedIn profile URL (optional)</label>
+              <input id="linkedin_url" name="linkedin_url" type="url" inputMode="url" autoComplete="url" maxLength={2048} />
+
+              <label htmlFor="work_status">Work status, if relevant (optional)</label>
+              <input id="work_status" name="work_status" type="text" maxLength={160} />
+
               <h2>Salary and availability</h2>
               <p>These details are optional. If you provide either salary, include a currency and period that apply to both amounts.</p>
               <label htmlFor="current_salary">Current salary (optional)</label>
@@ -372,7 +407,7 @@ export default function ApplyPage() {
 
                 <span>
                   I acknowledge that my name, email address,
-                  CV, screening answers, and any salary and notice details will be shared
+                  CV, screening answers, and any contact, work status, salary and notice details will be shared
                   with the recruiter for application review.
                   I will not include sensitive personal
                   information unrelated to the role.

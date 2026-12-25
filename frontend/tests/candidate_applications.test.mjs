@@ -244,6 +244,17 @@ test("applicant terms remain scoped, precise and optional for older records", as
   assert.deepEqual((await getJobApplications(CLIENT, JOB, "fake-token")).applications[0], applicant);
 });
 
+test("applicant contact details remain scoped and reject unsafe profile URLs", async () => {
+  const { getJobApplications } = await api();
+  const contact = {mobile_number: "+971 50 123 4567", current_location: "Fictional City", linkedin_url: "https://www.linkedin.com/in/fictional-engineer/", work_status: "Available to work"};
+  const fetch = fakeFetch(json({applications:[{...applicant,...contact}],has_more:false}));
+  assert.deepEqual((await getJobApplications(CLIENT, JOB, "fake-token")).applications[0], {...applicant,...contact});
+  fetch.mock.mockImplementation(async () => json({applications:[{...applicant,...contact,linkedin_url:"javascript:alert(1)"}],has_more:false}));
+  await assert.rejects(getJobApplications(CLIENT, JOB, "fake-token"), /Invalid applicant data/);
+  fetch.mock.mockImplementation(async () => json({applications:[{...applicant,mobile_number:null}],has_more:false}));
+  await assert.rejects(getJobApplications(CLIENT, JOB, "fake-token"), /Invalid applicant data/);
+});
+
 test(
   "applicant belonging to another job is rejected",
   async () => {

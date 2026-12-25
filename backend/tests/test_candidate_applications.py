@@ -41,7 +41,7 @@ def submission(cloud_app, monkeypatch):
         if "/storage/v1/object/" in url:
             assert method == "POST"
             return httpx.Response(200, json={"Key": "test"})
-        assert url.endswith("/rest/v1/rpc/save_candidate_application_details")
+        assert url.endswith("/rest/v1/rpc/save_candidate_application_contact")
         if mode["timeout"]:
             raise httpx.ReadTimeout("Simulated uncertain save")
         if mode["status"] != 200:
@@ -93,10 +93,36 @@ def test_public_candidate_submission(submission):
     assert payload["p_answers"] == ANSWERS
     assert payload["p_privacy_acknowledged"] is True
     assert payload["p_current_salary"] is None and payload["p_notice_period_days"] is None
+    assert all(payload[f"p_{field}"] is None for field in ("mobile_number", "current_location", "linkedin_url", "work_status"))
+
+
+def test_optional_contact_fields_are_canonicalized_without_external_fetch(submission):
+    result = post_application(submission, {
+        "mobile_number": " +971 50 123 4567 ", "current_location": " Dubai ",
+        "linkedin_url": "https://linkedin.com/in/Fictional-Example/?track=123#ignored",
+        "work_status": " Available to work ",
+    })
+    assert result.status_code == 202, result.text
+    payload = submission.calls[-1][2]["json"]
+    assert (payload["p_mobile_number"], payload["p_current_location"], payload["p_linkedin_url"], payload["p_work_status"]) == (
+        "+971 50 123 4567", "Dubai", "https://www.linkedin.com/in/fictional-example/", "Available to work")
+    assert len(submission.calls) == 2
+
+
+@pytest.mark.parametrize("changes", [
+    {"mobile_number": "1234"}, {"mobile_number": "12345x"},
+    {"current_location": "x" * 161}, {"work_status": "invisible\u202evalue"},
+    {"linkedin_url": "https://example.test/in/person"},
+    {"linkedin_url": "https://linkedin.com:443/in/person"},
+    {"linkedin_url": "https://linkedin.com/in/" + "a" * 2050},
+])
+def test_invalid_contact_never_uploads(submission, changes):
+    assert post_application(submission, changes).status_code == 422
+    assert submission.calls == []
 
 
 def test_optional_salary_and_notice_are_forwarded_exactly(submission):
-    result = post_application(submission, {"current_salary":"12000.25", "expected_salary":"14500.00", "salary_currency":"AED", "salary_period":"monthly", "notice_period_days":"30"})
+    result = post_application(submission, {"current_salary":"12000.25", "expected_salary":"14500.00", "salary_currency":"AED", "salary_period":"monthly", "notice_period_days":"30", "mobile_number":"12345", "current_location":"Dubai", "linkedin_url":"https://linkedin.com/in/fictional/", "work_status":"Available"})
     assert result.status_code == 202
     payload = submission.calls[-1][2]["json"]
     assert (payload["p_current_salary"], payload["p_expected_salary"], payload["p_salary_currency"], payload["p_salary_period"], payload["p_notice_period_days"]) == ("12000.25", "14500.00", "AED", "monthly", 30)

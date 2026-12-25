@@ -41,6 +41,7 @@ from starlette.concurrency import run_in_threadpool
 
 from candidate_applications import (
     candidate_service_headers,
+    optional_candidate_contact,
     parse_candidate_request,
     upload_and_save_candidate,
 )
@@ -3528,6 +3529,17 @@ class CandidateApplicantResponse(BaseModel):
     salary_currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     salary_period: Literal["monthly", "annual"] | None = None
     notice_period_days: int | None = Field(default=None, strict=True, ge=0, le=3650)
+    mobile_number: str | None = Field(default=None, max_length=32)
+    current_location: str | None = Field(default=None, max_length=160)
+    linkedin_url: str | None = Field(default=None, max_length=150)
+    work_status: str | None = Field(default=None, max_length=160)
+
+    @field_validator("mobile_number", "current_location", "linkedin_url", "work_status", mode="before")
+    @classmethod
+    def validate_saved_contact(cls, value, info):
+        if optional_candidate_contact(value, info.field_name) != value:
+            raise ValueError("Invalid saved candidate detail.")
+        return value
 
     cv_size_bytes: int = Field(
         strict=True,

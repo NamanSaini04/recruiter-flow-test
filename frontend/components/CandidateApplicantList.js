@@ -202,6 +202,11 @@ export function CandidateApplicantList({
 
           <p>{application.candidate_email}</p>
 
+          <p>Mobile number: {application.mobile_number ?? "Not provided"}</p>
+          <p>Current location: {application.current_location ?? "Not provided"}</p>
+          <p>LinkedIn profile: {application.linkedin_url ? <a href={application.linkedin_url} target="_blank" rel="noopener noreferrer">View profile</a> : "Not provided"}</p>
+          <p>Work status: {application.work_status ?? "Not provided"}</p>
+
           <p>Current salary: {displaySalary(application.current_salary, application.salary_currency, application.salary_period)}</p>
           <p>Expected salary: {displaySalary(application.expected_salary, application.salary_currency, application.salary_period)}</p>
           <p>Notice period: {application.notice_period_days == null ? "Not provided" : `${application.notice_period_days} days`}</p>

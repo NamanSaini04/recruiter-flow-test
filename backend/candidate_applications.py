@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from decimal import Decimal
 
 from uuid import UUID, uuid4
@@ -23,6 +24,7 @@ from pydantic import (
 )
 
 from starlette.datastructures import UploadFile
+from hunt_search import normalize_profile_url
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +33,31 @@ CV_BUCKET = "talent-candidate-cvs"
 
 MAX_CV_BYTES = 5 * 1024 * 1024
 MAX_REQUEST_BYTES = 6 * 1024 * 1024
+
+
+def optional_candidate_contact(value, kind):
+    """Validate candidate-supplied contact facts without fetching or scoring them."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid candidate detail.")
+    value = value.strip()
+    if not value:
+        return None
+    if kind == "mobile_number":
+        if not re.fullmatch(r"[0-9+(). \-]{5,32}", value) or sum(ch.isascii() and ch.isdigit() for ch in value) < 5:
+            raise ValueError("Invalid mobile number.")
+        return value
+    if kind == "linkedin_url":
+        canonical = normalize_profile_url(value)
+        if canonical is None:
+            raise ValueError("Invalid LinkedIn profile URL.")
+        return canonical
+    if kind in ("current_location", "work_status"):
+        if len(value) > 160 or any(unicodedata.category(ch) in ("Cc", "Cf") for ch in value):
+            raise ValueError("Invalid candidate detail.")
+        return value
+    raise ValueError("Invalid candidate detail type.")
 
 
 class CandidateAnswer(BaseModel):
@@ -74,6 +101,15 @@ class CandidateSubmission(BaseModel):
     salary_currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     salary_period: str | None = Field(default=None, pattern=r"^(monthly|annual)$")
     notice_period_days: int | None = Field(default=None, ge=0, le=3650)
+    mobile_number: str | None = Field(default=None, max_length=32)
+    current_location: str | None = Field(default=None, max_length=160)
+    linkedin_url: str | None = Field(default=None, max_length=150)
+    work_status: str | None = Field(default=None, max_length=160)
+
+    @field_validator("mobile_number", "current_location", "linkedin_url", "work_status", mode="before")
+    @classmethod
+    def contact_input(cls, value, info):
+        return optional_candidate_contact(value, info.field_name)
 
     @field_validator("current_salary", "expected_salary", mode="before")
     @classmethod
@@ -206,12 +242,12 @@ async def parse_candidate_request(request: Request):
         "privacy_acknowledged",
         "cv",
     }
-    optional_fields = {"current_salary", "expected_salary", "salary_currency", "salary_period", "notice_period_days"}
+    optional_fields = {"current_salary", "expected_salary", "salary_currency", "salary_period", "notice_period_days", "mobile_number", "current_location", "linkedin_url", "work_status"}
 
     try:
         async with bounded_request.form(
             max_files=1,
-            max_fields=9,
+            max_fields=13,
             max_part_size=512 * 1024,
         ) as form:
 
@@ -384,7 +420,7 @@ def upload_and_save_candidate(
     try:
         saved = httpx.request(
             "POST",
-            base + "/rest/v1/rpc/save_candidate_application_details",
+            base + "/rest/v1/rpc/save_candidate_application_contact",
             headers=headers,
             json={
                 "p_token": str(token),
@@ -404,6 +440,10 @@ def upload_and_save_candidate(
                 "p_salary_currency": submission.salary_currency,
                 "p_salary_period": submission.salary_period,
                 "p_notice_period_days": submission.notice_period_days,
+                "p_mobile_number": submission.mobile_number,
+                "p_current_location": submission.current_location,
+                "p_linkedin_url": submission.linkedin_url,
+                "p_work_status": submission.work_status,
             },
             timeout=15,
         )
