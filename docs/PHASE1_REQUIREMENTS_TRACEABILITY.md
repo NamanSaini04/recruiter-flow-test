@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**Candidate privacy inventory checkpoint:** Strict local reference inventory and source-matching citation separation are implemented for review. The inventory is not model input, does not bind a source to a tenant/candidate and does not establish job relevance or reliable anonymization. Provider generation remains hard-stopped and the bulk worker remains mock-only; approved neutral mappings and independent privacy review are outstanding. See [handover](PROJECT_HANDOVER.md).
+
 **Recruiter access-request increment:** A default-off, private persistent request intake now collects the four requested fields with duplicate protection and bounded submission. A trusted database operator can review requests for the existing manual provisioning workflow. Automated administrator approval, identity verification, real delivery, retention policy and real local Auth/PostgREST integration remain outstanding. See [handover](PROJECT_HANDOVER.md).
 
 **Recruiter invitation checkpoint:** Direct staging invitation links are accepted without pasting and ambiguous fragments are rejected. Persistent access requests, operator review and independently verified Admin MFA remain outstanding; signup directs the user to the staging coordinator and does not claim to submit a request. See [handover](PROJECT_HANDOVER.md).
