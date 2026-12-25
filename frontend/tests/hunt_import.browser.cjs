@@ -9,7 +9,7 @@ async function main() {
   if (base.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(base.hostname) || base.username || base.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH || "/usr/bin/chromium", args:["--no-sandbox"]});
   const page = await browser.newPage({viewport:{width:320, height:720}}); page.setDefaultTimeout(10000);
-  let savedRequest, attempts = 0, deny = false;
+  let savedRequest, attempts = 0, deny = false, recovery = null, recoveryAttempts = 0;
   await page.route("**/*", route => {
     const req = route.request();
     return new URL(req.url()).origin === base.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort();
@@ -31,6 +31,17 @@ async function main() {
       if (++attempts === 1) return route.abort("failed");
       if (attempts === 2) return route.fulfill({status:503,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"Unavailable"})});
       data = {request_id:body.request_id, created:48, duplicates:1};
+    } else if (path === root + "/import/recovery" && req.method() === "POST") {
+      const body=req.postDataJSON(); assert.equal(body.items.length,2);
+      recovery={request_id:body.request_id,created_at:"2026-12-25T00:00:00Z",items:body.items.map((item,i)=>({...item,ordinal:i+1,status:"pending",candidate_id:null,attempt:0,error_code:null}))}; data=recovery;
+    } else if (path === root + "/import/recovery" && req.method() === "GET") data={batches:recovery?[recovery]:[],has_more:false};
+    else if (recovery && path.startsWith(root + "/import/recovery/" + recovery.request_id + "/items/")) {
+      const ordinal=Number(path.split("/").pop()),body=req.postDataJSON(),item=recovery.items[ordinal-1];
+      assert.equal(body.expected_attempt,item.attempt);item.attempt++;
+      if(ordinal===1){item.status="successful";item.candidate_id="20000000-0000-4000-8000-000000000030";recoveryAttempts++;return route.abort("failed");}
+      if(item.attempt===1){item.status="failed";item.error_code="invalid_profile";}
+      else{item.status="duplicate";item.error_code=null;item.candidate_id="20000000-0000-4000-8000-000000000031";}
+      data=recovery;
     } else if (path === root + "/import/history") data = {events:[{request_id:savedRequest.request_id,actor_id:OWNER,created_count:48,duplicate_count:1,created_at:"2026-12-25T00:00:00Z"}]};
     else if (savedRequest && path === root + "/import/history/" + savedRequest.request_id + "/items") data = {available:true,items:Array.from({length:49},(_,i)=>({candidate_id:`20000000-0000-4000-8000-${String(i).padStart(12,"0")}`,created:i<48}))};
     else if (path === root + "/candidates") data = {candidates:[],has_more:false};
@@ -63,13 +74,29 @@ async function main() {
     const outcomes=panel.getByRole("region",{name:"Import candidate outcomes"});
     await outcomes.getByText("Candidate 20000000-0000-4000-8000-000000000000: saved").waitFor();
     await outcomes.getByText("Candidate 20000000-0000-4000-8000-000000000048: already present").waitFor();
+    await panel.getByLabel("Candidate file").setInputFiles({name:"fictional.csv",mimeType:"text/csv",buffer:Buffer.from("fictional")});
+    await panel.getByRole("button",{name:"Preview candidates"}).click();
+    for(let i=2;i<50;i++) await panel.getByLabel(`Fictional ${i}`,{exact:true}).uncheck();
+    await panel.getByRole("button",{name:"Start recoverable import"}).click();
+    await panel.getByText("Import saved.",{exact:false}).waitFor();
+    await panel.getByRole("button",{name:"Continue pending profiles"}).click();
+    await panel.getByText("Processing could not be confirmed.",{exact:false}).waitFor();
+    await page.reload();await page.getByText("View requisition details").click();
+    const resumed=page.getByRole("region",{name:"Import HUNT candidates"});
+    await resumed.getByRole("button",{name:"Load recoverable imports"}).click();
+    await resumed.getByText("Fictional 0: successful").waitFor();
+    await resumed.getByRole("button",{name:"Continue pending profiles"}).click();
+    await resumed.getByText("Fictional 1: failed",{exact:false}).waitFor();
+    await resumed.getByRole("button",{name:"Retry failed profiles"}).click();
+    await resumed.getByText("Fictional 1: duplicate").waitFor();assert.equal(recoveryAttempts,1);
     deny = true;
     await panel.getByLabel("Candidate file").setInputFiles({name:"fictional.xlsx",mimeType:"application/octet-stream",buffer:Buffer.from("fictional")});
     await panel.getByRole("button", {name:"Preview candidates"}).click();
     await page.getByRole("alert").filter({hasText:"Candidate access is unavailable"}).first().waitFor();
     assert.equal(await panel.getByRole("heading", {name:"Review profiles"}).count(), 0);
     assert.equal(await panel.getByRole("heading", {name:"Import audit history"}).count(), 0);
-    console.log("PASS: fictional 50-row preview, selection, retry, audit and denial");
+    assert.equal(await panel.getByRole("region", {name:"Recoverable imports"}).count(), 0);
+    console.log("PASS: fictional atomic import, recovery after reload, failed-item retry, audit and denial");
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

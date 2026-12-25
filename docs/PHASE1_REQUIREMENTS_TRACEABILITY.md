@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**Recoverable HUNT import:** A separate default-off database-backed workflow stores selected rows and attempt events, resumes pending rows after refresh, retries failed rows and fences concurrent or replayed operations; the original atomic import is unchanged. Processing is recruiter-driven, transaction-internal and not an autonomous worker. Real Supabase Auth/PostgREST integration, operational retention/deletion and broader release approval remain outstanding. See [handover](PROJECT_HANDOVER.md).
+
 **HUNT import audit increment:** New atomic batches persist candidate IDs and saved/duplicate outcomes and expose them through the existing gated owner-scoped workflow. Older batches show unavailable details. Per-row errors, durable progress, failed-record retries and recovery after refresh remain **not implemented**; batch failure rolls back and same-request retry remains in memory only. See [handover](PROJECT_HANDOVER.md) for migration and isolation limitations.
 
 **Interview review and Actions feasibility:** Candidate interview reads and history are fenced across scope and availability changes; a fictional mocked browser check exercises a delayed response while unavailable. The sole existing GitHub Actions workflow verifies offline backend/frontend tests and build, not Docker/Supabase capacity or isolation. Its log download was denied, so GitHub-hosted disk, runtime and service-network suitability remain unverified; no independent runner configuration was changed. See [handover](PROJECT_HANDOVER.md).

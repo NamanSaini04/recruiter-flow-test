@@ -229,7 +229,9 @@ class HuntSearchBodyLimitMiddleware:
                      and len(parts) == 7 and parts[1] == "clients" and parts[3] == "jobs"
                      and parts[5:] == ["hunt", "search"])
         is_hunt_import_commit = (is_post and len(parts) == 8 and parts[1:2] == ["clients"]
-                                 and parts[3:4] == ["jobs"] and parts[5:] == ["hunt", "import", "commit"])
+                                 and parts[3:4] == ["jobs"] and parts[5:] in (["hunt", "import", "commit"], ["hunt", "import", "recovery"]))
+        is_hunt_recovery_item = (is_post and len(parts) == 11 and parts[1:2] == ["clients"] and parts[3:4] == ["jobs"]
+                                 and parts[5:8] == ["hunt", "import", "recovery"] and parts[9] == "items")
         is_hunt_assessment = (is_post and len(parts) == 9 and parts[1] == "clients" and parts[3] == "jobs"
                               and parts[5:7] == ["hunt", "candidates"] and parts[8] == "assessment")
         is_apply_assessment = (is_post and len(parts) == 9 and parts[1] == "clients" and parts[3] == "jobs"
@@ -263,10 +265,10 @@ class HuntSearchBodyLimitMiddleware:
         if root_path and route_path.startswith(root_path + "/"):
             route_path = route_path[len(root_path):]
         is_recruiter_setup = scope["type"] == "http" and scope["method"] == "PUT" and route_path.rstrip("/") == "/recruiter/setup"
-        if not (is_search or is_hunt_import_commit or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer or is_score_preview or is_recruiter_setup):
+        if not (is_search or is_hunt_import_commit or is_hunt_recovery_item or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer or is_score_preview or is_recruiter_setup):
             await self.app(scope, receive, send)
             return
-        max_bytes = 4096 if is_module9_stage or is_score_preview or is_recruiter_setup else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_import_commit or is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
+        max_bytes = 4096 if is_module9_stage or is_score_preview or is_recruiter_setup or is_hunt_recovery_item else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_import_commit or is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -6232,6 +6234,39 @@ class HuntImportAuditItem(BaseModel):
     created: StrictBool
 
 
+class HuntRecoveryItem(HuntSelection):
+    ordinal: StrictInt = Field(ge=1, le=50)
+    status: Literal["pending", "processing", "successful", "duplicate", "failed"]
+    candidate_id: UUID | None
+    attempt: StrictInt = Field(ge=0, le=100)
+    error_code: Literal["invalid_profile"] | None
+
+    @model_validator(mode="after")
+    def check_state(self):
+        if (self.status in ("successful", "duplicate")) != (self.candidate_id is not None) or (self.status == "failed") != (self.error_code is not None):
+            raise ValueError("Invalid recovery state.")
+        return self
+
+
+class HuntRecoveryBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    created_at: AwareDatetime
+    items: list[HuntRecoveryItem] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def unique_items(self):
+        if [item.ordinal for item in self.items] != list(range(1, len(self.items)+1)) or len({item.source_url for item in self.items}) != len(self.items):
+            raise ValueError("Invalid recovery items.")
+        return self
+
+
+class HuntRecoveryProcess(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_attempt: StrictInt = Field(ge=0, le=100)
+    operation_id: UUID
+
+
 class HuntStageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_stage: HuntStage
@@ -6514,6 +6549,56 @@ def hunt_import_batch_items(client_id: UUID, job_id: UUID, request_id: UUID, res
         raise HTTPException(502, "Import audit unavailable.") from None
     response.headers["Cache-Control"] = "no-store"
     return {"available": raw["available"], "items": items}
+
+
+def validate_hunt_recovery(raw, expected_id=None):
+    try:
+        result = HuntRecoveryBatch.model_validate(raw)
+        if expected_id is not None and result.request_id != expected_id:
+            raise ValueError("Invalid recovery request.")
+        return result
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Import recovery unavailable.") from None
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/import/recovery")
+def start_hunt_recovery(client_id: UUID, job_id: UUID, data: HuntImportInput, response: Response, user=Depends(identity)):
+    token = require_hunt_import(client_id, job_id, user)
+    raw = cloud("POST", "/rest/v1/rpc/start_hunt_recovery", token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), "p_request_id": str(data.request_id),
+        "p_items": [item.model_dump() for item in data.items]})
+    result = validate_hunt_recovery(raw, data.request_id)
+    if [(i.source_url, i.source_title) for i in result.items] != [(i.source_url, i.source_title) for i in data.items]:
+        raise HTTPException(502, "Import recovery unavailable.")
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/hunt/import/recovery")
+def list_hunt_recovery(client_id: UUID, job_id: UUID, response: Response, offset: int = Query(0, ge=0, le=100), user=Depends(identity)):
+    token = require_hunt_import(client_id, job_id, user)
+    raw = cloud("POST", "/rest/v1/rpc/list_hunt_recovery", token, json={"p_client_id": str(client_id), "p_job_id": str(job_id), "p_offset": offset})
+    if not isinstance(raw, dict) or set(raw) != {"batches", "has_more"} or type(raw["has_more"]) is not bool or not isinstance(raw["batches"], list) or len(raw["batches"]) > 25:
+        raise HTTPException(502, "Import recovery unavailable.")
+    batches = [validate_hunt_recovery(batch) for batch in raw["batches"]]
+    if len({batch.request_id for batch in batches}) != len(batches):
+        raise HTTPException(502, "Import recovery unavailable.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"batches": batches, "has_more": raw["has_more"]}
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/import/recovery/{request_id}/items/{ordinal}")
+def process_hunt_recovery(client_id: UUID, job_id: UUID, request_id: UUID, ordinal: int, data: HuntRecoveryProcess, response: Response, user=Depends(identity)):
+    if not 1 <= ordinal <= 50:
+        raise HTTPException(422, "Invalid import item.")
+    token = require_hunt_import(client_id, job_id, user)
+    raw = cloud("POST", "/rest/v1/rpc/process_hunt_recovery_item", token, json={"p_client_id": str(client_id), "p_job_id": str(job_id),
+        "p_request_id": str(request_id), "p_ordinal": ordinal, "p_expected_attempt": data.expected_attempt, "p_operation": str(data.operation_id)})
+    result = validate_hunt_recovery(raw, request_id)
+    if ordinal > len(result.items) or result.items[ordinal-1].attempt != data.expected_attempt + 1 or result.items[ordinal-1].status not in ("successful", "duplicate", "failed"):
+        raise HTTPException(502, "Import recovery unavailable.")
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @app.get("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/history")

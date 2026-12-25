@@ -1,13 +1,26 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import { request } from "../components/api.js";
-import { huntImportCanCommit, huntImportUiAllowed, previewHuntImport, commitHuntImport, getHuntImportHistory, getHuntImportBatchItems } from "../components/huntImportApi.js";
+import { huntImportCanCommit, huntImportUiAllowed, previewHuntImport, commitHuntImport, getHuntImportHistory, getHuntImportBatchItems, startHuntRecovery, listHuntRecovery, processHuntRecovery } from "../components/huntImportApi.js";
 
 const client = "10000000-0000-4000-8000-000000000001", job = "10000000-0000-4000-8000-000000000002";
 const requestId = "10000000-0000-4000-8000-000000000003", actor = "10000000-0000-4000-8000-000000000004";
 const rows = Array.from({length:50}, (_, i) => ({source_url:`https://www.linkedin.com/in/fictional-${i}/`, source_title:`Fictional ${i}`}));
 const json = (data, status = 200) => new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json"}});
 afterEach(() => mock.restoreAll());
+
+test("recoverable imports enforce scope, item state and attempt identity", async () => {
+  const item={...rows[0],ordinal:1,status:"pending",candidate_id:null,attempt:0,error_code:null};
+  const batch={request_id:requestId,created_at:"2026-12-25T00:00:00Z",items:[item]};
+  const fetch=mock.method(globalThis,"fetch",async()=>json(batch));
+  assert.equal((await startHuntRecovery(client,job,"token",requestId,[rows[0]])).items[0].status,"pending");
+  fetch.mock.mockImplementation(async()=>json({batches:[batch],has_more:false}));
+  assert.equal((await listHuntRecovery(client,job,"token")).batches.length,1);
+  fetch.mock.mockImplementation(async()=>json({...batch,items:[{...item,status:"successful",candidate_id:actor,attempt:1}]}));
+  assert.equal((await processHuntRecovery(client,job,"token",requestId,item,actor)).items[0].status,"successful");
+  fetch.mock.mockImplementation(async()=>json({...batch,items:[{...item,status:"successful",candidate_id:null,attempt:1}]}));
+  await assert.rejects(processHuntRecovery(client,job,"token",requestId,item,actor));
+});
 
 test("candidate outcomes are scoped and reject malformed or duplicate records", async () => {
   const item = {candidate_id:actor, created:true};

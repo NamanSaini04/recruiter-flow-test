@@ -146,6 +146,38 @@ def test_candidate_import_audit_is_scoped_and_fails_closed(api):
     assert client.get(url).status_code == 502
 
 
+def test_recoverable_import_uses_scoped_rpcs_and_checks_responses(api):
+    _, client, cloud = api
+    original = cloud.side_effect
+    item = {"source_url":"https://www.linkedin.com/in/fictional/", "source_title":"Fictional"}
+    batch = {"request_id": REQUEST, "created_at":"2026-12-25T00:00:00Z", "items":[{**item, "ordinal":1, "status":"pending", "candidate_id":None, "attempt":0, "error_code":None}]}
+    def reply(method, path, token, **kwargs):
+        if path.endswith("start_hunt_recovery"): return batch
+        if path.endswith("process_hunt_recovery_item"):
+            return {**batch, "items":[{**batch["items"][0], "status":"successful", "candidate_id":"10000000-0000-4000-8000-000000000020", "attempt":1}]}
+        if path.endswith("list_hunt_recovery"): return {"batches":[batch],"has_more":False}
+        return original(method, path, token, **kwargs)
+    cloud.side_effect = reply
+    assert client.post(ROOT+"/recovery",json={"request_id":REQUEST,"items":[item]}).status_code == 200
+    assert client.get(ROOT+"/recovery").json()["batches"][0]["items"][0]["status"] == "pending"
+    assert client.post(ROOT+f"/recovery/{REQUEST}/items/1",json={"expected_attempt":0,"operation_id":REQUEST}).status_code == 200
+    assert client.post(ROOT+f"/recovery/{REQUEST}/items/51",json={"expected_attempt":0,"operation_id":REQUEST}).status_code == 422
+    batch["items"][0]["status"] = "successful"
+    assert client.get(ROOT+"/recovery").status_code == 502
+
+
+def test_recovery_respects_gate_scope_and_body_limit(api, monkeypatch):
+    module, client, cloud = api
+    monkeypatch.setattr(module, "isolated_import_enabled", lambda *args: False)
+    assert client.get(ROOT+"/recovery").status_code == 503
+    assert client.post(ROOT+f"/recovery/{REQUEST}/items/1",json={"expected_attempt":0,"operation_id":REQUEST}).status_code == 503
+    monkeypatch.setattr(module, "isolated_import_enabled", lambda *args: True)
+    role = {"id": JOB, "client_id": CLIENT, "owner_id": str(uuid4()), "status": "Active"}
+    cloud.side_effect = lambda *args, **kwargs: [role]
+    assert client.get(ROOT+"/recovery").status_code == 404
+    assert client.post(ROOT+f"/recovery/{REQUEST}/items/1",content=b"x" * 4097,headers={"content-type":"application/json"}).status_code == 413
+
+
 def test_fifty_maximum_unicode_titles_can_be_previewed_and_committed(api):
     _, client, cloud = api
     data = ("source_url,source_title\n" + "".join(
