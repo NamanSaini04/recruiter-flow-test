@@ -399,6 +399,44 @@ def _style_excel_page(sheet, *, wide=False):
                 cell.fill = PatternFill(fill_type="solid", fgColor="FFF5EBD9")
 
 
+def _comparison_rows(release: Release):
+    """Present only saved scores; never map dissimilar captured frameworks."""
+    items = release.items
+    yield ("Captured comparison", *(f"Candidate {i}: {item.label}" for i, item in enumerate(items, 1)))
+    yield ("Decision notice", *("Frameworks, evidence and coverage may differ; recruiter decides." for _ in items))
+    yield ("Source", *("APPLY" if item.kind == "apply" else "HUNT (title unverified)" for item in items))
+    yield ("Assessment model", *(item.assessment.model_id if item.assessment and item.assessment.model_id else "Not recorded" for item in items))
+    yield ("Assessment provenance", *("FICTIONAL MOCK - NOT A REAL AI ASSESSMENT" if item.assessment and item.assessment.model_id == "fictional-mock-only" else "See captured model and evidence" if item.assessment else "Not available" for item in items))
+    yield ("Framework revision", *(str(item.assessment.competency_revision) if item.assessment else "Not available" for item in items))
+    yield ("Original AI overall score", *(_value(item.assessment.overall_score) if item.assessment else "Not available" for item in items))
+    yield ("Original AI coverage (%)", *(_value(item.assessment.coverage) if item.assessment else "Not available" for item in items))
+    yield ("Effective overall score", *(_value(item.assessment.adjusted_overall_score) if item.assessment else "Not available" for item in items))
+    yield ("Effective coverage (%)", *(_value(item.assessment.adjusted_coverage) if item.assessment else "Not available" for item in items))
+
+    assessments = [item.assessment for item in items if item.assessment is not None]
+    def framework_key(assessment):
+        return {c.name: (c.description, c.weight) for c in assessment.framework.competencies}
+    if len(assessments) < 2 or any(framework_key(value) != framework_key(assessments[0]) for value in assessments[1:]):
+        yield ("Competency comparison", "Unavailable: at least two matching captured frameworks are required.", *("" for _ in items[1:]))
+        return
+    yield ("Competency comparison", *("Captured definitions and weights match; evidence and models may differ." for _ in items))
+    for competency in assessments[0].framework.competencies:
+        label = f"{competency.name} | {competency.description} | weight {competency.weight}%"
+        for effective in (False, True):
+            cells = []
+            for item in items:
+                assessment = item.assessment
+                if assessment is None:
+                    cells.append("Not available")
+                    continue
+                result = next(c for c in assessment.assessment_result.competencies if c.competency_name == competency.name)
+                override = next((o for o in assessment.overrides if o.competency_name == competency.name), None)
+                value = override.score if effective and override else result.score
+                suffix = " (manual override)" if effective and override else "" if not effective else " (no override)"
+                cells.append(_value(value) + suffix)
+            yield (("Effective | " if effective else "Original AI | ") + label, *cells)
+
+
 def export_xlsx(release: Release) -> bytes:
     output = BytesIO()
     workbook = Workbook()
@@ -472,8 +510,23 @@ def export_xlsx(release: Release) -> bytes:
     details.auto_filter.ref = details.dimensions
     for column in details.columns:
         details.column_dimensions[column[0].column_letter].width = 30
+
+    comparison = workbook.create_sheet("Candidate comparison")
+    for row in _comparison_rows(release):
+        _append_literal_excel_row(comparison, row)
+    _style_excel_header(comparison)
+    _style_excel_page(comparison, wide=True)
+    comparison.freeze_panes = "B2"
+    comparison.column_dimensions["A"].width = 50
+    for column in list(comparison.columns)[1:]:
+        comparison.column_dimensions[column[0].column_letter].width = 28
     try:
         workbook.save(output)
+        if output.tell() > MAX_EXPORT_BYTES:
+            # Preserve previously exportable detailed workbooks at the limit.
+            workbook.remove(comparison)
+            output = BytesIO()
+            workbook.save(output)
     except (ValueError, TypeError) as exc:
         raise ExportError("Released snapshot contains text unsupported by Excel.") from exc
     return _finish_export(output.getvalue())
@@ -494,7 +547,8 @@ def export_pdf(release: Release) -> bytes:
 
 def _pdf_overview(release: Release):
     """A compact overview of saved values; never infer a score or evidence."""
-    rows = [("Shortlist overview", "Captured values for recruiter review; people make decisions.")]
+    rows = [("Shortlist overview", "Captured values for recruiter review; people make decisions."),
+            ("Comparison note", "Frameworks, evidence and coverage may differ; review captured details.")]
     for index, item in enumerate(release.items, 1):
         source = "APPLY" if item.kind == "apply" else "HUNT (title unverified)"
         rows.append((f"Summary candidate {index}", f"{item.label} | {source}"))
@@ -506,6 +560,7 @@ def _pdf_overview(release: Release):
             ("Original AI overall / coverage", f"{_value(assessment.overall_score)} / {assessment.coverage}%"),
             ("Effective overall / coverage", f"{_value(assessment.adjusted_overall_score)} / {assessment.adjusted_coverage}%"),
             ("Assessment model", assessment.model_id if assessment.model_id is not None else "Not recorded in this release"),
+            ("Captured framework revision", str(assessment.competency_revision)),
         ])
         if assessment.model_id == "fictional-mock-only":
             rows.append(("Assessment provenance", "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT"))

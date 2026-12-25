@@ -68,6 +68,8 @@ def test_pdf_overview_uses_only_captured_scores_and_labels_missing_values():
     data["items"][0]["label"] = "Changed later candidate label"
     text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(export_pdf(snapshot))).pages)
     assert "Shortlist overview: Captured values for recruiter review; people make decisions." in text
+    assert "Frameworks, evidence and coverage may differ; review captured details." in text
+    assert "Captured framework revision: 3" in text
     assert "Summary candidate 1: Fictional Candidate | APPLY" in text
     assert "Original AI overall / coverage: Not available / 60.0%" in text
     assert "Effective overall / coverage: 76.0 / 100.0%" in text

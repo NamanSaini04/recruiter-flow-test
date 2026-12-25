@@ -41,7 +41,7 @@ def test_overview_uses_only_selected_release_and_preserves_missing_scores_and_li
     snapshot = Release.model_validate(data)
     original = snapshot.model_dump(mode="json")
     workbook = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)
-    assert workbook.sheetnames == ["Released shortlist", "Candidate overview", "Competency evidence"]
+    assert workbook.sheetnames == ["Released shortlist", "Candidate overview", "Competency evidence", "Candidate comparison"]
     sheet = workbook["Candidate overview"]
     assert sheet.freeze_panes == "A2" and sheet.auto_filter.ref == sheet.dimensions
     assert sheet.print_title_rows == "$1:$1" and sheet.page_setup.fitToWidth == 2
@@ -83,3 +83,55 @@ def test_competency_evidence_keeps_snapshot_provenance_and_missing_values():
     assert second[14:] == ["None supplied", "Need a SQL example"]
     assert all(cell.data_type == "s" for row in sheet.iter_rows() for cell in row)
     assert snapshot.model_dump(mode="json") == original
+
+
+def test_comparison_aligns_matching_frameworks_without_fabricating_missing_scores():
+    data = deepcopy(RELEASE)
+    second = deepcopy(data["items"][0])
+    second.update(id=str(uuid4()), label='=HYPERLINK("https://example.test", "fictional")')
+    second["assessment"]["assessment_id"] = str(uuid4())
+    second["assessment"]["model_id"] = "fictional-mock-only"
+    second["assessment"]["overrides"][0]["score"] = 0
+    second["assessment"].update(adjusted_overall_score=48, adjusted_coverage=100)
+    data["items"].extend([second, {"kind":"apply", "id":str(uuid4()), "note":"", "label":"Unassessed fictional candidate", "assessment":None}])
+    snapshot = Release.model_validate(data)
+    before = snapshot.model_dump(mode="json")
+    data["items"][0]["label"] = "Changed later"
+    sheet = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)["Candidate comparison"]
+    rows = {row[0]: row[1:] for row in sheet.values}
+    assert sheet.freeze_panes == "B2"
+    assert rows["Assessment provenance"][1] == "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT"
+    assert rows["Original AI | SQL | Fictional data | weight 40%"] == ("Not available", "Not available", "Not available")
+    assert rows["Effective | SQL | Fictional data | weight 40%"] == ("70 (manual override)", "0 (manual override)", "Not available")
+    assert "Changed later" not in str(list(sheet.values))
+    assert all(cell.data_type == "s" for row in sheet.iter_rows() for cell in row if cell.value is not None)
+    assert snapshot.model_dump(mode="json") == before
+
+
+def test_comparison_does_not_align_different_captured_definitions():
+    data = deepcopy(RELEASE)
+    second = deepcopy(data["items"][0])
+    second.update(id=str(uuid4()), label="Fictional second candidate")
+    second["assessment"]["assessment_id"] = str(uuid4())
+    second["assessment"]["framework"]["competencies"][0]["description"] = "Different definition"
+    data["items"].append(second)
+    sheet = load_workbook(BytesIO(export_xlsx(Release.model_validate(data))), data_only=False)["Candidate comparison"]
+    rows = list(sheet.values)
+    assert any(row[0] == "Competency comparison" and "matching captured frameworks" in row[1] for row in rows)
+    assert not any(str(row[0]).startswith("Original AI | ") for row in rows)
+
+
+def test_comparison_is_omitted_before_existing_workbook_exceeds_size_limit(monkeypatch):
+    import shortlist
+    snapshot = Release.model_validate(deepcopy(RELEASE))
+    full = export_xlsx(snapshot)
+    workbook = load_workbook(BytesIO(full), data_only=False)
+    workbook.remove(workbook["Candidate comparison"])
+    smaller = BytesIO()
+    workbook.save(smaller)
+    limit = len(smaller.getvalue()) + 128
+    assert len(full) > limit
+    monkeypatch.setattr(shortlist, "MAX_EXPORT_BYTES", limit)
+    saved = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)
+    assert "Candidate comparison" not in saved.sheetnames
+    assert list(saved.active.values) == [("Field", "Captured value"), *_rows(snapshot)]
