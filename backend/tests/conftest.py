@@ -160,6 +160,8 @@ def staging_app(monkeypatch, tmp_path):
     web.mkdir()
     for page in ("index", "login", "signup", "invitation", "workspace", "forgot-password", "reset-password"):
         (web / f"{page}.html").write_text(f"<h1>{page} test page</h1>")
+    (web / "auth").mkdir()
+    (web / "auth" / "callback.html").write_text("<h1>callback test page</h1>")
     tester_ui = fixtures / "tester_ui"
     tester_ui.mkdir()
     (tester_ui / "review.js").write_text("// Offline fixture")

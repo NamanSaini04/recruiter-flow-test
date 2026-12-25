@@ -24,7 +24,7 @@ if min(len(PASSCODE), len(SIGNING_SECRET)) < 32 or not ORIGIN.startswith("https:
 SESSION_KEY = hmac.digest(SIGNING_SECRET.encode(), PASSCODE.encode(), "sha256")
 COOKIE = "__Host-recruiter-test"
 INVITE_UI = Path(__file__).with_name("tester_ui")
-INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login", "/invitation/logout", "/password-recovery/request", "/password-recovery/reset"}
+INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login", "/invitation/logout", "/password-recovery/request", "/password-recovery/reset", "/auth/verify-link", "/auth/invite-password"}
 WEB = Path(__file__).with_name("web")
 CONTENT_SECURITY_POLICY = (
     "object-src 'none'; "
@@ -32,7 +32,7 @@ CONTENT_SECURITY_POLICY = (
     "frame-ancestors 'none'; "
     "form-action 'self'"
 )
-PUBLIC_PAGES = {"/": "index.html", "/login": "login.html", "/signup": "signup.html", "/invitation": "invitation.html", "/forgot-password": "forgot-password.html", "/reset-password": "reset-password.html"}
+PUBLIC_PAGES = {"/": "index.html", "/login": "login.html", "/signup": "signup.html", "/invitation": "invitation.html", "/forgot-password": "forgot-password.html", "/reset-password": "reset-password.html", "/auth/callback": "auth/callback.html"}
 PASSCODE_DESTINATIONS = {"login": "/login?access=passcode", "signup": "/signup?access=passcode"}
 
 
@@ -78,6 +78,9 @@ async def tester_gate(request: Request, call_next):
         response = gate_page(destination if destination in PASSCODE_DESTINATIONS else "login")
     elif path == "/invitation/app.js" and request.method == "GET":
         response = FileResponse(INVITE_UI / "review.js", media_type="application/javascript")
+    elif path == "/auth/send-email" and request.method == "POST":
+        # Public to the Auth service only; the handler verifies its signed raw body.
+        response = await call_next(request)
     elif path in INVITE_POSTS and request.method == "POST":
         if request.headers.get("origin") != ORIGIN:
             response = JSONResponse({"detail": "Use the staging invitation page."}, status_code=403)

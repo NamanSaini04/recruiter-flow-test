@@ -19,6 +19,7 @@ from fastapi import Response
 from fastapi.exceptions import RequestValidationError
 from m9_applicant_listing import load_applicant_page
 from recruiter_setup import SetupInput, SetupRecord
+import auth_email
 from competency_framework import CompetencyApprovalInput
 import httpx
 import jwt
@@ -1155,7 +1156,7 @@ class _AuthActionRateLimiter(_LoginRateLimiter):
 
 _auth_action_rate_limiters = {
     action: _AuthActionRateLimiter()
-    for action in ("signup", "invitation_accept", "invitation_password", "tester_access", "password_recovery_request", "password_recovery_reset")
+    for action in ("signup", "invitation_accept", "invitation_password", "tester_access", "password_recovery_request", "password_recovery_reset", "auth_link_verify", "auth_invite_password")
 }
 
 
@@ -1195,6 +1196,69 @@ class RecoveryReset(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token_hash: SecretStr = Field(min_length=32, max_length=256)
     password: SecretStr = Field(min_length=15, max_length=128)
+
+
+class AuthLinkProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["signup", "invite", "magiclink", "email_change"]
+    token_hash: SecretStr = Field(min_length=32, max_length=256)
+
+    @field_validator("token_hash")
+    @classmethod
+    def valid_hash(cls, value):
+        if not auth_email.PROOF.fullmatch(value.get_secret_value()):
+            raise ValueError("Invalid link proof.")
+        return value
+
+
+class AuthInvitePassword(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: SecretStr = Field(min_length=15, max_length=128)
+
+
+@app.post("/auth/send-email", include_in_schema=False)
+async def auth_send_email(request: Request):
+    if LOCAL:
+        raise HTTPException(503, "Auth email hook unavailable.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 16384:
+            raise HTTPException(413, "Auth email hook payload too large.")
+        body.extend(chunk)
+    try:
+        event = auth_email.verify_event(bytes(body), dict(request.headers))
+        for message in auth_email.messages(event, ORIGIN):
+            auth_email.deliver(message)
+    except auth_email.EmailHookError:
+        raise HTTPException(503, "Auth email could not be delivered.") from None
+    return Response(status_code=200, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/auth/verify-link")
+def verify_auth_link(data: AuthLinkProof, request: Request, response: Response):
+    enforce_auth_action_limit(request, "auth_link_verify")
+    response.headers["Cache-Control"] = "no-store"
+    if LOCAL:
+        raise HTTPException(503, "Auth links require Supabase mode.")
+    try:
+        verified = httpx.post(BASE + "/auth/v1/verify", headers={"apikey": KEY},
+                              json={"type": data.type, "token_hash": data.token_hash.get_secret_value()},
+                              timeout=10, follow_redirects=False)
+    except httpx.RequestError:
+        raise HTTPException(503, "Link could not be confirmed. Try again later.") from None
+    if verified.status_code in (400, 401, 403, 404, 410, 422):
+        raise HTTPException(410, "This link is invalid, expired, or already used.")
+    if not verified.is_success:
+        raise HTTPException(503, "Link could not be confirmed. Try again later.")
+    if data.type == "email_change":
+        return {"status": "confirmed"}
+    try:
+        token = verified.json()["access_token"]
+        if not isinstance(token, str) or not token.strip() or len(token) > 12000:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(502, "Identity service response could not be confirmed.") from None
+    return {"access_token": token}
 
 
 @app.post("/password-recovery/request", status_code=202)
@@ -1413,6 +1477,22 @@ def identity(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
         if not isinstance(owner, str) or not owner.strip():
             raise HTTPException(502, "Invalid identity service response.")
     return owner, token
+
+
+@app.post("/auth/invite-password")
+def set_auth_invite_password(data: AuthInvitePassword, request: Request, user=Depends(identity)):
+    enforce_auth_action_limit(request, "auth_invite_password")
+    if LOCAL:
+        raise HTTPException(503, "Auth invitations require Supabase mode.")
+    try:
+        changed = httpx.put(BASE + "/auth/v1/user", headers={"apikey": KEY, "Authorization": "Bearer " + user[1]},
+                            json={"password": data.password.get_secret_value()},
+                            timeout=10, follow_redirects=False)
+    except httpx.RequestError:
+        raise HTTPException(503, "Password could not be set. Try again later.") from None
+    if not changed.is_success:
+        raise HTTPException(422, "Password could not be set. Choose a different password.")
+    return {"status": "updated"}
 
 
 # Offline demo tokens use a process-local signing key. Keep revocations
@@ -5978,7 +6058,7 @@ def sign_up(data: Signup, request: Request):
         result = httpx.post(
             f"{BASE}/auth/v1/signup",
             headers={"apikey": KEY},
-            params={"redirect_to": f"{ORIGIN}/login"},
+            params={"redirect_to": f"{ORIGIN}/auth/callback" if auth_email.callback_enabled() else f"{ORIGIN}/login"},
             json=data.model_dump(),
             timeout=10,
             follow_redirects=False,
