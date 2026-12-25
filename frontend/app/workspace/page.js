@@ -828,7 +828,13 @@ if (
           onRetry={() => { if (setupPending.current?.scope === tokenScope) void attemptSetup(setupPending.current); }} /> :
           <section className="panel workspace-setup" aria-label="Recruiter workspace setup"><h2>Recruiter workspace setup</h2>
             <p role="status">{setupMessage || "Loading workspace setup…"}</p></section>}
-        <WorkspaceGettingStarted clients={visibleClients} selectedClientId={selected} jobs={visibleJobs} failed={error || visibleSetup?.status === "denied"} />
+        <WorkspaceGettingStarted clients={visibleClients} selectedClientId={selected} jobs={visibleJobs} failed={error || visibleSetup?.status === "denied"} onReviewDraft={id => {
+          const details = document.getElementById(`requisition-details-${id}`);
+          if (!details) return;
+          details.open = true;
+          details.querySelector("summary")?.focus();
+          details.scrollIntoView({block:"start"});
+        }} />
         <div className="work-grid">
           <aside className="panel">
             <h2>Clients</h2>
@@ -904,7 +910,7 @@ if (
         </button>
       )}
 
-    <details className="job-details">
+    <details id={`requisition-details-${job.id}`} className="job-details">
 
       <summary>View requisition details</summary>
       {job.status === "Draft" && !job.competency_framework && <p>Edit the requisition to add a competency framework before preparing screening questions.</p>}

@@ -46,6 +46,8 @@ async function main() {
     await page.reload(); await check("Add a client", "Complete"); await check("Save a job", "Next step");
     await page.getByLabel("Role title").fill("Fictional engineer"); await page.getByLabel("Location", { exact: true }).fill("Fictional location"); await page.getByRole("button", { name: "Save draft", exact: true }).click();
     await check("Save a job", "Complete"); await check("Activate a job", "Next step");
+    await section().getByRole("button", { name: "Review a draft job" }).click();
+    await page.getByText("Edit the requisition to add a competency framework", { exact: false }).waitFor();
     await page.reload(); await check("Save a job", "Complete"); await check("Activate a job", "Next step");
     records[A].jobs[CLIENT][0].status = "Active";
     records[A].clients.push({ id: CLIENT2, name: "Fictional alternate client" });
@@ -57,6 +59,7 @@ async function main() {
     await check("Activate a job", "Complete");
     await page.evaluate(token => sessionStorage.setItem("session", token), B); await page.reload();
     await check("Add a client", "Complete"); await check("Save a job", "Next step"); await check("Activate a job", "Not started");
+    assert.equal(await section().getByRole("button", { name: "Review a draft job" }).count(), 0);
     assert.equal(await page.getByText("Fictional first client", { exact: true }).count(), 0);
     await page.setViewportSize({ width: 375, height: 812 });
     for (const item of await section().locator("li").all()) {

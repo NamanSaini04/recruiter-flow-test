@@ -5,6 +5,7 @@ async function main(){
  for(const url of [front,api])if(url.protocol!=="http:"||!["localhost","127.0.0.1"].includes(url.hostname)||url.username||url.password||!url.port)throw Error("A loopback-only demo is required.");
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox"]});
  const page=await browser.newPage({viewport:{width:375,height:812}});page.setDefaultTimeout(15000);
+ page.on("dialog",dialog=>dialog.accept());
  await page.route("**/*",route=>{const origin=new URL(route.request().url()).origin;return [front.origin,api.origin].includes(origin)?route.continue():route.abort();});
  const panel=()=>page.getByRole("region",{name:"Recruiter workspace setup"});
  async function signIn(){
@@ -42,11 +43,32 @@ async function main(){
   assert.equal(await panel().getByLabel("Workspace name (optional)").inputValue(),"Fictional Workspace");
   await page.getByRole("button",{name:"Fictional Alpha",pressed:true}).waitFor();
   await page.getByText("Fictional Engineer",{exact:true}).waitFor();
-  await page.getByText("View requisition details").click();
+  await page.getByRole("button",{name:"Review a draft job"}).click();
   await page.getByText("Edit the requisition to add a competency framework",{exact:false}).waitFor();
+  await page.getByRole("button",{name:"Edit requisition"}).click();
+  await page.getByRole("button",{name:"+ Add competency"}).click();
+  await page.getByLabel("Competency name").fill("Fictional analysis");
+  await page.getByLabel("Description",{exact:true}).fill("Reviews fictional evidence.");
+  await page.getByRole("button",{name:"Save changes"}).click();
+  await page.getByText("Requisition updated successfully.").waitFor();
+  await page.getByRole("button",{name:"Approve competency framework"}).click();
+  await page.getByText("Competency framework approved successfully.").waitFor();
+  await page.getByRole("button",{name:"+ Add screening question"}).click();
+  const question=page.getByRole("group",{name:"Question 1"});
+  await question.locator("select").selectOption("Fictional analysis");
+  await question.getByLabel("Screening question").fill("Describe a fictional example.");
+  await question.locator("textarea").nth(1).fill("Review the example.");
+  await page.getByRole("button",{name:"Save screening questionnaire"}).click();
+  await page.getByRole("button",{name:"Approve screening questionnaire"}).click();
+  await page.getByText("Screening questionnaire approved successfully.").waitFor();
+  await page.getByRole("button",{name:"Activate requisition"}).click();
+  await page.getByText("Requisition activated").waitFor();
+  await page.reload();
+  await page.getByText("View requisition details").click();
+  await page.getByText("Requisition activated").waitFor();
   const storage=await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]));
   assert.equal(storage.includes("Fictional Recruiter"),false);assert.equal(storage.includes("Fictional Workspace"),false);assert.equal(storage.includes("Fictional Alpha"),false);
-  console.log("PASS: fictional local login, saved setup, client selection, job draft, logout and restored workspace");
+  console.log("PASS: fictional local login, workspace restoration, approved framework, screening and persisted activation");
  }catch(error){try{console.error((await page.locator("body").innerText({timeout:2000})).slice(0,2000));}catch{}throw error;}
  finally{await browser.close();}
 }

@@ -13,8 +13,9 @@ function Step({ label, status, children }) {
   return <li><div><strong>{label}</strong><span className="setup-state">{description}</span></div>{children}</li>;
 }
 
-export function WorkspaceGettingStarted({ clients, selectedClientId, jobs, failed }) {
+export function WorkspaceGettingStarted({ clients, selectedClientId, jobs, failed, onReviewDraft }) {
   const progress = workspaceOnboarding({ clients, selectedClientId, jobs, failed });
+  const draft = Array.isArray(jobs) ? jobs.find(job => job?.status === "Draft" && typeof job.id === "string" && job.id) : null;
   return <section className="panel workspace-setup" aria-labelledby="workspace-setup-title">
     <h2 id="workspace-setup-title">Get started</h2>
     <p className="muted">Progress is based on your saved workspace. Job steps apply to the selected client.</p>
@@ -29,7 +30,8 @@ export function WorkspaceGettingStarted({ clients, selectedClientId, jobs, faile
           {progress.job === "select" && <p>Choose a client to view its progress.</p>}
         </Step>
         <Step label="Activate a job" status={progress.active}>
-          {progress.active === "needed" && <p>Open a saved job's details, review its competency framework and screening questions, and activate it when ready.</p>}
+          {progress.active === "needed" && <><p>Open a saved job's details, review its competency framework and screening questions, and activate it when ready.</p>
+            {draft && onReviewDraft && <button type="button" className="link-button" onClick={() => onReviewDraft(draft.id)}>Review a draft job</button>}</>}
         </Step>
       </ol>}
   </section>;
