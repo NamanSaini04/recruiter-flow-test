@@ -65,7 +65,7 @@ async function main() {
     else if (path.endsWith("/application-link")) data = { detail: "No link" }, status = 404;
     else if (path === `/clients/${CLIENT}/jobs/${JOB}/applications`) {
       if (holdList) await new Promise(resolve => { releaseList = resolve; markListStarted(); });
-      const first = { id: APP, job_id: JOB, candidate_name: "Demo Candidate", candidate_email: "demo@example.test", status: "Applied", submitted_at: "2026-12-23T10:00:00Z", answers: [{ question_id: 1, answer: "Built a fictional report." }] };
+      const first = { id: APP, job_id: JOB, candidate_name: "Demo Candidate", candidate_email: "demo@example.test", status: "Applied", submitted_at: "2026-12-23T10:00:00Z", current_salary:"0.00", expected_salary:"12500.50", salary_currency:"AED", salary_period:"monthly", notice_period_days:30, answers: [{ question_id: 1, answer: "Built a fictional report." }] };
       data = { applications: submitted ? [first, ...(addSecond ? [{ ...first, id: APP2, candidate_name: "Another Candidate", candidate_email: "another@example.test" }] : [])] : [], has_more: false };
     }
     else if (path === `/clients/${CLIENT}/jobs/${JOB}/psychometric/assignments`) { assert.equal(new URL(request.url()).searchParams.get("candidate_id"),APP); data = { assignments:[demoAssignment] }; }
@@ -74,6 +74,7 @@ async function main() {
     else if (path.endsWith("/assessment-context")) data = context;
     else if (path.endsWith("/assessment/generate")) {
       const body = request.postDataJSON();
+      assert.deepEqual(Object.keys(body), ["request_id"], "Candidate terms must not be included in the assessment generation request.");
       if (gatedMode) {
         const first = ++gatedCount === 1;
         await new Promise(resolve => { if (first) { releaseFirst = resolve; markFirstStarted(); } else { releaseSecond = resolve; markSecondStarted(); } });

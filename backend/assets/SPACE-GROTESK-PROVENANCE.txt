@@ -1,0 +1,13 @@
+Space Grotesk Latin, static weight 700, for the fixed PDF brand header.
+
+Source: the existing pinned @fontsource-variable/space-grotesk 5.3.1 package,
+files/space-grotesk-latin-wght-normal.woff2 (font version v22).
+Source SHA-256: 0640890476fc1198ab4de571fb658de443c4d85b66466ec09534a8737ab1ce9d
+Static TTF SHA-256: d9b793c159c5c5af57633cfbba9f1e59b6fb80901c42ddffb483d6cbe5ac3bca
+
+The static instance was generated from the local variable WOFF2 with
+fontTools 4.57.0, instantiateVariableFont(font, {'wght': 700}, inplace=True,
+updateFontNames=True),
+and saved as TTF with flavor=None and recalcTimestamp=False.
+Copyright 2020 The Space Grotesk Project Authors. The font is distributed
+under SIL Open Font License 1.1; see SPACE-GROTESK-LICENSE.txt.

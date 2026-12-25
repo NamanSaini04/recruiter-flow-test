@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
+from decimal import Decimal
 from urllib.parse import urlsplit
 from fastapi import Response
 from fastapi.exceptions import RequestValidationError
@@ -3343,6 +3344,12 @@ class CandidateApplicantResponse(BaseModel):
         max_length=320,
     )
 
+    current_salary: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"), max_digits=12, decimal_places=2)
+    expected_salary: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"), max_digits=12, decimal_places=2)
+    salary_currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    salary_period: Literal["monthly", "annual"] | None = None
+    notice_period_days: int | None = Field(default=None, strict=True, ge=0, le=3650)
+
     cv_size_bytes: int = Field(
         strict=True,
         ge=1,
@@ -3362,6 +3369,14 @@ class CandidateApplicantResponse(BaseModel):
     status: Literal["Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"]
 
     submitted_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_salary_context(self):
+        has_amount = self.current_salary is not None or self.expected_salary is not None
+        has_context = self.salary_currency is not None and self.salary_period is not None
+        if has_amount != has_context or (not has_amount and (self.salary_currency is not None or self.salary_period is not None)):
+            raise ValueError("Invalid salary context.")
+        return self
 
 
 def require_owned_application_job(

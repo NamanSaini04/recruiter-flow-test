@@ -41,7 +41,7 @@ def submission(cloud_app, monkeypatch):
         if "/storage/v1/object/" in url:
             assert method == "POST"
             return httpx.Response(200, json={"Key": "test"})
-        assert url.endswith("/rest/v1/rpc/save_candidate_application")
+        assert url.endswith("/rest/v1/rpc/save_candidate_application_details")
         if mode["timeout"]:
             raise httpx.ReadTimeout("Simulated uncertain save")
         if mode["status"] != 200:
@@ -92,6 +92,26 @@ def test_public_candidate_submission(submission):
     assert payload["p_cv_size"] == len(PDF)
     assert payload["p_answers"] == ANSWERS
     assert payload["p_privacy_acknowledged"] is True
+    assert payload["p_current_salary"] is None and payload["p_notice_period_days"] is None
+
+
+def test_optional_salary_and_notice_are_forwarded_exactly(submission):
+    result = post_application(submission, {"current_salary":"12000.25", "expected_salary":"14500.00", "salary_currency":"AED", "salary_period":"monthly", "notice_period_days":"30"})
+    assert result.status_code == 202
+    payload = submission.calls[-1][2]["json"]
+    assert (payload["p_current_salary"], payload["p_expected_salary"], payload["p_salary_currency"], payload["p_salary_period"], payload["p_notice_period_days"]) == ("12000.25", "14500.00", "AED", "monthly", 30)
+
+
+@pytest.mark.parametrize("changes", [
+    {"expected_salary":"2.001", "salary_currency":"AED", "salary_period":"monthly"},
+    {"expected_salary":"-1", "salary_currency":"AED", "salary_period":"monthly"},
+    {"expected_salary":"100", "salary_currency":"AED"},
+    {"salary_currency":"AED", "salary_period":"monthly"},
+    {"notice_period_days":"-1"}, {"notice_period_days":"3651"},
+])
+def test_invalid_optional_details_do_not_upload(submission, changes):
+    assert post_application(submission, changes).status_code == 422
+    assert submission.calls == []
 
 
 def test_duplicate_does_not_keep_second_cv(submission):

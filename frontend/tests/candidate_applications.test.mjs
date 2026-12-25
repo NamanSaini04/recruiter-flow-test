@@ -233,6 +233,17 @@ test(
   }
 );
 
+test("applicant terms remain scoped, precise and optional for older records", async () => {
+  const { getJobApplications } = await api();
+  const terms = {current_salary:"0.00",expected_salary:"12500.50",salary_currency:"AED",salary_period:"monthly",notice_period_days:0};
+  const fetch = fakeFetch(json({applications:[{...applicant,...terms}],has_more:false}));
+  assert.deepEqual((await getJobApplications(CLIENT, JOB, "fake-token")).applications[0], {...applicant,...terms});
+  fetch.mock.mockImplementation(async () => json({applications:[{...applicant,...terms,expected_salary:12500.5}],has_more:false}));
+  await assert.rejects(getJobApplications(CLIENT, JOB, "fake-token"), /Invalid applicant data/);
+  fetch.mock.mockImplementation(async () => json({applications:[applicant],has_more:false}));
+  assert.deepEqual((await getJobApplications(CLIENT, JOB, "fake-token")).applications[0], applicant);
+});
+
 test(
   "applicant belonging to another job is rejected",
   async () => {

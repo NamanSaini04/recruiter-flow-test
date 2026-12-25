@@ -1,3 +1,5 @@
+import { validCandidateTerms } from "./candidateTerms.js";
+
 export const invitedStaging =
   process.env.NEXT_PUBLIC_INVITE_ONLY === "true";
 
@@ -1130,6 +1132,7 @@ export async function getJobApplications(
       item.job_id !== jobId ||
       typeof item.candidate_name !== "string" ||
       typeof item.candidate_email !== "string" ||
+      !validCandidateTerms(item) ||
       !["Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"].includes(item.status) ||
       !Array.isArray(item.answers) ||
       item.answers.length < 1 ||

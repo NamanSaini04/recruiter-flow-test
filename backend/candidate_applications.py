@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import re
+from decimal import Decimal
 
 from uuid import UUID, uuid4
 
@@ -16,6 +18,8 @@ from pydantic import (
     EmailStr,
     Field,
     ValidationError,
+    field_validator,
+    model_validator,
 )
 
 from starlette.datastructures import UploadFile
@@ -64,6 +68,42 @@ class CandidateSubmission(BaseModel):
         min_length=1,
         max_length=20,
     )
+
+    current_salary: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"), max_digits=12, decimal_places=2)
+    expected_salary: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"), max_digits=12, decimal_places=2)
+    salary_currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    salary_period: str | None = Field(default=None, pattern=r"^(monthly|annual)$")
+    notice_period_days: int | None = Field(default=None, ge=0, le=3650)
+
+    @field_validator("current_salary", "expected_salary", mode="before")
+    @classmethod
+    def salary_input(cls, value):
+        if value is None or value == "":
+            return None
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?", value):
+            raise ValueError("Invalid salary amount.")
+        return value
+
+    @field_validator("salary_currency", "salary_period", mode="before")
+    @classmethod
+    def optional_text(cls, value):
+        return None if value is None or value == "" else value
+
+    @field_validator("notice_period_days", mode="before")
+    @classmethod
+    def notice_input(cls, value):
+        if value is None or value == "":
+            return None
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,4}", value):
+            raise ValueError("Invalid notice period.")
+        return value
+
+    @model_validator(mode="after")
+    def salary_context(self):
+        has_amount = self.current_salary is not None or self.expected_salary is not None
+        if has_amount != (self.salary_currency is not None and self.salary_period is not None) or (not has_amount and (self.salary_currency is not None or self.salary_period is not None)):
+            raise ValueError("Salary currency and period must accompany an amount.")
+        return self
 
 
 def candidate_service_headers():
@@ -166,18 +206,19 @@ async def parse_candidate_request(request: Request):
         "privacy_acknowledged",
         "cv",
     }
+    optional_fields = {"current_salary", "expected_salary", "salary_currency", "salary_period", "notice_period_days"}
 
     try:
         async with bounded_request.form(
             max_files=1,
-            max_fields=4,
+            max_fields=9,
             max_part_size=512 * 1024,
         ) as form:
 
             if (
-                set(form.keys()) != expected_fields
-                or len(form.multi_items())
-                != len(expected_fields)
+                not expected_fields.issubset(form.keys())
+                or not set(form.keys()).issubset(expected_fields | optional_fields)
+                or len(form.multi_items()) != len(form.keys())
             ):
                 raise HTTPException(
                     422,
@@ -198,6 +239,7 @@ async def parse_candidate_request(request: Request):
                         "name": form["candidate_name"],
                         "email": form["candidate_email"],
                         "answers": answers,
+                        **{key: form.get(key) for key in optional_fields},
                     }
                 )
 
@@ -342,7 +384,7 @@ def upload_and_save_candidate(
     try:
         saved = httpx.request(
             "POST",
-            base + "/rest/v1/rpc/save_candidate_application",
+            base + "/rest/v1/rpc/save_candidate_application_details",
             headers=headers,
             json={
                 "p_token": str(token),
@@ -357,6 +399,11 @@ def upload_and_save_candidate(
                     for answer in submission.answers
                 ],
                 "p_privacy_acknowledged": True,
+                "p_current_salary": str(submission.current_salary) if submission.current_salary is not None else None,
+                "p_expected_salary": str(submission.expected_salary) if submission.expected_salary is not None else None,
+                "p_salary_currency": submission.salary_currency,
+                "p_salary_period": submission.salary_period,
+                "p_notice_period_days": submission.notice_period_days,
             },
             timeout=15,
         )

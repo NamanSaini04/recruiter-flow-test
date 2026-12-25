@@ -7,6 +7,7 @@ import {
   submitCandidateApplication,
 } from "../../components/api";
 import styles from "./apply.module.css";
+import { validSalaryText } from "../../components/candidateTerms";
 
 const MAX_CV_BYTES = 5 * 1024 * 1024;
 
@@ -20,6 +21,7 @@ export default function ApplyPage() {
   const [submitted, setSubmitted] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
   const [answerProgress, setAnswerProgress] = useState({});
+  const [salaryEntered, setSalaryEntered] = useState({ current: false, expected: false });
 
   const inFlight = useRef(false);
   const confirmationHeading = useRef(null);
@@ -88,6 +90,12 @@ export default function ApplyPage() {
       values.get("candidate_email") || ""
     ).trim();
 
+    const currentSalary = String(values.get("current_salary") || "").trim();
+    const expectedSalary = String(values.get("expected_salary") || "").trim();
+    const salaryCurrency = String(values.get("salary_currency") || "").trim();
+    const salaryPeriod = String(values.get("salary_period") || "").trim();
+    const noticePeriod = String(values.get("notice_period_days") || "").trim();
+
     const cv = values.get("cv");
 
     const answers = job.questions.map((item) => ({
@@ -99,6 +107,24 @@ export default function ApplyPage() {
 
     if (!name || !email) {
       setSubmitError("Enter your name and email address.");
+      return;
+    }
+
+    if ([currentSalary, expectedSalary].some(value => value && !validSalaryText(value))) {
+      setSubmitError("Enter each salary as an amount with up to two decimal places.");
+      return;
+    }
+    const hasSalary = Boolean(currentSalary || expectedSalary);
+    if (hasSalary && (!/^[A-Z]{3}$/.test(salaryCurrency) || !["monthly", "annual"].includes(salaryPeriod))) {
+      setSubmitError("Provide a three-letter currency and salary period when entering a salary.");
+      return;
+    }
+    if (!hasSalary && (salaryCurrency || salaryPeriod)) {
+      setSubmitError("Remove the salary currency and period, or enter a salary amount.");
+      return;
+    }
+    if (noticePeriod && (!/^\d{1,4}$/.test(noticePeriod) || Number(noticePeriod) > 3650)) {
+      setSubmitError("Enter a notice period between 0 and 3650 days.");
       return;
     }
 
@@ -131,6 +157,10 @@ export default function ApplyPage() {
 
     payload.append("candidate_name", name);
     payload.append("candidate_email", email);
+    if (currentSalary) payload.append("current_salary", currentSalary);
+    if (expectedSalary) payload.append("expected_salary", expectedSalary);
+    if (hasSalary) { payload.append("salary_currency", salaryCurrency); payload.append("salary_period", salaryPeriod); }
+    if (noticePeriod) payload.append("notice_period_days", noticePeriod);
     payload.append("cv", cv);
     payload.append("answers", JSON.stringify(answers));
     payload.append("privacy_acknowledged", "true");
@@ -210,7 +240,7 @@ export default function ApplyPage() {
 
           <form onSubmit={handleSubmit} onChange={() => setHasChanges(true)}>
             <h2>Before you begin</h2>
-            <p>All fields are required. You will need a PDF CV and an answer to each screening question.</p>
+            <p>Your name, email, PDF CV, screening answers and data notice acknowledgement are required.</p>
             <p>This form does not save drafts. Submit your application before leaving this page.</p>
             <fieldset
               disabled={submitting}
@@ -243,6 +273,25 @@ export default function ApplyPage() {
                 autoComplete="email"
                 required
               />
+
+              <h2>Salary and availability</h2>
+              <p>These details are optional. If you provide either salary, include a currency and period that apply to both amounts.</p>
+              <label htmlFor="current_salary">Current salary (optional)</label>
+              <input id="current_salary" name="current_salary" type="text" inputMode="decimal" maxLength={13}
+                pattern="[0-9]{1,10}(\.[0-9]{1,2})?" onChange={event => { const filled = Boolean(event.target.value.trim()); setSalaryEntered(current => ({...current, current: filled})); }} />
+              <label htmlFor="expected_salary">Expected salary (optional)</label>
+              <input id="expected_salary" name="expected_salary" type="text" inputMode="decimal" maxLength={13}
+                pattern="[0-9]{1,10}(\.[0-9]{1,2})?" onChange={event => { const filled = Boolean(event.target.value.trim()); setSalaryEntered(current => ({...current, expected: filled})); }} />
+              <label htmlFor="salary_currency">Salary currency (three-letter code)</label>
+              <input id="salary_currency" name="salary_currency" type="text" maxLength={3} pattern="[A-Z]{3}"
+                autoCapitalize="characters" required={salaryEntered.current || salaryEntered.expected}
+                onChange={event => { event.target.value = event.target.value.toUpperCase(); }} />
+              <label htmlFor="salary_period">Salary period</label>
+              <select id="salary_period" name="salary_period" defaultValue="" required={salaryEntered.current || salaryEntered.expected}>
+                <option value="">Select period</option><option value="monthly">Monthly</option><option value="annual">Annual</option>
+              </select>
+              <label htmlFor="notice_period_days">Notice period in days (optional; 0 if immediately available)</label>
+              <input id="notice_period_days" name="notice_period_days" type="number" min="0" max="3650" step="1" />
 
               <h2>Upload your CV</h2>
 
@@ -323,7 +372,7 @@ export default function ApplyPage() {
 
                 <span>
                   I acknowledge that my name, email address,
-                  CV and screening answers will be shared
+                  CV, screening answers, and any salary and notice details will be shared
                   with the recruiter for application review.
                   I will not include sensitive personal
                   information unrelated to the role.

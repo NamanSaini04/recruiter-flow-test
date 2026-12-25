@@ -129,7 +129,7 @@ def test_new_snapshot_exports_frozen_interview_and_psychometric_without_ai():
     sheet = load_workbook(BytesIO(export_xlsx(release)), data_only=False).active
     xlsx = " ".join(str(v or "") for cells in sheet.values for v in cells)
     for text in (pdf, xlsx):
-        assert "No saved assessment" in text
+        assert "No saved AI assessment" in text
         assert "Fictional human evidence" in text
         assert "fictional-demo-v1" in text
         assert "not validated" in text.lower()

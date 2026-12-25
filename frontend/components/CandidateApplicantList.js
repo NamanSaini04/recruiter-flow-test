@@ -6,6 +6,7 @@ import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
 import { CandidateReview } from "./CandidateReview";
 import { CapturedScreeningAnswers } from "./CapturedScreeningAnswers";
+import { displaySalary } from "./candidateTerms";
 
 import {
   getJobApplications,
@@ -200,6 +201,10 @@ export function CandidateApplicantList({
           <p>Application record ID: {application.id}</p>
 
           <p>{application.candidate_email}</p>
+
+          <p>Current salary: {displaySalary(application.current_salary, application.salary_currency, application.salary_period)}</p>
+          <p>Expected salary: {displaySalary(application.expected_salary, application.salary_currency, application.salary_period)}</p>
+          <p>Notice period: {application.notice_period_days == null ? "Not provided" : `${application.notice_period_days} days`}</p>
 
           <p>Status: {application.status}</p>
           <button type="button" disabled={busy || disabled || generationActive} onClick={() => onSelectForShortlist?.([{ kind: "apply", id: application.id, label: application.candidate_name }])}>Select for shortlist draft</button>

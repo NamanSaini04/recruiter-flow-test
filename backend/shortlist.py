@@ -12,7 +12,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from reportlab import __file__ as reportlab_file
 from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFont, TTFError
 from reportlab.pdfgen import canvas
 from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4
@@ -28,7 +28,10 @@ MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 MAX_PDF_CHARACTERS = 200000
 MAX_PDF_PAGES = 250
 PDF_FONT = "ShortlistVera"
+PDF_BOLD_FONT = "ShortlistVeraBold"
+PDF_BRAND_FONT = "ShortlistSpaceGroteskBold"
 REPORT_LOGO = Path(__file__).resolve().parent / "assets" / "ai-by-ai.png"
+REPORT_BRAND_FONT = Path(__file__).resolve().parent / "assets" / "space-grotesk-latin-700.ttf"
 _PDF_RENDER_LOCK = threading.Lock()
 
 
@@ -247,7 +250,7 @@ def _rows(release: Release):
 def _assessment_rows(assessment):
     rows = []
     if assessment is None:
-        rows.append(("Assessment", "No saved assessment. Scores and evidence unavailable."))
+        rows.append(("Assessment", "No saved AI assessment. AI scores and evidence unavailable."))
         return rows
     rows.extend([("Assessment ID", str(assessment.assessment_id)),
                  ("Assessment model", assessment.model_id if assessment.model_id is not None else "Not recorded in this release"),
@@ -378,6 +381,24 @@ def _style_excel_header(sheet):
     sheet.freeze_panes = "A2"
 
 
+def _style_excel_page(sheet, *, wide=False):
+    """Add print-friendly brand styling without changing captured values."""
+    sheet.sheet_view.showGridLines = False
+    sheet.sheet_properties.pageSetUpPr.fitToPage = True
+    sheet.sheet_properties.tabColor = "FF0E1428"
+    sheet.page_setup.orientation = "landscape"
+    sheet.page_setup.fitToWidth = 2 if wide else 1
+    sheet.page_setup.fitToHeight = 0
+    sheet.print_title_rows = "1:1"
+    sheet.oddFooter.center.text = "Prepared by Anam Irfan"
+    sheet.oddFooter.right.text = "Page &P of &N"
+    sheet.row_dimensions[1].height = 32
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            if cell.row % 2 == 0:
+                cell.fill = PatternFill(fill_type="solid", fgColor="FFF5EBD9")
+
+
 def export_xlsx(release: Release) -> bytes:
     output = BytesIO()
     workbook = Workbook()
@@ -388,6 +409,7 @@ def export_xlsx(release: Release) -> bytes:
     # Styling only: the sheet remains an exact field/value rendering of the
     # selected release, with all cells explicitly stored as literal strings.
     _style_excel_header(sheet)
+    _style_excel_page(sheet)
     sheet.column_dimensions["A"].width = 34
     sheet.column_dimensions["B"].width = 90
 
@@ -411,6 +433,7 @@ def export_xlsx(release: Release) -> bytes:
             str(len(item.interviews)) if item.interviews is not None else "Not captured",
             str(len(item.psychometric)) if item.psychometric is not None else "Not captured"))
     _style_excel_header(overview)
+    _style_excel_page(overview, wide=True)
     overview.auto_filter.ref = overview.dimensions
     for column in overview.columns:
         overview.column_dimensions[column[0].column_letter].width = 26
@@ -445,6 +468,7 @@ def export_xlsx(release: Release) -> bytes:
                 result.rationale, "\n".join(evidence) if evidence else "None supplied",
                 "\n".join(result.missing_evidence) if result.missing_evidence else "None reported"))
     _style_excel_header(details)
+    _style_excel_page(details, wide=True)
     details.auto_filter.ref = details.dimensions
     for column in details.columns:
         details.column_dimensions[column[0].column_letter].width = 30
@@ -459,20 +483,59 @@ def export_pdf(release: Release) -> bytes:
     # ReportLab dynamically subsets globally registered fonts. Serialize
     # rendering so concurrent requests cannot cross-contaminate font state.
     with _PDF_RENDER_LOCK:
-        return _export_pdf_locked(release)
+        try:
+            return _export_pdf_locked(release)
+        except ExportError as exc:
+            if exc.status != 413:
+                raise
+            # Preserve exports that fit the original detailed-only limits.
+            return _export_pdf_locked(release, include_overview=False)
 
 
-def _export_pdf_locked(release: Release) -> bytes:
-    rows = _rows(release)
+def _pdf_overview(release: Release):
+    """A compact overview of saved values; never infer a score or evidence."""
+    rows = [("Shortlist overview", "Captured values for recruiter review; people make decisions.")]
+    for index, item in enumerate(release.items, 1):
+        source = "APPLY" if item.kind == "apply" else "HUNT (title unverified)"
+        rows.append((f"Summary candidate {index}", f"{item.label} | {source}"))
+        if item.assessment is None:
+            rows.append(("Assessment", "No saved AI assessment. AI scores and evidence unavailable."))
+            continue
+        assessment = item.assessment
+        rows.extend([
+            ("Original AI overall / coverage", f"{_value(assessment.overall_score)} / {assessment.coverage}%"),
+            ("Effective overall / coverage", f"{_value(assessment.adjusted_overall_score)} / {assessment.adjusted_coverage}%"),
+            ("Assessment model", assessment.model_id if assessment.model_id is not None else "Not recorded in this release"),
+        ])
+        if assessment.model_id == "fictional-mock-only":
+            rows.append(("Assessment provenance", "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT"))
+    rows.append(("Captured details", "The complete release evidence follows."))
+    return rows
+
+
+def _heading_font(text, bold_font):
+    # If an installed bold face has narrower coverage, retain the validated
+    # regular face rather than rejecting snapshot text it can already render.
+    return PDF_BOLD_FONT if all(ord(ch) in bold_font.face.charWidths for ch in text) else PDF_FONT
+
+
+def _export_pdf_locked(release: Release, *, include_overview=True) -> bytes:
+    details = _rows(release)
+    rows = details[:8] + _pdf_overview(release) + details[8:] if include_overview else details
     text = "\n".join(f"{key}: {value}" for key, value in rows)
     if len(text) > MAX_PDF_CHARACTERS:
         raise ExportError("Released snapshot is too large for PDF export.", 413)
     try:
         if PDF_FONT not in pdfmetrics.getRegisteredFontNames():
             pdfmetrics.registerFont(TTFont(PDF_FONT, str(Path(reportlab_file).parent / "fonts" / "Vera.ttf")))
+        if PDF_BOLD_FONT not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(PDF_BOLD_FONT, str(Path(reportlab_file).parent / "fonts" / "VeraBd.ttf")))
+        if PDF_BRAND_FONT not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(PDF_BRAND_FONT, str(REPORT_BRAND_FONT)))
         font = pdfmetrics.getFont(PDF_FONT)
         if any((ord(ch) not in font.face.charWidths) for ch in text if ch != "\n"):
             raise ExportError("Released snapshot contains characters unsupported by PDF export.")
+        bold_font = pdfmetrics.getFont(PDF_BOLD_FONT)
         output = BytesIO()
         pdf = canvas.Canvas(output, pagesize=A4, pageCompression=1)
         width, height = A4
@@ -491,19 +554,21 @@ def _export_pdf_locked(release: Release) -> bytes:
             # it proportionally and leave all image content unaltered.
             pdf.drawImage(str(REPORT_LOGO), width - margin - 54, height - 58,
                           width=54, height=54, preserveAspectRatio=True, mask="auto")
-            pdf.setFont(PDF_FONT, 10)
+            # This Latin-only brand font is restricted to these fixed ASCII
+            # labels. User-provided snapshot text always uses checked Vera.
+            pdf.setFont(PDF_BRAND_FONT, 10)
             pdf.drawString(margin, height - 26, "AI by AI | Released shortlist")
-            pdf.setFont(PDF_FONT, 8)
+            pdf.setFont(PDF_BRAND_FONT, 8)
             pdf.drawString(margin, height - 42, "Prepared by Anam Irfan")
             pdf.setFillColor(HexColor("#0e1428"))
-            pdf.setFont(PDF_FONT, 8)
+            pdf.setFont(PDF_BRAND_FONT, 8)
             pdf.drawString(margin, 26, "Prepared by Anam Irfan")
             pdf.drawRightString(width - margin, 26, f"Page {number}")
             pdf.setFont(PDF_FONT, 9)
 
-        def ensure_room():
+        def ensure_room(min_lines=1):
             nonlocal pages, y
-            if y < bottom:
+            if y - (min_lines - 1) * line_height < bottom:
                 pages += 1
                 if pages > MAX_PDF_PAGES:
                     raise ExportError("Released snapshot is too large for PDF export.", 413)
@@ -521,15 +586,18 @@ def _export_pdf_locked(release: Release) -> bytes:
                 line = logical_line
                 first_segment = True
                 while line:
-                    ensure_room()
+                    heading = include_overview and (key in ("Shortlist overview", "Captured details", "Candidate source", "Competency") or key.startswith("Summary candidate "))
+                    ensure_room(2 if heading and line_index == 0 and first_segment else 1)
+                    font_name = _heading_font(logical_line, bold_font) if heading else PDF_FONT
+                    pdf.setFont(font_name, 9)
                     low, high = 1, min(len(line), 512)
                     while low < high:
                         mid = (low + high + 1) // 2
-                        if pdfmetrics.stringWidth(line[:mid], PDF_FONT, 9) <= width - 2 * margin:
+                        if pdfmetrics.stringWidth(line[:mid], font_name, 9) <= width - 2 * margin:
                             low = mid
                         else:
                             high = mid - 1
-                    if key == "Candidate source" and line_index == 0 and first_segment:
+                    if key in ("Candidate source", "Shortlist overview", "Captured details") and line_index == 0 and first_segment:
                         pdf.setFillColor(HexColor("#0e1428"))
                         pdf.roundRect(margin - 4, y - 3, width - 2 * margin + 8, 13, 2, fill=1, stroke=0)
                         pdf.setFillColor(HexColor("#f5ebd9"))
@@ -546,5 +614,5 @@ def _export_pdf_locked(release: Release) -> bytes:
         return _finish_export(output.getvalue())
     except ExportError:
         raise
-    except (ValueError, TypeError, OSError) as exc:
+    except (ValueError, TypeError, OSError, TTFError) as exc:
         raise ExportError("Released snapshot could not be rendered as PDF.") from exc

@@ -26,6 +26,11 @@ def test_excel_branding_preserves_literal_snapshot_values_and_freezes_header():
         assert cell.fill.fill_type == "solid" and cell.fill.fgColor.rgb == "FF0E1428"
         assert cell.font.bold and cell.font.color.rgb == "FFF5EBD9"
         assert cell.border.bottom.style == "medium" and cell.border.bottom.color.rgb == "FFF96167"
+    assert sheet.print_title_rows == "$1:$1" and not sheet.sheet_view.showGridLines
+    assert sheet.page_setup.orientation == "landscape" and sheet.page_setup.fitToWidth == 1
+    assert sheet.oddFooter.center.text == "Prepared by Anam Irfan"
+    assert sheet.oddFooter.right.text == "Page &P of &N"
+    assert sheet["A2"].fill.fgColor.rgb == "FFF5EBD9"
     assert snapshot.model_dump(mode="json") == original
 
 
@@ -39,6 +44,7 @@ def test_overview_uses_only_selected_release_and_preserves_missing_scores_and_li
     assert workbook.sheetnames == ["Released shortlist", "Candidate overview", "Competency evidence"]
     sheet = workbook["Candidate overview"]
     assert sheet.freeze_panes == "A2" and sheet.auto_filter.ref == sheet.dimensions
+    assert sheet.print_title_rows == "$1:$1" and sheet.page_setup.fitToWidth == 2
     first = [cell.value for cell in sheet[2]]
     assert first == ["1", str(snapshot.release_id), "APPLY", str(snapshot.items[0].id), snapshot.items[0].label,
                      "Review", "Not available", "60.0", "76.0", "100.0", "Not recorded in this release",

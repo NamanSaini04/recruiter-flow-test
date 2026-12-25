@@ -8,6 +8,7 @@ const OWNER = "10000000-0000-4000-8000-000000000004";
 const framework = { competencies: [{ name: "Python", description: "Programming", weight: 100 }] };
 const questionnaire = question => ({ questions: [{ competency_name: "Python", question, evaluation_guidance: "Look for an example." }] });
 const applicant = { id: APP, job_id: JOB, candidate_name: "Fictional Applicant", candidate_email: "fictional@example.test", status: "Applied",
+  current_salary: "0.00", expected_salary: "12500.50", salary_currency: "AED", salary_period: "monthly", notice_period_days: 0,
   submitted_at: "2026-12-23T10:00:00Z", screening_revision: 3, answers: [{ question_id: 1, answer: "Built a fictional report." }] };
 const captured = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 3,
   competency_framework: framework, screening_questionnaire: questionnaire("Captured original question?"), captured_at: "2026-12-23T10:00:00Z" };
@@ -66,6 +67,9 @@ async function main() {
     await page.getByText("View requisition details").click();
     await page.getByRole("button", { name: "Load applicants" }).click();
     const card = page.getByRole("group", { name: "Fictional Applicant" });
+    await card.getByText("Current salary: AED 0.00 (monthly)").waitFor();
+    await card.getByText("Expected salary: AED 12500.50 (monthly)").waitFor();
+    await card.getByText("Notice period: 0 days").waitFor();
     const details = card.locator("details").filter({ hasText: "View screening answers" });
     await details.locator("summary").click();
     await details.getByText("Captured original question?").waitFor();

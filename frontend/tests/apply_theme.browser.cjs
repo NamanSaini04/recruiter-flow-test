@@ -11,7 +11,7 @@ async function main() {
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox']});
   const page = await browser.newPage({viewport: {width: 320, height: 720}});
   page.setDefaultTimeout(10000);
-  let release, started, submitted = false, failSubmission = false;
+  let release, started, submitted = false, failSubmission = false, emptyTerms = false;
   const held = new Promise(resolve => { release = resolve; });
   const requested = new Promise(resolve => { started = resolve; });
   await page.route('**/*', route => {
@@ -28,6 +28,12 @@ async function main() {
       return route.fulfill({status: 200, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify({title: 'Fictional Engineer', location: 'Fictional City', job_description: 'Fictional role description.', questions: [{question_id: 1, question: 'Describe a fictional project.'}]})});
     }
     if (path === `/public/requisitions/${TOKEN}/applications` && req.method() === 'POST') {
+      const body = await new Response(req.postDataBuffer(), {headers: {'content-type': req.headers()['content-type']}}).formData();
+      assert.equal(body.get('current_salary'), (failSubmission || emptyTerms) ? null : '0.00');
+      assert.equal(body.get('expected_salary'), emptyTerms ? null : failSubmission ? '1000' : '12500.50');
+      assert.equal(body.get('salary_currency'), emptyTerms ? null : failSubmission ? 'USD' : 'AED');
+      assert.equal(body.get('salary_period'), emptyTerms ? null : failSubmission ? 'annual' : 'monthly');
+      assert.equal(body.get('notice_period_days'), emptyTerms ? null : failSubmission ? '0' : '30');
       submitted = true;
       if (failSubmission) return route.fulfill({status: 503, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify({detail: 'Unavailable'})});
       return route.fulfill({status: 202, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: JSON.stringify({status: 'received'})});
@@ -44,6 +50,7 @@ async function main() {
     release();
     await page.getByRole('heading', {name: 'Fictional Engineer'}).waitFor();
     await page.getByText('This form does not save drafts.', {exact: false}).waitFor();
+    await page.getByText('CV, screening answers, and any salary and notice details will be shared', {exact: false}).waitFor();
     assert.equal(await page.getByLabel('CV (PDF only)').getAttribute('aria-describedby'), 'cv-size-help');
     assert.equal(await page.locator('#cv-size-help').innerText(), 'Maximum file size: 5 MB.');
     await page.getByRole('status').getByText('0 of 1 question answered.').waitFor();
@@ -58,6 +65,12 @@ async function main() {
     await page.getByLabel('Full name').fill('Fictional Candidate');
     await page.waitForFunction(() => !window.dispatchEvent(new Event('beforeunload', {cancelable: true})));
     await page.getByLabel('Email address', {exact: true}).fill('fictional@example.test');
+    await page.getByLabel('Current salary (optional)').fill('0.00');
+    await page.getByLabel('Expected salary (optional)').fill('12500.50');
+    await page.getByLabel('Salary currency (three-letter code)').fill('aed');
+    assert.equal(await page.getByLabel('Salary currency (three-letter code)').inputValue(), 'AED');
+    await page.getByLabel('Salary period').selectOption('monthly');
+    await page.getByLabel('Notice period in days (optional; 0 if immediately available)').fill('30');
     await page.getByLabel('CV (PDF only)').setInputFiles({name: 'fictional.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nfictional\n%%EOF')});
     await page.getByLabel('1. Describe a fictional project.').fill('A fictional example.');
     await page.getByRole('status').getByText('1 of 1 question answered.').waitFor();
@@ -74,6 +87,10 @@ async function main() {
     await page.getByRole('heading', {name: 'Fictional Engineer'}).waitFor();
     await page.getByLabel('Full name').fill('Fictional Candidate');
     await page.getByLabel('Email address', {exact: true}).fill('fictional@example.test');
+    await page.getByLabel('Expected salary (optional)').fill('1000');
+    await page.getByLabel('Salary currency (three-letter code)').fill('USD');
+    await page.getByLabel('Salary period').selectOption('annual');
+    await page.getByLabel('Notice period in days (optional; 0 if immediately available)').fill('0');
     await page.getByLabel('CV (PDF only)').setInputFiles({name: 'fictional.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nfictional\n%%EOF')});
     await page.getByLabel('1. Describe a fictional project.').fill('A fictional example.');
     await page.locator('input[name="privacy_acknowledged"]').check();
@@ -82,9 +99,21 @@ async function main() {
     await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'alert');
     assert.equal(await leaveBlocked(), true, 'A failed application retains its exit warning.');
     assert.equal(await page.getByLabel('Full name').inputValue(), 'Fictional Candidate');
+    assert.equal(await page.getByLabel('Expected salary (optional)').inputValue(), '1000');
+    assert.equal(await page.getByLabel('Notice period in days (optional; 0 if immediately available)').inputValue(), '0');
     assert.equal(await page.getByLabel('1. Describe a fictional project.').inputValue(), 'A fictional example.');
     assert.equal(await page.getByRole('heading', {name: 'Application received'}).count(), 0);
     page.once('dialog', dialog => dialog.accept());
+    failSubmission = false; emptyTerms = true;
+    await page.goto(new URL(`/apply?token=${TOKEN}`, base).href);
+    await page.getByRole('heading', {name: 'Fictional Engineer'}).waitFor();
+    await page.getByLabel('Full name').fill('Fictional Candidate');
+    await page.getByLabel('Email address', {exact: true}).fill('fictional@example.test');
+    await page.getByLabel('CV (PDF only)').setInputFiles({name: 'fictional.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nfictional\n%%EOF')});
+    await page.getByLabel('1. Describe a fictional project.').fill('A fictional example.');
+    await page.locator('input[name="privacy_acknowledged"]').check();
+    await page.getByRole('button', {name: 'Submit application'}).click();
+    await page.getByRole('status').getByRole('heading', {name: 'Application received'}).waitFor();
     await page.goto(new URL('/apply', base).href);
     await page.getByRole('alert').getByText('This application link is unavailable.').waitFor();
     console.log('PASS: fictional mobile application, scoped theme, status and submission');

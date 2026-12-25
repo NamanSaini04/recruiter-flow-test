@@ -60,3 +60,17 @@ def test_candidate_fields_preserved(api):
     response = client.get(f'/clients/{CLIENT}/jobs/{JOB}/applications')
     assert response.status_code == 200
     assert response.json()['applications'][0]['id'] == APP
+
+
+def test_salary_strings_preserve_exact_decimals_and_legacy_values_remain_null(api):
+    client, state = api
+    state.result = {'access': 'available', 'has_more': False, 'applications': [{
+        'id': APP, 'job_id': JOB, 'candidate_name': 'Fictional', 'candidate_email': 'fictional@example.test',
+        'cv_size_bytes': 100, 'answers': [{'question_id': 1, 'answer': 'fictional'}], 'screening_revision': 1,
+        'status': 'Applied', 'submitted_at': '2026-01-01T00:00:00Z', 'current_salary': '0.01',
+        'expected_salary': '9999999999.99', 'salary_currency': 'AED', 'salary_period': 'annual', 'notice_period_days': 0,
+    }]}
+    response = client.get(f'/clients/{CLIENT}/jobs/{JOB}/applications')
+    assert response.status_code == 200
+    result = response.json()['applications'][0]
+    assert (result['current_salary'], result['expected_salary'], result['notice_period_days']) == ('0.01', '9999999999.99', 0)
