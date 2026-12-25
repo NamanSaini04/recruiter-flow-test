@@ -13,6 +13,7 @@ async function main() {
   const proof = 'fictional-invitation-proof-123456789';
   const setupToken = 'fictional-setup-token-123456789';
   const calls = [];
+  let accessRequests = 0;
   await page.route('**/*', route => {
     const req = route.request();
     return new URL(req.url()).origin === base.origin && !['fetch', 'xhr'].includes(req.resourceType()) ? route.continue() : route.abort();
@@ -35,12 +36,29 @@ async function main() {
     }
     return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(result) });
   });
+  await page.route(new RegExp(`^http://(?:127\\.0\\.0\\.1|localhost):${base.port}/recruiter-access-requests$`), async route => {
+    accessRequests++;
+    assert.deepEqual(route.request().postDataJSON(), {full_name:'Fictional Recruiter',work_email:'fictional@example.com',company_name:'Fictional Company',organisation_type:'Agency'});
+    return route.fulfill({status: accessRequests === 1 ? 503 : 202, contentType:'application/json', body:JSON.stringify(accessRequests === 1 ? {detail:'Request unavailable.'} : {status:'received'})});
+  });
   try {
     await page.goto(base.href);
     const paths = page.getByRole('region', { name: 'Choose your path' });
     assert.equal(await paths.getByRole('link', { name: 'Interviewer workspace' }).count(), 0);
     assert.equal(await paths.getByRole('link', { name: 'Hiring manager workspace' }).count(), 0);
     assert.equal(await paths.getByText('Currently unavailable.').count(), 2);
+    await page.goto(new URL('/signup', base).href);
+    await page.getByRole('button', {name:'Request recruiter access'}).click();
+    await page.getByLabel('Full name').fill('Fictional Recruiter');
+    await page.getByLabel('Work email').fill('fictional@example.com');
+    await page.getByLabel('Company name').fill('Fictional Company');
+    await page.getByLabel('Organisation type').fill('Agency');
+    await page.getByRole('button', {name:'Submit request'}).click();
+    await page.getByRole('alert').getByText('Request unavailable.').waitFor();
+    await page.getByRole('button', {name:'Submit request'}).click();
+    await page.getByRole('status').getByText('Your request was received for review.', {exact:false}).waitFor();
+    assert.equal(accessRequests, 2);
+    await page.goto(base.href);
     await page.goto(new URL(`/signup#invite=${proof}&invite=${proof}`, base).href);
     await page.getByRole('alert').getByText('This invitation link is invalid or incomplete.', { exact: false }).waitFor();
     assert.equal(new URL(page.url()).hash, '', 'Invalid invitation proof must be removed from the URL.');

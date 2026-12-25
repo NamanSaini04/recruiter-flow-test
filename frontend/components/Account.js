@@ -31,6 +31,8 @@ export default function Account({ signup = false }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [sent, setSent] = useState(false);
+  const [requestingAccess, setRequestingAccess] = useState(false);
+  const [requestSent, setRequestSent] = useState(false);
   const inviteSignup = signup && invitedStaging && !legacy;
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -41,6 +43,8 @@ export default function Account({ signup = false }) {
       history.replaceState(null, "", current.pathname + current.search);
       sessionStorage.removeItem(setupKey);
       setSetup(null);
+      setRequestingAccess(false);
+      setRequestSent(false);
       setProof(incoming);
       setMessage(incoming ? "" : "This invitation link is invalid or incomplete. Ask your staging coordinator for a new link.");
     }
@@ -136,6 +140,27 @@ export default function Account({ signup = false }) {
     }
   }
 
+  async function submitAccessRequest(event) {
+    event.preventDefault();
+    if (busy) return;
+    const fields = new FormData(event.currentTarget);
+    setBusy(true);
+    setMessage("");
+    try {
+      await request("/recruiter-access-requests", { body: {
+        full_name: String(fields.get("full_name") || "").trim(),
+        work_email: String(fields.get("work_email") || "").trim(),
+        company_name: String(fields.get("company_name") || "").trim(),
+        organisation_type: String(fields.get("organisation_type") || "").trim(),
+      }});
+      setRequestSent(true);
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const altUrl =
     (signup ? "/login" : "/signup") + (legacy ? "?access=passcode" : "");
   return (
@@ -188,7 +213,7 @@ export default function Account({ signup = false }) {
               ? inviteSignup
                 ? proof || setup
                   ? "Your invitation is ready. Choose a password for your account."
-                  : "Open the personal invitation link from your staging coordinator. To request access, contact your staging coordinator; this page cannot submit a request yet."
+                  : "Open your personal invitation link or request recruiter access below."
                 : "Use an email address where you can confirm your account."
               : "Enter your recruiter email and password."}
           </p>
@@ -197,7 +222,18 @@ export default function Account({ signup = false }) {
             new URLSearchParams(window.location.search).has("created") && (
               <p role="status">Password saved. Log in to continue.</p>
             )}
-          {sent ? (
+          {requestingAccess && inviteSignup && !proof && !setup ? (
+            requestSent ? <p className="notice" role="status">Your request was received for review. It does not grant access or send an invitation automatically.</p> :
+            <form onSubmit={submitAccessRequest}>
+              <p>Your details will be reviewed by the provisioning operator to assess your request. Submitting does not create an account.</p>
+              <label>Full name<input name="full_name" autoComplete="name" maxLength={160} required /></label>
+              <label>Work email<input name="work_email" type="email" autoComplete="email" maxLength={320} required /></label>
+              <label>Company name<input name="company_name" autoComplete="organization" maxLength={160} required /></label>
+              <label>Organisation type<input name="organisation_type" maxLength={160} required /></label>
+              {message && <p className="notice" role="alert">{message}</p>}
+              <button className="btn" disabled={busy}>{busy ? "Sending…" : "Submit request"}</button>
+            </form>
+          ) : sent ? (
             <p className="notice" role="status">
               If this address can be registered, check your email for confirmation instructions, then log in. Delivery is managed by the account service.
             </p>
@@ -255,6 +291,9 @@ export default function Account({ signup = false }) {
               </button>
             </form>
           )}
+          {inviteSignup && !proof && !setup && <button type="button" className="passcode-link" onClick={() => { setRequestingAccess(!requestingAccess); setRequestSent(false); setMessage(""); }}>
+            {requestingAccess ? "I have an invitation" : "Request recruiter access"}
+          </button>}
           <div className="auth-footer">
             {signup ? "Already have an account?" : "New to the workspace?"}{" "}
             <a href={altUrl}>{signup ? "Log in" : "Sign up"}</a>

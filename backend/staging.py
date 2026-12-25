@@ -24,7 +24,7 @@ if min(len(PASSCODE), len(SIGNING_SECRET)) < 32 or not ORIGIN.startswith("https:
 SESSION_KEY = hmac.digest(SIGNING_SECRET.encode(), PASSCODE.encode(), "sha256")
 COOKIE = "__Host-recruiter-test"
 INVITE_UI = Path(__file__).with_name("tester_ui")
-INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login", "/invitation/logout", "/password-recovery/request", "/password-recovery/reset", "/auth/verify-link", "/auth/invite-password"}
+INVITE_POSTS = {"/invitation/accept", "/invitation/password", "/invitation/login", "/invitation/logout", "/password-recovery/request", "/password-recovery/reset", "/auth/verify-link", "/auth/invite-password", "/recruiter-access-requests"}
 WEB = Path(__file__).with_name("web")
 CONTENT_SECURITY_POLICY = (
     "object-src 'none'; "

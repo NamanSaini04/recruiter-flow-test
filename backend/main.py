@@ -1157,7 +1157,7 @@ class _AuthActionRateLimiter(_LoginRateLimiter):
 
 _auth_action_rate_limiters = {
     action: _AuthActionRateLimiter()
-    for action in ("signup", "invitation_accept", "invitation_password", "tester_access", "password_recovery_request", "password_recovery_reset", "auth_link_verify", "auth_invite_password")
+    for action in ("signup", "invitation_accept", "invitation_password", "tester_access", "password_recovery_request", "password_recovery_reset", "auth_link_verify", "auth_invite_password", "recruiter_access_request")
 }
 
 
@@ -1186,6 +1186,65 @@ def enforce_auth_action_limit(request, action):
             429, "Too many attempts. Try again later.",
             headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
         )
+
+
+class RecruiterAccessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    full_name: str = Field(strict=True, min_length=1, max_length=160)
+    work_email: EmailStr = Field(max_length=320)
+    company_name: str = Field(strict=True, min_length=1, max_length=160)
+    organisation_type: str = Field(strict=True, min_length=1, max_length=160)
+
+    @field_validator("full_name", "company_name", "organisation_type", mode="before")
+    @classmethod
+    def clean_text(cls, value):
+        if not isinstance(value, str):
+            raise ValueError("Invalid field")
+        value = value.strip()
+        if not value or any(unicodedata.category(c) in ("Cc", "Cf") for c in value):
+            raise ValueError("Invalid field")
+        return value
+
+
+@app.post("/recruiter-access-requests", status_code=202)
+async def submit_recruiter_access_request(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    if LOCAL or os.getenv("RECRUITER_ACCESS_REQUESTS_ENABLED") != "true":
+        raise HTTPException(503, "Access requests are currently unavailable.")
+    enforce_auth_action_limit(request, "recruiter_access_request")
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, "JSON is required.")
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 4096:
+            raise HTTPException(413, "Request is too large.")
+        content.extend(chunk)
+    try:
+        data = RecruiterAccessRequest.model_validate_json(content)
+    except (ValueError, ValidationError):
+        raise HTTPException(422, "Check the request details.") from None
+    try:
+        key = os.getenv("SUPABASE_RECRUITER_REQUEST_SERVICE_KEY", "").strip()
+        if not (key.startswith("sb_secret_") or key.count(".") == 2):
+            raise HTTPException(503, "Access requests are currently unavailable.")
+        headers = {"apikey": key}
+        if not key.startswith("sb_secret_"):
+            headers["Authorization"] = "Bearer " + key
+        result = await run_in_threadpool(httpx.request, "POST", BASE + "/rest/v1/rpc/submit_recruiter_access_request",
+            headers=headers, json={"p_name": data.full_name, "p_email": str(data.work_email).lower(),
+            "p_company": data.company_name, "p_organisation_type": data.organisation_type},
+            timeout=10, follow_redirects=False, trust_env=False)
+    except httpx.RequestError:
+        raise HTTPException(503, "Request could not be confirmed. Please try again.") from None
+    if result.status_code == 429:
+        raise HTTPException(429, "Request capacity is temporarily unavailable. Please try again later.")
+    try:
+        accepted = result.is_success and result.json() is True
+    except ValueError:
+        accepted = False
+    if not accepted:
+        raise HTTPException(503, "Request could not be confirmed. Please try again.")
+    return {"status": "received"}
 
 
 class RecoveryRequest(BaseModel):
