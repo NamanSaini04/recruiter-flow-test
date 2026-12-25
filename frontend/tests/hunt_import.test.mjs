@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import { request } from "../components/api.js";
-import { huntImportCanCommit, huntImportUiAllowed, previewHuntImport, commitHuntImport, getHuntImportHistory } from "../components/huntImportApi.js";
+import { huntImportCanCommit, huntImportUiAllowed, previewHuntImport, commitHuntImport, getHuntImportHistory, getHuntImportBatchItems } from "../components/huntImportApi.js";
 
 const client = "10000000-0000-4000-8000-000000000001", job = "10000000-0000-4000-8000-000000000002";
 const requestId = "10000000-0000-4000-8000-000000000003", actor = "10000000-0000-4000-8000-000000000004";
 const rows = Array.from({length:50}, (_, i) => ({source_url:`https://www.linkedin.com/in/fictional-${i}/`, source_title:`Fictional ${i}`}));
 const json = (data, status = 200) => new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json"}});
 afterEach(() => mock.restoreAll());
+
+test("candidate outcomes are scoped and reject malformed or duplicate records", async () => {
+  const item = {candidate_id:actor, created:true};
+  const fetch = mock.method(globalThis,"fetch",async()=>json({available:true,items:[item]}));
+  assert.deepEqual(await getHuntImportBatchItems(client,job,"token",requestId),{available:true,items:[item]});
+  assert.ok(fetch.mock.calls[0].arguments[0].endsWith(`/history/${requestId}/items`));
+  fetch.mock.mockImplementation(async()=>json({available:true,items:[item,item]}));
+  await assert.rejects(getHuntImportBatchItems(client,job,"token",requestId));
+  fetch.mock.mockImplementation(async()=>json({available:false,items:[]}));
+  assert.equal((await getHuntImportBatchItems(client,job,"token",requestId)).available,false);
+});
 
 test("the optional UI gate permits only explicit local configuration", () => {
   const location = {href:"http://127.0.0.1:3000/workspace"};

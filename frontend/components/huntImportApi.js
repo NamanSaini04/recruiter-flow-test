@@ -64,3 +64,12 @@ export async function getHuntImportHistory(client, job, token) {
   }
   return data.events;
 }
+
+export async function getHuntImportBatchItems(client, job, token, requestId) {
+  if (!id(requestId)) throw new Error("Invalid import request.");
+  const data = await request(path(client, job, token) + "/history/" + encodeURIComponent(requestId) + "/items", {token});
+  if (!exact(data, ["available", "items"]) || typeof data.available !== "boolean" || !Array.isArray(data.items) || data.items.length > 50 ||
+      Boolean(data.items.length) !== data.available || !data.items.every(item => exact(item, ["candidate_id", "created"]) && id(item.candidate_id) && typeof item.created === "boolean") ||
+      new Set(data.items.map(item => item.candidate_id.toLowerCase())).size !== data.items.length) throw new Error("Invalid import audit.");
+  return data;
+}

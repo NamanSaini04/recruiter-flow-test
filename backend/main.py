@@ -72,6 +72,7 @@ from pydantic import (
     EmailStr,
     SecretStr,
     StrictInt,
+    StrictBool,
     StrictStr,
     field_validator,
 )
@@ -6225,6 +6226,12 @@ class HuntImportHistoryEvent(BaseModel):
     created_at: AwareDatetime
 
 
+class HuntImportAuditItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    candidate_id: UUID
+    created: StrictBool
+
+
 class HuntStageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_stage: HuntStage
@@ -6490,6 +6497,23 @@ def hunt_import_history(client_id: UUID, job_id: UUID, response: Response, user=
         raise HTTPException(502, "Import history unavailable.") from None
     response.headers["Cache-Control"] = "no-store"
     return {"events": events}
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/hunt/import/history/{request_id}/items")
+def hunt_import_batch_items(client_id: UUID, job_id: UUID, request_id: UUID, response: Response, user=Depends(identity)):
+    token = require_hunt_import(client_id, job_id, user)
+    raw = cloud("POST", "/rest/v1/rpc/get_hunt_import_batch_items", token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), "p_request_id": str(request_id)})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"available", "items"} or type(raw["available"]) is not bool or not isinstance(raw["items"], list) or len(raw["items"]) > 50:
+            raise ValueError("Invalid audit response.")
+        items = [HuntImportAuditItem.model_validate(item) for item in raw["items"]]
+        if bool(items) != raw["available"] or len({item.candidate_id for item in items}) != len(items):
+            raise ValueError("Invalid audit response.")
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Import audit unavailable.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"available": raw["available"], "items": items}
 
 
 @app.get("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/history")

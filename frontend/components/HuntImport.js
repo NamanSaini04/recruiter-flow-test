@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { commitHuntImport, getHuntImportHistory, huntImportCanCommit, huntImportUiAllowed, previewHuntImport } from "./huntImportApi";
+import { commitHuntImport, getHuntImportHistory, getHuntImportBatchItems, huntImportCanCommit, huntImportUiAllowed, previewHuntImport } from "./huntImportApi";
 
 // This prototype is deliberately gated to an explicitly configured local UI.
 // Files and preview rows stay in memory; authorization remains server-side.
@@ -8,6 +8,7 @@ export function HuntImport({job, token, disabled, onAuthError, onAccessDenied, o
   const [enabled, setEnabled] = useState(false), [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null), [selected, setSelected] = useState([]);
   const [pending, setPending] = useState(null), [history, setHistory] = useState(null);
+  const [details, setDetails] = useState(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [inputKey, setInputKey] = useState(0);
   const sequence = useRef(0), lock = useRef(false), pendingRef = useRef(null);
@@ -19,12 +20,12 @@ export function HuntImport({job, token, disabled, onAuthError, onAccessDenied, o
   useEffect(() => { setEnabled(huntImportUiAllowed(window.location)); }, []);
   useEffect(() => {
     sequence.current++; lock.current = false; pendingRef.current = null;
-    setFile(null); setPreview(null); setSelected([]); setPending(null); setHistory(null);
+    setFile(null); setPreview(null); setSelected([]); setPending(null); setHistory(null); setDetails(null);
     setBusy(false); setError(""); setNotice(""); setInputKey(n => n + 1);
     return () => { sequence.current++; };
   }, [scope, disabled]);
 
-  async function run(action) {
+  async function run(action, fallback = "Could not preview the file. Check its format, headers and rows, then try again.") {
     if (!enabled || disabled || !token || lock.current) return;
     lock.current = true; setBusy(true); setError(""); setNotice("");
     const version = ++sequence.current;
@@ -33,18 +34,18 @@ export function HuntImport({job, token, disabled, onAuthError, onAccessDenied, o
     catch (err) {
       if (!current()) return;
       if ([401, 403, 404].includes(err.status)) {
-        setFile(null); setPreview(null); setSelected([]); setPending(null); pendingRef.current = null; setHistory(null);
+        setFile(null); setPreview(null); setSelected([]); setPending(null); pendingRef.current = null; setHistory(null); setDetails(null);
         if (err.status === 401) onAuthError?.(err);
         onAccessDenied?.();
         setError("Import access is unavailable. Reload the workspace.");
       } else if (pendingRef.current) {
         setError("Import outcome could not be confirmed. Retry the same request before changing this selection.");
       } else if (err.status === 503) {
-        setFile(null); setPreview(null); setSelected([]); setPending(null); pendingRef.current = null; setHistory(null);
+        setFile(null); setPreview(null); setSelected([]); setPending(null); pendingRef.current = null; setHistory(null); setDetails(null);
         onAccessDenied?.("unavailable");
         setError("Candidate import is unavailable in this environment.");
       } else {
-        setError("Could not preview the file. Check its format, headers and rows, then try again.");
+        setError(fallback);
       }
     } finally { if (current()) { lock.current = false; setBusy(false); } }
   }
@@ -77,8 +78,16 @@ export function HuntImport({job, token, disabled, onAuthError, onAccessDenied, o
   async function loadHistory() {
     await run(async current => {
       const events = await getHuntImportHistory(job.client_id, job.id, token);
-      if (current()) setHistory({scope, events});
-    });
+      if (current()) { setHistory({scope, events}); setDetails(null); }
+    }, "Import history could not be loaded. Please retry.");
+  }
+  async function loadDetails(event) {
+    setDetails(null);
+    await run(async current => {
+      const result = await getHuntImportBatchItems(job.client_id, job.id, token, event.request_id);
+      if (result.available && (result.items.length !== event.created_count + event.duplicate_count || result.items.filter(item => item.created).length !== event.created_count)) throw new Error("Import audit totals differ.");
+      if (current()) setDetails({scope, requestId:event.request_id, ...result});
+    }, "Candidate outcomes could not be loaded. Please retry.");
   }
   if (!enabled) return null;
   if (disabled) return <section aria-label="Import HUNT candidates"><h4>Import HUNT candidates</h4><p>Import access is unavailable.</p></section>;
@@ -99,6 +108,8 @@ export function HuntImport({job, token, disabled, onAuthError, onAccessDenied, o
       <button type="button" disabled={disabled || busy || (!pending && !selected.some(Boolean))} onClick={saveSelection}>{pending ? "Retry same import" : "Import selected profiles"}</button>
     </section>}
     <button type="button" disabled={disabled || busy} onClick={loadHistory}>Load import audit history</button>
-    {!disabled && history?.scope === scope && <section><h5>Import audit history</h5>{history.events.length === 0 ? <p>No imports recorded.</p> : <ul>{history.events.map(event => <li key={event.request_id}>Request {event.request_id}: {event.created_count} saved, {event.duplicate_count} already present; recruiter {event.actor_id}; {new Date(event.created_at).toLocaleString()}</li>)}</ul>}</section>}
+    {!disabled && history?.scope === scope && <section><h5>Import audit history</h5>{history.events.length === 0 ? <p>No imports recorded.</p> : <ul>{history.events.map(event => <li key={event.request_id}>Request {event.request_id}: {event.created_count} saved, {event.duplicate_count} already present; recruiter {event.actor_id}; {new Date(event.created_at).toLocaleString()} <button type="button" disabled={busy} onClick={() => loadDetails(event)}>View candidate outcomes</button></li>)}</ul>}
+      {details?.scope === scope && <section aria-label="Import candidate outcomes"><h6>Candidate outcomes for {details.requestId}</h6>{!details.available ? <p>Candidate outcomes were not recorded for this older import.</p> : <ul>{details.items.map(item => <li key={item.candidate_id}>Candidate {item.candidate_id}: {item.created ? "saved" : "already present"}</li>)}</ul>}</section>}
+    </section>}
   </section>;
 }

@@ -125,6 +125,27 @@ def test_preview_and_commit_use_authorized_job_and_no_store(api):
     assert cloud.call_args.kwargs["json"]["p_items"] == items
 
 
+def test_candidate_import_audit_is_scoped_and_fails_closed(api):
+    module, client, cloud = api
+    original = cloud.side_effect
+    candidate = "10000000-0000-4000-8000-000000000020"
+    def reply(method, path, token, **kwargs):
+        if path.endswith("get_hunt_import_batch_items"):
+            return {"available": True, "items": [{"candidate_id": candidate, "created": True}]}
+        return original(method, path, token, **kwargs)
+    cloud.side_effect = reply
+    url = ROOT + "/history/" + REQUEST + "/items"
+    result = client.get(url)
+    assert result.status_code == 200 and result.json()["items"][0]["candidate_id"] == candidate
+    assert result.headers["cache-control"] == "no-store"
+    def invalid(method, path, token, **kwargs):
+        if path.endswith("get_hunt_import_batch_items"):
+            return {"available": True, "items": [{"candidate_id": candidate, "created": "true"}]}
+        return original(method, path, token, **kwargs)
+    cloud.side_effect = invalid
+    assert client.get(url).status_code == 502
+
+
 def test_fifty_maximum_unicode_titles_can_be_previewed_and_committed(api):
     _, client, cloud = api
     data = ("source_url,source_title\n" + "".join(

@@ -104,6 +104,7 @@ try:
         sql((ROOT / 'supabase/migrations' / filename).read_text())
 
     sql((ROOT / 'supabase/migrations/20261224002600_hunt_import.sql').read_text())
+    sql((ROOT / 'supabase/migrations/20261224003200_hunt_import_item_audit.sql').read_text())
     sql("DO $$ BEGIN IF EXISTS(SELECT 1 FROM talent_private.hunt_import_gate WHERE enabled) THEN RAISE EXCEPTION 'Import gate enabled'; END IF; END $$;")
     items = [{"source_url": f"https://www.linkedin.com/in/fictional-{i}/", "source_title": f"Fictional profile {i}"} for i in range(50)]
     payload = json.dumps(items, separators=(',', ':'))
@@ -117,6 +118,15 @@ try:
     denied(f"SET ROLE anon; SELECT {call};", 'permission denied')
     sql(actor(owner, owner_session, f"SELECT public.save_hunt_candidate('{client}','{job}','https://www.linkedin.com/in/fictional-0/','Fictional profile 0');"))
     first = json.loads(sql(actor(owner, owner_session, f'SELECT {call};')).stdout)
+    details = json.loads(sql(actor(owner, owner_session, f"SELECT public.get_hunt_import_batch_items('{client}','{job}','{request}');")).stdout)
+    assert details['available'] is True and len(details['items']) == 50
+    assert sum(item['created'] for item in details['items']) == 49
+    denied(actor(other, other_session, f"SELECT public.get_hunt_import_batch_items('{client}','{job}','{request}');"), 'Requisition unavailable')
+    denied(f"SET ROLE anon; SELECT public.get_hunt_import_batch_items('{client}','{job}','{request}');", 'permission denied')
+    legacy = str(uuid4())
+    sql(f"INSERT INTO talent_private.hunt_import_batches(job_id,client_id,actor_id,request_id,payload_sha256,created_count,duplicate_count) VALUES ('{job}','{client}','{owner}','{legacy}','legacy',1,0);")
+    old = json.loads(sql(actor(owner, owner_session, f"SELECT public.get_hunt_import_batch_items('{client}','{job}','{legacy}');")).stdout)
+    assert old == {'available': False, 'items': []}
     assert first['created'] == 49 and first['duplicates'] == 1 and first['request_id'] == request
     assert json.loads(sql(actor(owner, owner_session, f'SELECT {call};')).stdout) == first
     assert sql(f"SELECT count(*) FROM public.talent_hunt_candidates WHERE job_id='{job}';").stdout.strip() == '50'
@@ -132,10 +142,11 @@ try:
     unicode_result = json.loads(sql(actor(owner, owner_session, f'SELECT {unicode_call};')).stdout)
     assert unicode_result['created'] == 50 and unicode_result['duplicates'] == 0
     audit = json.loads(sql(actor(owner, owner_session, f"SELECT public.list_hunt_import_history('{client}','{job}');")).stdout)
-    assert len(audit['events']) == 2 and set(audit['events'][0]) == {'request_id','actor_id','created_count','duplicate_count','created_at'}
+    assert len(audit['events']) == 3 and set(audit['events'][0]) == {'request_id','actor_id','created_count','duplicate_count','created_at'}
     assert sql("SELECT count(*) FROM information_schema.columns WHERE table_schema='talent_private' AND table_name='hunt_import_batches' AND column_name='items';").stdout.strip() == '0'
     sql(f"DELETE FROM auth.sessions WHERE id='{owner_session}';")
     denied(actor(owner, owner_session, f"SELECT public.list_hunt_import_history('{client}','{job}');"), 'session')
+    denied(actor(owner, owner_session, f"SELECT public.get_hunt_import_batch_items('{client}','{job}','{request}');"), 'session')
     sql(f"INSERT INTO auth.sessions(id,user_id) VALUES ('{owner_session}','{owner}');")
     concurrent_request = str(uuid4())
     one = json.dumps([{"source_url":"https://www.linkedin.com/in/concurrent/","source_title":"Fictional profile"}], separators=(',', ':'))

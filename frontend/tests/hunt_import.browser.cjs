@@ -32,6 +32,7 @@ async function main() {
       if (attempts === 2) return route.fulfill({status:503,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"Unavailable"})});
       data = {request_id:body.request_id, created:48, duplicates:1};
     } else if (path === root + "/import/history") data = {events:[{request_id:savedRequest.request_id,actor_id:OWNER,created_count:48,duplicate_count:1,created_at:"2026-12-25T00:00:00Z"}]};
+    else if (savedRequest && path === root + "/import/history/" + savedRequest.request_id + "/items") data = {available:true,items:Array.from({length:49},(_,i)=>({candidate_id:`20000000-0000-4000-8000-${String(i).padStart(12,"0")}`,created:i<48}))};
     else if (path === root + "/candidates") data = {candidates:[],has_more:false};
     else {status = 404; data = {};}
     return route.fulfill({status,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify(data)});
@@ -58,6 +59,10 @@ async function main() {
     assert.equal(attempts, 3);
     await panel.getByRole("button", {name:"Load import audit history"}).click();
     await panel.getByText(savedRequest.request_id, {exact:false}).waitFor();
+    await panel.getByRole("button", {name:"View candidate outcomes"}).click();
+    const outcomes=panel.getByRole("region",{name:"Import candidate outcomes"});
+    await outcomes.getByText("Candidate 20000000-0000-4000-8000-000000000000: saved").waitFor();
+    await outcomes.getByText("Candidate 20000000-0000-4000-8000-000000000048: already present").waitFor();
     deny = true;
     await panel.getByLabel("Candidate file").setInputFiles({name:"fictional.xlsx",mimeType:"application/octet-stream",buffer:Buffer.from("fictional")});
     await panel.getByRole("button", {name:"Preview candidates"}).click();
