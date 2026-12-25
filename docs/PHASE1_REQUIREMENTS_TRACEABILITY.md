@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**Interviewer scorecard review and comparison:** The existing local-only owner scorecard API is now reachable from live candidate interview review, comparison and shortlist draft review. Individual versioned human ratings and evidence remain separate from AI scores; unrated competencies remain unavailable. Historical release snapshots and exports are unchanged and do not include these separately stored scorecards. Real local Auth/RLS verification, broader role enforcement and a reviewed release-capture design remain outstanding; no unapproved score aggregation is performed. See [handover](PROJECT_HANDOVER.md).
+
 **Recruiter candidate-page navigation:** APPLY and saved HUNT lists now support local, current-page name/title and stage filters with match counts and preserved card state. The controls do not search other pages or use a provider. See [handover](PROJECT_HANDOVER.md) for fictional verification and remaining integration checks.
 
 **Fictional bulk privacy integration:** The mock-only worker checks database-claim/source consistency and uses the strict local evidence inventory, preserving unverified HUNT provenance and private citations. Database session and tenant checks remain authoritative. This is not a provider-ready payload, semantic relevance validation or arbitrary-text anonymization; neutral mappings, proxy handling and independent privacy/authorization review remain outstanding. See [handover](PROJECT_HANDOVER.md).

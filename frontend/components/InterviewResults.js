@@ -2,6 +2,66 @@
 
 import { useEffect, useRef, useState } from "react";
 import { getInterviewHistory, listInterviews } from "./interviewApi";
+import { interviewerUiAllowed } from "./interviewerApi";
+import { listOwnerInterviewScores } from "./interviewerOwnerApi";
+
+// These are separately versioned, live interviewer records. They are never
+// inserted into a released shortlist snapshot by this read-only view.
+export function SeparateInterviewerScores({clientId, jobId, record, token, disabled, onAuthError, onAccessDenied}) {
+  const [enabled, setEnabled] = useState(false), [loaded, setLoaded] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const sequence = useRef(0), controller = useRef(null), lock = useRef(false);
+  const identity = JSON.stringify([clientId, jobId, record.id, record.candidate_kind, record.candidate_id,
+    record.revision, record.created_by, record.framework_revision, record.framework, token]);
+  const latest = useRef(identity); latest.current = identity;
+  const blocked = useRef(Boolean(disabled)); blocked.current = Boolean(disabled);
+  const scopeEpoch = useRef({identity, value:0}), disabledEpoch = useRef({disabled:Boolean(disabled), value:0});
+  if (scopeEpoch.current.identity !== identity) scopeEpoch.current = {identity, value:scopeEpoch.current.value + 1};
+  if (disabled && !disabledEpoch.current.disabled) disabledEpoch.current.value++;
+  disabledEpoch.current.disabled = Boolean(disabled);
+  useEffect(() => { setEnabled(interviewerUiAllowed(window.location)); }, []);
+  useEffect(() => {
+    sequence.current++; controller.current?.abort(); controller.current = null; lock.current = false;
+    setLoaded(null); setBusy(false); setError("");
+    return () => { sequence.current++; controller.current?.abort(); };
+  }, [identity, disabled]);
+  async function load(offset = 0) {
+    if (!enabled || disabled || !token || lock.current) return;
+    lock.current = true; setBusy(true); setError(""); setLoaded(null);
+    const n = ++sequence.current, abort = new AbortController(); controller.current = abort;
+    const epoch = scopeEpoch.current.value, disabledVersion = disabledEpoch.current.value;
+    const current = () => n === sequence.current && latest.current === identity && !blocked.current &&
+      scopeEpoch.current.value === epoch && disabledEpoch.current.value === disabledVersion;
+    try {
+      const scope = {owner_id:record.created_by, client_id:clientId, job_id:jobId, interview_id:record.id, candidate_kind:record.candidate_kind};
+      const page = await listOwnerInterviewScores(token, scope, record.framework, offset, abort.signal);
+      if (current()) setLoaded({identity, epoch, disabledVersion, ...page, offset});
+    } catch (err) {
+      if (!current()) return;
+      setLoaded(null);
+      if ([401,403].includes(err.status)) { onAccessDenied?.(); if (err.status === 401) onAuthError?.(err); }
+      setError(err.status === 503 ? "Separate interviewer scorecards are disabled or unavailable." :
+        [401,403,404].includes(err.status) ? "Separate interviewer scorecards are unavailable for this interview." : "Separate interviewer scorecards could not be loaded. Please retry.");
+    } finally {
+      if (current()) { lock.current = false; setBusy(false); }
+      if (controller.current === abort) controller.current = null;
+    }
+  }
+  if (!enabled) return null;
+  const page = !disabled && loaded?.identity === identity && loaded.epoch === scopeEpoch.current.value &&
+    loaded.disabledVersion === disabledEpoch.current.value ? loaded : null;
+  return <section aria-label="Separate interviewer scorecards">
+    <h6>Separate interviewer scorecards</h6>
+    <p>Live, separately attributed human ratings on a 1–5 scale. Each entry is a saved version; the same interviewer may have multiple versions. Missing ratings remain unavailable; these are not combined with AI scores or used to make a hiring decision. They are not captured in released shortlist snapshots.</p>
+    <button type="button" disabled={disabled || busy || !token} onClick={() => load()}>{busy ? "Loading scorecards…" : "Load separate interviewer scorecards"}</button>
+    {busy && <p role="status">Loading separate interviewer scorecards…</p>}{error && <p role="alert">{error}</p>}
+    {page && <>{page.items.length === 0 ? <p>No separate interviewer scorecards available.</p> : page.items.map(card => <section key={`${card.assignment_id}:${card.revision}`}>
+      <p>Interviewer {card.interviewer_id}; version {card.revision}; recorded {new Date(card.created_at).toLocaleString()}.</p>
+      <ul>{record.framework.competencies.map(c => { const evaluation = card.evaluations.find(item => item.competency_name === c.name); return <li key={c.name}><strong>{c.name}:</strong> {evaluation ? `${evaluation.rating} / 5 (interviewer)` : "Not rated"}{evaluation && <><p style={{whiteSpace:"pre-wrap"}}>Evidence: {evaluation.evidence}</p><p style={{whiteSpace:"pre-wrap"}}>Note: {evaluation.note || "None"}</p></>}</li>; })}</ul>
+    </section>)}
+      <button type="button" disabled={busy || page.offset === 0} onClick={() => load(Math.max(0, page.offset - 25))}>Previous separate scorecards</button>{" "}<button type="button" disabled={busy || !page.has_more} onClick={() => load(page.offset + 25)}>More separate scorecards</button>
+    </>}
+  </section>;
+}
 
 export function InterviewRecordView({ record }) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "device local time";
@@ -57,6 +117,7 @@ export function InterviewCandidateResults({clientId, jobId, candidateId, kind, t
     <button type="button" disabled={disabled || denied || Boolean(busy) || !token} onClick={() => load()}>{busy === "list" ? "Loading interviews…" : "Load interview records"}</button>
     {busy === "history" && <p role="status">Loading interview history…</p>}{error && <p role="alert">{error}</p>}
     {page && <>{page.interviews.length === 0 ? <p>No interviews recorded.</p> : page.interviews.map(record => <section key={record.id}><InterviewRecordView record={record} />
+      <SeparateInterviewerScores clientId={clientId} jobId={jobId} record={record} token={token} disabled={disabled || denied || Boolean(busy)} onAuthError={onAuthError} onAccessDenied={onAccessDenied} />
       <button type="button" disabled={disabled || denied || Boolean(busy)} onClick={() => open(record)}>View interview version history</button>
       {!disabled && history?.scope === scope && history.id === record.id && <div><h6>Version history</h6>{history.versions.length === 0 && <p>No versions available.</p>}{history.versions.map(v => <details key={v.revision}><summary>Version {v.revision}: {v.action}; recruiter {v.actor_id}; {new Date(v.created_at).toLocaleString()}</summary><InterviewRecordView record={v.record} /></details>)}
         <button type="button" disabled={Boolean(busy) || history.offset === 0} onClick={() => open(record, Math.max(0, history.offset - 25))}>Previous interview versions</button>{" "}<button type="button" disabled={Boolean(busy) || !history.has_more} onClick={() => open(record, history.offset + 25)}>More interview versions</button></div>}</section>)}

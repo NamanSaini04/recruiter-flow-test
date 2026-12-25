@@ -16,7 +16,7 @@ async function main(){
  if(url.protocol!=="http:"||!["localhost","127.0.0.1"].includes(url.hostname)||url.username||url.password)throw Error("Local frontend required");
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox"]});
  const page=await browser.newPage();page.setDefaultTimeout(10000);
- let interview=null, original=null, latestUpdate=null, createAttempt=null, updateAttempt=null, uncertainAttempt=null, createState=0, updateState=0, mode="ok", unexpected=[];
+ let interview=null, original=null, latestUpdate=null, createAttempt=null, updateAttempt=null, uncertainAttempt=null, createState=0, updateState=0, mode="ok", scoreMode="ok", unexpected=[];
  let markInterview, releaseInterview, markBusy, releaseBusy;
  const interviewHeld=new Promise(resolve=>{markInterview=resolve;}), busyHeld=new Promise(resolve=>{markBusy=resolve;});
  await page.route("**/*",route=>{const req=route.request();return new URL(req.url()).origin===url.origin && !["fetch","xhr"].includes(req.resourceType())?route.continue():route.abort();});
@@ -27,6 +27,7 @@ async function main(){
   let data={},status=200;
   if(path==="/clients"&&method==="POST"){markBusy();await new Promise(resolve=>{releaseBusy=resolve;});status=503;data={detail:"Fictional failure"};}
   else if(path==="/clients")data=[{id:CLIENT,name:"Fictional Company"}];
+  else if(path==="/recruiter/setup"&&method==="GET")data={setup:null};
   else if(path===`/clients/${CLIENT}/jobs`)data=[{id:JOB,client_id:CLIENT,owner_id:OWNER,title:"Fictional Engineer",location:"Dubai",status:"Active",competency_framework:framework,competency_revision:1,competency_approved_at:"2026-12-23T10:00:00Z",competency_approved_by:OWNER,screening_questionnaire:questionnaire,screening_revision:1,screening_competency_revision:1,screening_approved_at:"2026-12-23T10:00:00Z",screening_approved_by:OWNER}];
   else if(path.endsWith("/application-link")){status=404;}
   else if(path===root+"/applications")data={applications:[app],has_more:false};
@@ -39,6 +40,11 @@ async function main(){
   else if(path===root+"/shortlist/capabilities")data={review_mode:"enhanced"};
   else if(path===root+"/shortlist/releases")data={releases:[{version:1,release_id:RELEASE,released_at:release.released_at,released_by:OWNER,draft_revision:1}],has_more:false};
   else if(path===root+"/shortlist/releases/1")data=release;
+  else if(interview && path===`/module9/interviewer${root}/interviews/${interview.id}/scorecards`){
+   assert.equal(parsed.searchParams.get("candidate_kind"),"apply");
+   if(scoreMode==="disabled"){status=503;data={detail:"Unavailable"};}
+   else { const items=[id(20),id(21)].map((person,index)=>({assignment_id:id(30+index),interview_id:interview.id,client_id:scoreMode==="forged"?id(99):CLIENT,job_id:JOB,candidate_kind:"apply",interviewer_id:person,revision:1,request_id:id(40+index),actor_id:person,created_at:"2026-12-24T11:00:00Z",evaluations:[{competency_name:"Python",rating:index+3,evidence:`Fictional interviewer evidence ${index+1}`,note:""}]})); data={items,has_more:false}; }
+  }
   else if(path===endpoint && method==="GET"){
    if(mode==="disabled"){status=503;data={detail:"Unavailable"};}
    else if(mode==="error"){status=500;data={detail:"Fictional failure"};}
@@ -82,10 +88,25 @@ async function main(){
   await page.getByRole("button",{name:"Load applicants"}).click();const card=page.getByRole("group",{name:"Fictional Candidate"});const cardReport=card.getByRole("region",{name:"Interview records"});await cardReport.getByRole("button",{name:"Load interview records"}).click();await cardReport.getByText("72 / 100 (human-entered)",{exact:false}).waitFor();await cardReport.getByText("No evaluation recorded",{exact:false}).waitFor();
   const compare=page.getByRole("region",{name:"Candidate comparison"});await compare.getByRole("button",{name:"Load APPLY applications"}).click();await compare.getByLabel("Fictional Candidate").check();await compare.getByRole("button",{name:"Load saved HUNT profiles"}).click();await compare.getByLabel("Fictional profile (unverified profile title)").check();await compare.getByRole("button",{name:"Compare selected candidates"}).click();
   const table=compare.getByRole("table",{name:"Candidate assessment comparison"}), reports=table.getByRole("region",{name:"Interview records"});await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).waitFor();await reports.nth(0).getByText("No evaluation recorded",{exact:false}).waitFor();await reports.nth(0).getByText("Recorded interview data: 1 of 2 competencies rated; 2 of 3 structured questions answered.",{exact:false}).waitFor();await reports.nth(0).getByText("Fictional example observed",{exact:false}).waitFor();await reports.nth(0).getByText("version 2",{exact:false}).first().waitFor();await reports.nth(1).getByRole("button",{name:"Load interview records"}).click();await reports.nth(1).getByText("No interviews recorded.").waitFor();assert.equal(await table.getByText("Original AI score: 80 / 100.").count(),1);
+  if(process.env.TEST_SEPARATE_INTERVIEWER === "true") {
+  const separate=reports.nth(0).getByRole("region",{name:"Separate interviewer scorecards"});
+  await separate.getByRole("button",{name:"Load separate interviewer scorecards"}).click();
+  await separate.getByText("Fictional interviewer evidence 1").waitFor();
+  await separate.getByText("Fictional interviewer evidence 2").waitFor();
+  assert.equal(await separate.getByText("Not rated",{exact:false}).count(),2);
+  assert.equal(await separate.getByText("3 / 5 (interviewer)",{exact:false}).count(),1);
+  assert.equal(await separate.getByText("4 / 5 (interviewer)",{exact:false}).count(),1);
+  assert.equal(await table.getByText("Original AI score: 80 / 100.").count(),1);
+  scoreMode="forged";await separate.getByRole("button",{name:"Load separate interviewer scorecards"}).click();
+  await separate.getByText("Separate interviewer scorecards could not be loaded.",{exact:false}).waitFor();
+  assert.equal(await separate.getByText("Fictional interviewer evidence 1").count(),0);
+  scoreMode="disabled";await separate.getByRole("button",{name:"Load separate interviewer scorecards"}).click();
+  await separate.getByText("Separate interviewer scorecards are disabled or unavailable.").waitFor();scoreMode="ok";
+  }
   mode="error";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await reports.nth(0).getByText("Interview records could not be loaded.",{exact:false}).waitFor();assert.equal(await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).count(),0);mode="ok";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).waitFor();
   mode="disabled";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await reports.nth(0).getByText("Interview management is disabled or unavailable.").waitFor();assert.equal(await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).count(),0);assert.equal(await table.count(),1);mode="ok";
   await card.getByRole("button",{name:"Select for shortlist draft"}).click();const shortlist=page.getByRole("region",{name:"Shortlist management"});await shortlist.getByRole("button",{name:"Load shortlist draft"}).click();await shortlist.getByRole("button",{name:"Add queued candidates to draft"}).click();const draft=shortlist.getByRole("group",{name:"APPLY: Fictional Candidate"});await draft.getByLabel("Recruiter note").waitFor();await shortlist.getByRole("button",{name:"Review evidence for release"}).waitFor();
-  await shortlist.getByRole("button",{name:"Load released versions"}).click();await shortlist.getByRole("button",{name:/View version 1/}).click();const snapshot=shortlist.getByLabel("Released shortlist snapshot");await snapshot.getByText("Fictional release",{exact:false}).waitFor();assert.equal(await snapshot.getByText("72 / 100 (human-entered)",{exact:false}).count(),0);
+  await shortlist.getByRole("button",{name:"Load released versions"}).click();await shortlist.getByRole("button",{name:/View version 1/}).click();const snapshot=shortlist.getByLabel("Released shortlist snapshot");await snapshot.getByText("Fictional release",{exact:false}).waitFor();assert.equal(await snapshot.getByText("72 / 100 (human-entered)",{exact:false}).count(),0);assert.equal(await snapshot.getByText("Fictional interviewer evidence 1",{exact:false}).count(),0);
   await panel.getByRole("button",{name:"Load APPLY interview candidates"}).click();await panel.getByLabel("Interview candidate").selectOption(APP);await panel.getByRole("button",{name:"Load candidate interviews"}).click();await panel.getByRole("button",{name:"Open interview"}).click();
   await panel.getByLabel("Interview notes").fill("Fictional stale edit");mode="stale-update";await panel.getByRole("button",{name:"Save interview version"}).click();
   await panel.getByText("The interview was not saved because it changed.",{exact:false}).waitFor();assert.equal(await panel.getByRole("button",{name:"Retry same interview request"}).count(),0);assert.equal(await panel.getByRole("button",{name:"Save interview version"}).count(),0);
