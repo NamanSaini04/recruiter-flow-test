@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**Recruiter candidate-page navigation:** APPLY and saved HUNT lists now support local, current-page name/title and stage filters with match counts and preserved card state. The controls do not search other pages or use a provider. See [handover](PROJECT_HANDOVER.md) for fictional verification and remaining integration checks.
+
 **Fictional bulk privacy integration:** The mock-only worker checks database-claim/source consistency and uses the strict local evidence inventory, preserving unverified HUNT provenance and private citations. Database session and tenant checks remain authoritative. This is not a provider-ready payload, semantic relevance validation or arbitrary-text anonymization; neutral mappings, proxy handling and independent privacy/authorization review remain outstanding. See [handover](PROJECT_HANDOVER.md).
 
 **Candidate privacy inventory checkpoint:** Strict local reference inventory and source-matching citation separation are implemented for review. The inventory is not model input, does not bind a source to a tenant/candidate and does not establish job relevance or reliable anonymization. Provider generation remains hard-stopped and the bulk worker remains mock-only; approved neutral mappings and independent privacy review are outstanding. See [handover](PROJECT_HANDOVER.md).

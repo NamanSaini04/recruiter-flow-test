@@ -19,7 +19,7 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
-  let mode = "valid", count = 0, markHeld, releaseHeld, markDeniedHeld, releaseDeniedHeld, markCloseDenied, releaseCloseDenied, holdList = false, markListHeld, releaseList;
+  let mode = "valid", count = 0, listReads = 0, paging = false, markHeld, releaseHeld, markDeniedHeld, releaseDeniedHeld, markCloseDenied, releaseCloseDenied, holdList = false, markListHeld, releaseList;
   const held = new Promise(resolve => { markHeld = resolve; });
   const deniedHeld = new Promise(resolve => { markDeniedHeld = resolve; });
   const closeDenied = new Promise(resolve => { markCloseDenied = resolve; });
@@ -49,8 +49,12 @@ async function main() {
       screening_approved_at: "2026-12-23T10:00:00Z", screening_approved_by: OWNER }];
     else if (path.endsWith("/application-link")) { status = 404; data = {}; }
     else if (path === `/clients/${CLIENT}/jobs/${JOB}/applications`) {
+      listReads++;
       if (holdList) { holdList = false; markListHeld(); await new Promise(resolve => { releaseList = resolve; }); }
-      data = { applications: [applicant], has_more: false };
+      const offset = Number(new URL(req.url()).searchParams.get("offset") || "0");
+      data = paging && offset === 25
+        ? {applications:[{...applicant,id:"10000000-0000-4000-8000-000000000005",candidate_name:"Second Fictional Applicant",candidate_email:"second@example.test"}],has_more:false}
+        : { applications: [applicant], has_more: paging };
     }
     else if (path === `/clients/${CLIENT}/jobs/${JOB}/applications/${APP}/assessment-context`) {
       count++;
@@ -85,6 +89,40 @@ async function main() {
     await details.getByText("Captured original question?").waitFor();
     assert.equal(await details.getByText("Different current question?").count(), 0);
     assert.equal(await details.getByText("Built a fictional report.").count(), 1);
+
+    const applications = page.getByRole("region", {name:"Candidate applications"});
+    const readsBeforeFiltering = listReads;
+    await page.setViewportSize({width:320,height:800});
+    assert.equal(await applications.getByLabel("Find applicants on this page").evaluate(element => { const r = element.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }), true);
+    await page.setViewportSize({width:1280,height:720});
+    await applications.getByLabel("Find applicants on this page").fill("not a match");
+    assert.equal(await page.evaluate(() => JSON.stringify(sessionStorage).includes("not a match") || JSON.stringify(localStorage).includes("not a match")), false);
+    await applications.getByRole("status").getByText("No matching applicants on this page.", {exact:false}).waitFor();
+    assert.equal(await page.getByRole("group", {name:"Fictional Applicant"}).count(), 0);
+    await applications.getByLabel("Find applicants on this page").fill("fictional@example");
+    await applications.getByLabel("Applicant stage").selectOption("Interview");
+    await applications.getByRole("status").getByText("Showing 0 of 1", {exact:false}).waitFor();
+    await applications.getByLabel("Applicant stage").selectOption("");
+    await card.getByText("Captured original question?").waitFor();
+    assert.equal(await details.getAttribute("open"), "");
+    await applications.getByRole("button", {name:"Clear applicant filters"}).click();
+    assert.equal(await applications.getByLabel("Find applicants on this page").inputValue(), "");
+    assert.equal(listReads, readsBeforeFiltering, "Filtering must not send candidate terms to the API.");
+
+    paging = true;
+    await applications.getByRole("button", {name:"Refresh applicants"}).click();
+    await applications.getByRole("button", {name:"Next", exact:true}).waitFor({state:"visible"});
+    await applications.getByLabel("Find applicants on this page").fill("fictional@example.test");
+    await applications.getByRole("button", {name:"Next", exact:true}).click();
+    await applications.getByRole("status").getByText("No matching applicants on this page.", {exact:false}).waitFor();
+    assert.equal(await applications.getByLabel("Find applicants on this page").inputValue(), "fictional@example.test");
+    await applications.getByRole("button", {name:"Clear applicant filters"}).click();
+    await applications.getByRole("group", {name:"Second Fictional Applicant"}).waitFor();
+    paging = false;
+    await applications.getByRole("button", {name:"Previous", exact:true}).click();
+    await applications.getByRole("group", {name:"Fictional Applicant"}).waitFor();
+    await details.locator("summary").click();
+    await details.getByText("Captured original question?").waitFor();
 
     await details.locator("summary").click(); mode = "missing";
     await details.locator("summary").click();

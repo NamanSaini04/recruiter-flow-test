@@ -5,6 +5,7 @@ import { HuntAssessment } from "./HuntAssessment";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
 import { HuntImport } from "./HuntImport";
+import { matchesCandidatePage } from "./candidatePageFilter";
 import { HUNT_TRANSITIONS, searchHunt, listHunt, saveHunt, changeHuntStage, linkHuntApplication, getHuntHistory, getJobApplications } from "./api";
 
 const EMPTY_FILTERS = { job_title: "", location: "", target_companies: "", keywords: "", relevant_experience: "", limit: 10 };
@@ -13,6 +14,7 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [results, setResults] = useState(null);
   const [saved, setSaved] = useState(null);
+  const [savedFilter, setSavedFilter] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -21,23 +23,25 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
   const disabled = externallyDisabled || accessBlocked;
   const sequence = useRef(0), lock = useRef(false);
   const scope = `${job.client_id}:${job.id}:${token}`;
+  const visibleFilter = savedFilter?.scope === scope ? savedFilter : {query:"", stage:""};
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const visibleResults = results?.scope === scope ? results.data : null;
   const visibleSaved = saved?.scope === scope ? saved : null;
+  const visibleCount = visibleSaved?.candidates.filter(item => matchesCandidatePage(item, "hunt", visibleFilter.query, visibleFilter.stage)).length ?? 0;
   useEffect(() => {
-    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS); setAccessBlocked(false);
+    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setSavedFilter(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS); setAccessBlocked(false);
     return () => { sequence.current++; };
   }, [scope]);
   useEffect(() => {
     if (visibleEpoch === accessEpoch) return;
-    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setNotice("");
+    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setSavedFilter(null); setNotice("");
     setAccessBlocked(accessEpoch?.reason !== "unavailable");
     setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
     setVisibleEpoch(accessEpoch);
   }, [accessEpoch, visibleEpoch]);
   function clearAccess() {
     if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return;
-    sequence.current++; lock.current = false; setBusy(""); setSaved(null); setResults(null);
+    sequence.current++; lock.current = false; setBusy(""); setSaved(null); setSavedFilter(null); setResults(null);
     setError("Candidate access is unavailable. Reload the workspace.");
     onShortlistAccessDenied?.();
   }
@@ -53,7 +57,7 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
       if ([401, 403, 404].includes(err.status)) {
         clearAccess(); return;
       }
-      if (err.status === 503) { setSaved(null); setResults(null); onShortlistAccessDenied?.("unavailable"); }
+      if (err.status === 503) { setSaved(null); setSavedFilter(null); setResults(null); onShortlistAccessDenied?.("unavailable"); }
       else if (label !== "search") setSaved(null);
       setError(err.status === 409 ? "This candidate changed. Reload before trying again." : err.status === 429 ? "Search limit reached. Please try again later." : "The HUNT request could not be completed. Please try again.");
     } finally { if (current()) { lock.current = false; setBusy(""); } }
@@ -98,7 +102,7 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
     <h3>HUNT: source candidates</h3>
     <p>Search public professional profiles using job-related terms. Search terms are sent to Serper; do not enter personal or confidential information. Filters are search terms, not verified employment or experience. Titles are unverified search results; source information is not automatically assessment evidence. Recruiters make decisions.</p>
     <HuntImport job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={reason => {
-      if (reason === "unavailable") { sequence.current++; lock.current = false; setBusy(""); setSaved(null); setResults(null); onShortlistAccessDenied?.("unavailable"); }
+      if (reason === "unavailable") { sequence.current++; lock.current = false; setBusy(""); setSaved(null); setSavedFilter(null); setResults(null); onShortlistAccessDenied?.("unavailable"); }
       else clearAccess();
     }} onImported={() => { void load(0); }} />
     <form onSubmit={search}>
@@ -116,14 +120,23 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
       </li>)}</ul></section>}
     <button type="button" disabled={Boolean(busy) || disabled} onClick={() => load(0)}>{busy === "load" ? "Loading…" : "Load saved HUNT candidates"}</button>
     {visibleSaved && <section><h4>Saved candidates</h4>{visibleSaved.candidates.length === 0 && <p>No saved candidates on this page.</p>}
-      {visibleSaved.candidates.map(candidate => <HuntCandidateCard key={candidate.id} candidate={candidate} job={job} token={token} disabled={disabled || Boolean(busy)} onAuthError={error => { if (scopeRef.current === scope && latestEpoch.current === accessEpoch) onAuthError?.(error); }} onAccessDenied={clearAccess} onRun={runCandidate} onSelectForShortlist={onSelectForShortlist} />)}
+      {visibleSaved.candidates.length > 0 && <div aria-label="HUNT page filters">
+        <p>Filters apply only to the current page. Use Previous and Next to view other pages.</p>
+        <div className="field-row">
+        <label>Find saved profiles on this page <input type="search" autoComplete="off" maxLength={120} value={visibleFilter.query} disabled={Boolean(busy) || disabled} onChange={event => setSavedFilter({scope, ...visibleFilter, query:event.target.value})} /></label>{" "}
+        <label>HUNT stage <select value={visibleFilter.stage} disabled={Boolean(busy) || disabled} onChange={event => setSavedFilter({scope, ...visibleFilter, stage:event.target.value})}><option value="">All stages</option>{Object.keys(HUNT_TRANSITIONS).map(stage => <option key={stage}>{stage}</option>)}</select></label>
+        </div>
+        <button type="button" disabled={Boolean(busy) || disabled || (!visibleFilter.query && !visibleFilter.stage)} onClick={() => setSavedFilter(null)}>Clear HUNT filters</button>
+        <p role="status">Showing {visibleCount} of {visibleSaved.candidates.length} saved profiles on this page.{visibleCount === 0 && " No matching profiles on this page."}</p>
+      </div>}
+      {visibleSaved.candidates.map(candidate => <HuntCandidateCard key={candidate.id} candidate={candidate} job={job} token={token} filteredOut={!matchesCandidatePage(candidate, "hunt", visibleFilter.query, visibleFilter.stage)} disabled={disabled || Boolean(busy)} onAuthError={error => { if (scopeRef.current === scope && latestEpoch.current === accessEpoch) onAuthError?.(error); }} onAccessDenied={clearAccess} onRun={runCandidate} onSelectForShortlist={onSelectForShortlist} />)}
       <button type="button" disabled={Boolean(busy) || disabled || visibleSaved.offset === 0} onClick={() => load(Math.max(0, visibleSaved.offset - 25))}>Previous</button>{" "}
       <button type="button" disabled={Boolean(busy) || disabled || !visibleSaved.has_more} onClick={() => load(visibleSaved.offset + 25)}>Next</button>
     </section>}
   </section>;
 }
 
-function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAccessDenied, onRun, onSelectForShortlist }) {
+function HuntCandidateCard({ candidate, job, token, disabled, filteredOut, onAuthError, onAccessDenied, onRun, onSelectForShortlist }) {
   const [stage, setStage] = useState(""), [reason, setReason] = useState("");
   const [history, setHistory] = useState(null), [applicants, setApplicants] = useState(null);
   const [application, setApplication] = useState(""), [linkReason, setLinkReason] = useState(""), [confirmed, setConfirmed] = useState(false);
@@ -152,7 +165,7 @@ function HuntCandidateCard({ candidate, job, token, disabled, onAuthError, onAcc
     e.preventDefault(); if (!confirmed) return;
     await run(async current => { await linkHuntApplication(job.client_id, job.id, candidate.id, token, candidate.linked_application_id, candidate.link_revision, application || null, linkReason, Boolean(application) && confirmed); if (current()) { setLinkReason(""); setConfirmed(false); setHistory(null); } }, true);
   }
-  return <fieldset style={{ marginTop: 16 }}><legend>Saved profile</legend>
+  return <fieldset hidden={filteredOut} style={{ marginTop: 16 }}><legend>Saved profile</legend>
     <p>HUNT record ID: {candidate.id}</p>
     <a href={candidate.source_url} target="_blank" rel="noopener noreferrer">{candidate.source_title}</a>
     <p>Source: recruiter-submitted profile URL and title; both are unverified. Stage: {candidate.status}.</p>

@@ -7,6 +7,7 @@ import { InterviewCandidateResults } from "./InterviewResults";
 import { CandidateReview } from "./CandidateReview";
 import { CapturedScreeningAnswers } from "./CapturedScreeningAnswers";
 import { displaySalary } from "./candidateTerms";
+import { matchesCandidatePage } from "./candidatePageFilter";
 
 import {
   getJobApplications,
@@ -26,6 +27,7 @@ export function CandidateApplicantList({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [assessmentRuns, setAssessmentRuns] = useState({});
+  const [pageFilter, setPageFilter] = useState(null);
   const [accessBlocked, setAccessBlocked] = useState(false), [visibleEpoch, setVisibleEpoch] = useState(accessEpoch);
   const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
   // Workspace-wide busy/edit state is not an authorization denial. Mask the
@@ -38,6 +40,7 @@ export function CandidateApplicantList({
   const locked = useRef(false);
   const generation = useRef(0);
   const scope = `${job.client_id}:${job.id}:${token}`;
+  const visibleFilter = pageFilter?.scope === scope ? pageFilter : {query: "", stage: ""};
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const generationActive = Object.values(assessmentRuns).some(run => run.busy);
 
@@ -47,12 +50,14 @@ export function CandidateApplicantList({
     loaded?.clientId === job.client_id
       ? loaded
       : null;
+  const visibleCount = page?.applications.filter(item => matchesCandidatePage(item, "apply", visibleFilter.query, visibleFilter.stage)).length ?? 0;
 
   useEffect(() => {
     setLoaded(null);
     setBusy(false);
     setError("");
     setAssessmentRuns({});
+    setPageFilter(null);
     setAccessBlocked(false);
     locked.current = false;
 
@@ -65,7 +70,7 @@ export function CandidateApplicantList({
   useEffect(() => {
     if (visibleEpoch === accessEpoch) return;
     generation.current++; locked.current = false;
-    setLoaded(null); setBusy(false); setAssessmentRuns({});
+    setLoaded(null); setBusy(false); setAssessmentRuns({}); setPageFilter(null);
     setAccessBlocked(accessEpoch?.reason !== "unavailable");
     setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
     setVisibleEpoch(accessEpoch);
@@ -90,10 +95,12 @@ export function CandidateApplicantList({
 
       if ([401, 403, 404].includes(err.status)) {
         setLoaded(null);
+        setPageFilter(null);
         onShortlistAccessDenied?.();
         if (err.status === 401) onAuthError?.(err);
       } else if (err.status === 503) {
         setLoaded(null);
+        setPageFilter(null);
         onShortlistAccessDenied?.("unavailable");
       } else {
         if (!canApply()) return;
@@ -111,7 +118,7 @@ export function CandidateApplicantList({
   function clearAccess() {
     if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return;
     generation.current++; locked.current = false; setBusy(false);
-    setLoaded(null); setError("Applicant access is unavailable. Reload the workspace.");
+    setLoaded(null); setPageFilter(null); setError("Applicant access is unavailable. Reload the workspace.");
     onShortlistAccessDenied?.();
   }
   function reportCurrentAuthError(error) {
@@ -192,9 +199,22 @@ export function CandidateApplicantList({
         <p>No applications on this page.</p>
       )}
 
+      {page && page.applications.length > 0 && <div aria-label="Applicant page filters">
+        <p>Filters apply only to the current page. Use Previous and Next to view other pages.</p>
+        <div className="field-row">
+        <label>Find applicants on this page <input type="search" autoComplete="off" maxLength={120} value={visibleFilter.query} disabled={busy || disabled || generationActive} onChange={event => setPageFilter({scope, ...visibleFilter, query:event.target.value})} /></label>{" "}
+        <label>Applicant stage <select value={visibleFilter.stage} disabled={busy || disabled || generationActive} onChange={event => setPageFilter({scope, ...visibleFilter, stage:event.target.value})}>
+          <option value="">All stages</option>{["Applied", "Screening", "Under Review", "Interview", "Shortlist", "Offer", "Hired", "Rejected"].map(stage => <option key={stage}>{stage}</option>)}
+        </select></label>
+        </div>
+        <button type="button" disabled={busy || disabled || generationActive || (!visibleFilter.query && !visibleFilter.stage)} onClick={() => setPageFilter(null)}>Clear applicant filters</button>
+        <p role="status">Showing {visibleCount} of {page.applications.length} applicants on this page.{visibleCount === 0 && " No matching applicants on this page."}</p>
+      </div>}
+
       {page?.applications.map((application) => (
         <fieldset
           key={application.id}
+          hidden={!matchesCandidatePage(application, "apply", visibleFilter.query, visibleFilter.stage)}
           style={{ marginTop: 20, padding: 16 }}
         >
           <legend>{application.candidate_name}</legend>

@@ -14,7 +14,7 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
-  let saved = false, stage = "Hunted", linked = null, revision = 0, failSearch = false, denyHistory = false, denyLinked = false, stageWrites = 0;
+  let saved = false, stage = "Hunted", linked = null, revision = 0, failSearch = false, denyHistory = false, denyLinked = false, stageWrites = 0, listReads = 0;
   let huntAssessment = null, generationRequest = null, generationAttempts = 0, override = null, terminalMode = false;
   let holdSearch = false, releaseSearch, releaseLinked, markSearchStarted, markLinkedStarted;
   const searchStarted = new Promise(resolve => { markSearchStarted = resolve; });
@@ -43,7 +43,7 @@ async function main() {
     } else if (path === root + "/candidates" && req.method() === "POST") {
       assert.deepEqual(req.postDataJSON(), { source_url: source.source_url, source_title: source.source_title });
       data = { candidate: candidate(), created: !saved }; saved = true;
-    } else if (path === root + "/candidates") data = { candidates: saved ? [candidate()] : [], has_more: false };
+    } else if (path === root + "/candidates") { listReads++; data = { candidates: saved ? [candidate()] : [], has_more: false }; }
     else if (path === root + `/candidates/${CANDIDATE}/stage`) {
       stageWrites++; const body = req.postDataJSON(); assert.equal(body.expected_stage, "Hunted"); assert.equal(body.new_stage, "Under Review"); assert.equal(body.reason, "Reviewed fictional profile");
       await new Promise(resolve => setTimeout(resolve, 250));
@@ -85,6 +85,22 @@ async function main() {
     await hunt.getByLabel("Next stage").selectOption("Under Review");
     await hunt.getByRole("button", { name: "Save HUNT stage" }).click(); assert.equal(stageWrites, 0);
     await hunt.getByLabel("Reason", { exact: true }).fill("Reviewed fictional profile");
+    const readsBeforeFiltering = listReads;
+    await page.setViewportSize({width:320,height:800});
+    assert.equal(await hunt.getByLabel("Find saved profiles on this page").evaluate(element => { const r = element.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }), true);
+    await page.setViewportSize({width:1280,height:720});
+    await hunt.getByLabel("Find saved profiles on this page").fill("not a match");
+    assert.equal(await page.evaluate(() => JSON.stringify(sessionStorage).includes("not a match") || JSON.stringify(localStorage).includes("not a match")), false);
+    await hunt.getByRole("status").getByText("No matching profiles on this page.", {exact:false}).waitFor();
+    assert.equal(await hunt.getByRole("group", {name:"Saved profile"}).count(), 0);
+    await hunt.getByLabel("Find saved profiles on this page").fill("engineer");
+    await hunt.getByLabel("HUNT stage").selectOption("Interview");
+    await hunt.getByRole("status").getByText("Showing 0 of 1", {exact:false}).waitFor();
+    await hunt.getByLabel("HUNT stage").selectOption("");
+    assert.equal(await hunt.getByRole("group", {name:"Saved profile"}).locator("textarea").first().inputValue(), "Reviewed fictional profile");
+    await hunt.getByRole("button", {name:"Clear HUNT filters"}).click();
+    assert.equal(await hunt.getByLabel("Find saved profiles on this page").inputValue(), "");
+    assert.equal(listReads, readsBeforeFiltering, "Filtering must not send candidate terms to the API.");
     await hunt.getByRole("button", { name: "Save HUNT stage" }).click();
     assert.equal(await hunt.getByRole("button", { name: "Search profiles" }).isDisabled(), true);
     await hunt.getByText("Stage: Under Review", { exact: false }).waitFor();
