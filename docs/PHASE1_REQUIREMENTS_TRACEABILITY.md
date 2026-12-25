@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**Fictional bulk privacy integration:** The mock-only worker checks database-claim/source consistency and uses the strict local evidence inventory, preserving unverified HUNT provenance and private citations. Database session and tenant checks remain authoritative. This is not a provider-ready payload, semantic relevance validation or arbitrary-text anonymization; neutral mappings, proxy handling and independent privacy/authorization review remain outstanding. See [handover](PROJECT_HANDOVER.md).
+
 **Candidate privacy inventory checkpoint:** Strict local reference inventory and source-matching citation separation are implemented for review. The inventory is not model input, does not bind a source to a tenant/candidate and does not establish job relevance or reliable anonymization. Provider generation remains hard-stopped and the bulk worker remains mock-only; approved neutral mappings and independent privacy review are outstanding. See [handover](PROJECT_HANDOVER.md).
 
 **Recruiter access-request increment:** A default-off, private persistent request intake now collects the four requested fields with duplicate protection and bounded submission. A trusted database operator can review requests for the existing manual provisioning workflow. Automated administrator approval, identity verification, real delivery, retention policy and real local Auth/PostgREST integration remain outstanding. See [handover](PROJECT_HANDOVER.md).

@@ -9,9 +9,12 @@ import os
 import select
 import subprocess
 import time
+import sys
 from uuid import uuid4
 
 ROOT=Path(os.environ.get('MODULE9_TEST_REPO',str(Path(__file__).resolve().parents[2])))
+sys.path.insert(0, str(ROOT / 'backend'))
+from bulk_assessment_worker import validate_fixture_binding
 MIGRATION=Path(os.environ.get('MODULE9_TEST_SQL',str(ROOT/'supabase/migrations/20261224002200_module9_apply_assessment_guard.sql')))
 env={k:v for k,v in os.environ.items() if k not in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')}
 docker=['docker','--host=unix:///var/run/docker.sock'];name='codex-m9-apply-assessment-'+uuid4().hex[:12]
@@ -223,6 +226,7 @@ try:
     items=json.dumps([{'kind':'apply','candidate_id':bulk_app}],separators=(',',':'))
     sql(actor(owner,sid,f"SELECT public.create_bulk_assessment('{client}','{job}','{batch}','{items}'::jsonb);"))
     claim=json.loads(sql("SET ROLE service_role; SELECT public.claim_bulk_assessment('30000000-0000-4000-8000-000000000018');").stdout)
+    validate_fixture_binding(claim)
     item=claim['item_id'];token=claim['claim_token']
     sql(f"SET ROLE service_role; SELECT public.dispatch_bulk_assessment('{item}','{token}');")
     sql(f"SET ROLE service_role; SELECT * FROM public.finalize_recruiter_application_assessment('{item}','{client}','{job}','{bulk_app}','{owner}','{sid}',1,1,'fictional-mock-only','v1','{payload}'::jsonb,true);")

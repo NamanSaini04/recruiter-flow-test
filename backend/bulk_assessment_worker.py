@@ -17,6 +17,7 @@ from candidate_assessment_generator import (CandidateAssessmentDraft, build_asse
                                             materialize_assessment, source_excerpts)
 from candidate_assessment_result import validate_assessment_sources
 from candidate_cv import extract_candidate_cv_text
+from candidate_input_minimizer import build_local_evidence_inventory
 from competency_framework import CompetencyFramework
 from hunt_assessment import EVIDENCE_SOURCE, normalize_hunt_evidence, validate_hunt_assessment
 from screening_questionnaire import ScreeningQuestionnaire
@@ -31,6 +32,53 @@ class WorkerUnavailable(Exception):
 class WorkerRPCError(WorkerUnavailable):
     def __init__(self, status):
         self.status = status
+
+
+def validate_fixture_binding(claim):
+    """Check consistency of the DB-authorized claim; this is not authorization."""
+    try:
+        for key in ("candidate_id", "job_id", "client_id", "actor_id", "session_id"):
+            if str(UUID(claim[key])) != claim[key]:
+                raise ValueError("Invalid fixture binding.")
+        source = claim["fixture"]["source_snapshot"]
+        context = claim["fixture"]["context_snapshot"]
+        if source["id"] != claim["candidate_id"] or source["job_id"] != claim["job_id"]:
+            raise ValueError("Invalid fixture binding.")
+        if claim["kind"] == "hunt":
+            if (context["id"] != claim["job_id"] or context["client_id"] != claim["client_id"]
+                    or context["owner_id"] != claim["actor_id"] or context["status"] != "Active"):
+                raise ValueError("Invalid fixture binding.")
+        elif claim["kind"] == "apply":
+            if (context["application_id"] != claim["candidate_id"]
+                    or context["screening_revision"] != source["screening_revision"]):
+                raise ValueError("Invalid fixture binding.")
+        else:
+            raise ValueError("Invalid fixture binding.")
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("Invalid fixture binding.") from None
+
+
+def validate_mock_inventory(result, framework, source_texts):
+    """Check a local-only neutral inventory; exact citations remain private."""
+    slots = {item.name: index for index, item in enumerate(framework.competencies, 1)}
+    records = []
+    for competency in result.competencies:
+        for evidence in competency.evidence:
+            key = (evidence.source, evidence.question_id)
+            if key not in source_texts:
+                raise ValueError("Evidence source unavailable.")
+            records.append({"source": evidence.source, "competency_slot": slots[competency.competency_name],
+                            "question_id": evidence.question_id, "source_text": source_texts[key], "quote": evidence.quote})
+    if not records:
+        return
+    inventory, citations = build_local_evidence_inventory(records, fictional_unverified=True)
+    if len(inventory.evidence) != len(records) or len(citations) != len(records):
+        raise ValueError("Invalid local evidence inventory.")
+    for entry, record in zip(inventory.evidence, records):
+        if (entry.source != record["source"] or entry.competency_slot != record["competency_slot"]
+                or citations.get(entry.evidence_id) != {"source": record["source"],
+                    "question_id": record["question_id"], "quote": record["quote"]}):
+            raise ValueError("Invalid local evidence inventory.")
 
 
 def require_worker_runtime():
@@ -96,6 +144,7 @@ def build_fixture_result(claim, cv_text=None):
                    for i, excerpt in enumerate(source_excerpts(evidence), 1)}
         result = materialize_assessment(draft, catalog)
         validate_hunt_assessment(result, framework, evidence)
+        source_texts = {(EVIDENCE_SOURCE, None): evidence}
     elif claim["kind"] == "apply":
         context = fixture["context_snapshot"]
         source = fixture["source_snapshot"]
@@ -105,8 +154,12 @@ def build_fixture_result(claim, cv_text=None):
         catalog, _, _ = build_assessment_evidence_catalog(framework, questionnaire, answers, cv_text)
         result = materialize_assessment(draft, catalog)
         validate_assessment_sources(result, framework, questionnaire, answers, cv_text)
+        source_texts = {("screening", answer.question_id): answer.answer for answer in answers}
+        if cv_text is not None:
+            source_texts[("cv", None)] = cv_text
     else:
         raise ValueError("Invalid fictional fixture kind.")
+    validate_mock_inventory(result, framework, source_texts)
     scores = {item.competency_name: item.score for item in result.competencies}
     if result.model_dump(mode="json") != fixture["expected_result"]:
         raise ValueError("Fictional mock result does not match its registered fixture.")
@@ -124,6 +177,7 @@ def process_claim(claim):
     dispatched = False
     begin_attempted = False
     try:
+        validate_fixture_binding(claim)
         cv_bytes, cv_text = (None, None)
         if claim["kind"] == "apply":
             cv_bytes, cv_text = _download_fixture_cv(claim)

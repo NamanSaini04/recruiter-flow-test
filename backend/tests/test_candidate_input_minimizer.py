@@ -59,3 +59,25 @@ def test_duplicate_and_oversize_inputs_are_rejected():
     with pytest.raises(ValueError): build_local_evidence_inventory([RECORDS[0], RECORDS[0]])
     with pytest.raises(ValueError): build_local_evidence_inventory([])
     with pytest.raises(ValueError): build_local_evidence_inventory([RECORDS[0]] * 101)
+
+
+def test_unverified_source_requires_explicit_fictional_mode_and_keeps_label():
+    record = {**RECORDS[0], 'source': 'recruiter_submitted_unverified'}
+    with pytest.raises(ValueError): build_local_evidence_inventory([record])
+    with pytest.raises(ValueError): build_local_evidence_inventory([record], fictional_unverified='true')
+    inventory, citations = build_local_evidence_inventory([record], fictional_unverified=True)
+    assert inventory.evidence[0].source == 'recruiter_submitted_unverified'
+    assert citations['E001']['source'] == 'recruiter_submitted_unverified'
+    assert inventory.purpose == 'local_inventory_not_model_input'
+
+
+@pytest.mark.parametrize('extra', [
+    {'candidate_name': SENSITIVE}, {'email': 'alex@example.test'}, {'quote': SENSITIVE},
+    {'candidate_id': 'fictional-id'}, {'protected_characteristic': 'fictional'},
+])
+def test_inventory_rejects_unapproved_provider_like_fields(extra):
+    from pydantic import ValidationError
+    from backend.candidate_input_minimizer import EvidenceInventory
+    with pytest.raises(ValidationError):
+        EvidenceInventory.model_validate({'purpose':'local_inventory_not_model_input',
+            'evidence': ({'evidence_id':'E001','source':'cv','competency_slot':1, **extra},)})

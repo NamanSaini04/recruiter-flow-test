@@ -38,8 +38,8 @@ def enable_fictional_hunt(monkeypatch):
 def hunt_claim():
     return {"item_id": ITEM, "claim_token": CLAIM, "kind": "hunt", "candidate_id": CANDIDATE,
             "client_id": CLIENT, "job_id": JOB, "actor_id": OWNER, "session_id": SESSION,
-            "fixture": {"source_snapshot": {"id": CANDIDATE},
-                        "context_snapshot": {"competency_framework": FRAMEWORK, "competency_revision": 1},
+            "fixture": {"source_snapshot": {"id": CANDIDATE, "job_id": JOB},
+                        "context_snapshot": {"id": JOB, "client_id": CLIENT, "owner_id": OWNER, "status": "Active", "competency_framework": FRAMEWORK, "competency_revision": 1},
                         "mock_draft": DRAFT, "expected_result": RESULT, "evidence_text": TEXT}}
 
 
@@ -78,9 +78,9 @@ def test_fictional_apply_uses_screening_question_attribution():
     claim = hunt_claim()
     claim["kind"] = "apply"
     claim["fixture"] = {
-        "context_snapshot": {"competency_revision": 1, "competency_framework": FRAMEWORK, "screening_questionnaire": {"questions": [
+        "context_snapshot": {"application_id": CANDIDATE, "screening_revision": 1, "competency_revision": 1, "competency_framework": FRAMEWORK, "screening_questionnaire": {"questions": [
             {"competency_name": "Python", "question": "What did you build?", "evaluation_guidance": "Review evidence."}]}},
-        "source_snapshot": {"answers": [{"question_id": 1, "answer": TEXT}]},
+        "source_snapshot": {"id": CANDIDATE, "job_id": JOB, "screening_revision": 1, "answers": [{"question_id": 1, "answer": TEXT}]},
         "expected_result": APPLY_RESULT,
         "mock_draft": {"competencies": [{"competency_name": "Python", "score": 70,
             "evidence_ids": ["Q01_001"], "rationale": "Fictional evidence.", "missing_evidence": []}]}}
@@ -136,8 +136,8 @@ def test_worker_does_not_dispatch_when_hunt_disabled(monkeypatch):
 def test_apply_changed_cv_after_dispatch_is_never_saved(monkeypatch):
     claim = hunt_claim()
     claim["kind"] = "apply"
-    claim["fixture"] = {"source_snapshot": {"answers": [{"question_id": 1, "answer": TEXT}]},
-        "context_snapshot": {"competency_revision": 1, "competency_framework": FRAMEWORK, "screening_questionnaire": {"questions": [
+    claim["fixture"] = {"source_snapshot": {"id": CANDIDATE, "job_id": JOB, "screening_revision": 1, "answers": [{"question_id": 1, "answer": TEXT}]},
+        "context_snapshot": {"application_id": CANDIDATE, "screening_revision": 1, "competency_revision": 1, "competency_framework": FRAMEWORK, "screening_questionnaire": {"questions": [
             {"competency_name": "Python", "question": "What did you build?", "evaluation_guidance": "Review evidence."}]}},
         "expected_result": APPLY_RESULT,
         "mock_draft": {"competencies": [{"competency_name": "Python", "score": 70, "evidence_ids": ["Q01_001"],
@@ -249,3 +249,114 @@ def test_bulk_streaming_body_limit_handles_chunked_input(api, suffix, limit):
     asyncio.run(module.HuntSearchBodyLimitMiddleware(downstream)(scope, receive, send))
     assert not called
     assert sent[0]["status"] == 413
+
+@pytest.mark.parametrize('part,field,wrong', [
+    ('source_snapshot','id',str(uuid4())),
+    ('source_snapshot','job_id',str(uuid4())),
+    ('context_snapshot','id',str(uuid4())),
+    ('context_snapshot','client_id',str(uuid4())),
+    ('context_snapshot','owner_id',str(uuid4())),
+    ('context_snapshot','status','Draft'),
+])
+def test_hunt_mismatched_source_job_or_owner_never_dispatches(monkeypatch, part, field, wrong):
+    claim = hunt_claim()
+    claim['fixture'][part][field] = wrong
+    calls = []
+    monkeypatch.setattr(worker, 'rpc', lambda name, payload: calls.append((name,payload)) or True)
+    worker.process_claim(claim)
+    assert [name for name, _ in calls] == ['finish_bulk_assessment']
+    assert calls[0][1]['p_outcome'] == 'failed'
+
+
+def test_apply_source_and_context_are_bound_before_cv_read(monkeypatch):
+    claim = hunt_claim()
+    claim['kind'] = 'apply'
+    claim['fixture']['context_snapshot'] = {'application_id':str(uuid4()), 'screening_revision':1}
+    claim['fixture']['source_snapshot']['screening_revision'] = 1
+    download = Mock(side_effect=AssertionError('CV must not be read'))
+    monkeypatch.setattr(worker, '_download_fixture_cv', download)
+    rpc = Mock(return_value=True)
+    monkeypatch.setattr(worker, 'rpc', rpc)
+    worker.process_claim(claim)
+    download.assert_not_called()
+    assert rpc.call_args.args[0] == 'finish_bulk_assessment'
+
+
+def test_fictional_hunt_inventory_keeps_sensitive_text_only_in_local_citations(monkeypatch):
+    import json
+    claim = hunt_claim()
+    sensitive = 'Fictional Example, alex@example.test, age 42, built a fictional pipeline.'
+    claim['fixture']['evidence_text'] = sensitive
+    claim['fixture']['expected_result'] = deepcopy(RESULT)
+    claim['fixture']['expected_result']['competencies'][0]['evidence'][0]['quote'] = sensitive
+    captured = []
+    original = worker.build_local_evidence_inventory
+    def observe(records, **kwargs):
+        inventory, citations = original(records, **kwargs)
+        captured.append((inventory, citations))
+        return inventory, citations
+    monkeypatch.setattr(worker, 'build_local_evidence_inventory', observe)
+    result, _ = worker.build_fixture_result(claim)
+    inventory, citations = captured[0]
+    assert sensitive not in json.dumps(inventory.model_dump(mode='json'))
+    assert inventory.purpose == 'local_inventory_not_model_input'
+    assert inventory.evidence[0].source == 'recruiter_submitted_unverified'
+    assert citations['E001']['quote'] == sensitive
+    assert result.competencies[0].evidence[0].quote == sensitive
+
+
+def test_mock_inventory_rejects_invented_sources_and_unapproved_competencies():
+    claim = hunt_claim()
+    claim['fixture']['mock_draft'] = deepcopy(DRAFT)
+    claim['fixture']['mock_draft']['competencies'][0]['competency_name'] = 'Unapproved fictional competency'
+    with pytest.raises(ValueError): worker.build_fixture_result(claim)
+    claim = hunt_claim()
+    claim['fixture']['mock_draft'] = deepcopy(DRAFT)
+    claim['fixture']['mock_draft']['competencies'][0]['evidence_ids'] = ['SEARCH_001']
+    with pytest.raises(ValueError): worker.build_fixture_result(claim)
+
+
+def test_mock_screening_evidence_cannot_cross_approved_competency():
+    claim = hunt_claim()
+    claim['kind'] = 'apply'
+    claim['fixture'] = {
+        'source_snapshot': {'id':CANDIDATE,'job_id':JOB,'screening_revision':1,
+                            'answers':[{'question_id':1,'answer':'Fictional Python'},{'question_id':2,'answer':'Fictional SQL'}]},
+        'context_snapshot': {'application_id':CANDIDATE,'screening_revision':1,'competency_revision':1,
+            'competency_framework': {'competencies':[{'name':'Python','description':'Work','weight':50},{'name':'SQL','description':'Work','weight':50}]},
+            'screening_questionnaire': {'questions':[{'competency_name':'Python','question':'Python question','evaluation_guidance':'Review'},
+                                                     {'competency_name':'SQL','question':'SQL question','evaluation_guidance':'Review'}]}},
+        'mock_draft': {'competencies':[{'competency_name':'Python','score':70,'evidence_ids':['Q02_001'],'rationale':'Fictional','missing_evidence':[]},
+                                       {'competency_name':'SQL','score':None,'evidence_ids':[],'rationale':'Unavailable','missing_evidence':[]}]},
+        'expected_result': {}}
+    with pytest.raises(ValueError): worker.build_fixture_result(claim)
+
+
+def test_changed_reservation_cannot_finalize_or_unfence(monkeypatch):
+    claim = hunt_claim()
+    calls = []
+    def fake_rpc(name, payload):
+        calls.append(name)
+        if name == 'dispatch_bulk_assessment':
+            value = reservation(claim)
+            value['client_id'] = str(uuid4())
+            return value
+        raise AssertionError('Unexpected mutation after changed reservation')
+    monkeypatch.setattr(worker, 'rpc', fake_rpc)
+    worker.process_claim(claim)
+    assert calls == ['dispatch_bulk_assessment']
+
+
+def test_changed_private_citation_is_rejected_before_mock_dispatch(monkeypatch):
+    claim = hunt_claim()
+    original = worker.build_local_evidence_inventory
+    def tampered(records, **kwargs):
+        inventory, citations = original(records, **kwargs)
+        citations['E001']['quote'] = 'Invented fictional quote'
+        return inventory, citations
+    monkeypatch.setattr(worker, 'build_local_evidence_inventory', tampered)
+    calls = []
+    monkeypatch.setattr(worker, 'rpc', lambda name, payload: calls.append((name, payload)) or True)
+    worker.process_claim(claim)
+    assert [name for name, _ in calls] == ['finish_bulk_assessment']
+    assert calls[0][1]['p_outcome'] == 'failed'
