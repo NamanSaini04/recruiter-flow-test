@@ -380,3 +380,17 @@ test(
     assert.equal(fetch.mock.calls.length, 0);
   }
 );
+
+test('CV download accepts DOCX and rejects oversized streams', async () => {
+  const {downloadApplicationCV} = await api();
+  const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const mocked = fakeFetch(new Response('fictional Word bytes', {headers:{'Content-Type':type}}));
+  const blob = await downloadApplicationCV(CLIENT, JOB, APP, 'fake-token');
+  assert.equal(blob.type, type);
+  assert.equal(await blob.text(), 'fictional Word bytes');
+  mocked.mock.mockImplementation(async () => new Response('x', {headers:{'Content-Type':type,'Content-Length':'10485761'}}));
+  await assert.rejects(() => downloadApplicationCV(CLIENT, JOB, APP, 'fake-token'), /Invalid CV file size/);
+  const oversized = new ReadableStream({start(controller) { controller.enqueue(new Uint8Array(10*1024*1024+1)); controller.close(); }});
+  mocked.mock.mockImplementation(async () => new Response(oversized, {headers:{'Content-Type':type}}));
+  await assert.rejects(() => downloadApplicationCV(CLIENT, JOB, APP, 'fake-token'), /Invalid CV file size/);
+});

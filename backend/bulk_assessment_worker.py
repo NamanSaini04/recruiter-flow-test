@@ -17,6 +17,7 @@ from candidate_assessment_generator import (CandidateAssessmentDraft, build_asse
                                             materialize_assessment, source_excerpts)
 from candidate_assessment_result import validate_assessment_sources
 from candidate_cv import extract_candidate_cv_text
+from candidate_cv_format import MAX_CV_BYTES
 from candidate_input_minimizer import build_local_evidence_inventory
 from competency_framework import CompetencyFramework
 from hunt_assessment import EVIDENCE_SOURCE, normalize_hunt_evidence, validate_hunt_assessment
@@ -106,13 +107,14 @@ def _download_fixture_cv(claim):
     fixture = claim["fixture"]
     source = fixture["source_snapshot"]
     candidate_id = UUID(claim["candidate_id"])
+    path = source.get("cv_object_path")
     if (source["id"] != str(candidate_id) or source["job_id"] != claim["job_id"]
-            or source["cv_object_path"] != f"{candidate_id}/cv.pdf"
+            or path not in (f"{candidate_id}/cv.pdf", f"{candidate_id}/cv.docx")
             or type(source["cv_size_bytes"]) is not int
-            or not 1 <= source["cv_size_bytes"] <= 5242880):
+            or not 1 <= source["cv_size_bytes"] <= MAX_CV_BYTES):
         raise ValueError("Invalid fixture source.")
-    content = download_candidate_cv(require_worker_runtime(), candidate_service_headers(), candidate_id,
-                                    source["cv_size_bytes"])
+    args = (require_worker_runtime(), candidate_service_headers(), candidate_id, source["cv_size_bytes"])
+    content = download_candidate_cv(*args) if path.endswith(".pdf") else download_candidate_cv(*args, cv_format="docx")
     digest = fixture["cv_sha256"]
     if not isinstance(digest, str) or len(digest) != 64 or hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("Fictional fixture CV differs from registration.")

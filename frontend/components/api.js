@@ -67,17 +67,26 @@ export async function request(
       response.headers.get("content-type") || ""
     ).split(";")[0].trim().toLowerCase();
 
-    if (contentType !== "application/pdf") {
+    if (!["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"].includes(contentType)) {
       throw new Error("Invalid CV response.");
     }
-
-    const blob = await response.blob();
-
-    if (blob.size === 0 || blob.size > 5 * 1024 * 1024) {
-      throw new Error("Invalid CV file size.");
-    }
-
-    return blob;
+    const limit = 10 * 1024 * 1024, length = response.headers.get("content-length");
+    const cancel = () => { try { void response.body?.cancel().catch(() => {}); } catch {} };
+    if (length !== null && (!/^\d+$/.test(length) || Number(length) < 1 || Number(length) > limit)) { cancel(); throw new Error("Invalid CV file size."); }
+    if (!response.body?.getReader) throw new Error("CV cannot be safely read.");
+    const reader = response.body.getReader(), chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > limit) { void reader.cancel().catch(() => {}); throw new Error("Invalid CV file size."); }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    if (!total || (length !== null && total !== Number(length))) throw new Error("Invalid CV file size.");
+    return new Blob(chunks, {type: contentType});
   }
 
   if (response.ok && (responseType === "shortlist-pdf" || responseType === "xlsx")) {

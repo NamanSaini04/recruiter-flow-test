@@ -45,6 +45,7 @@ from candidate_applications import (
     parse_candidate_request,
     upload_and_save_candidate,
 )
+from candidate_cv_format import MAX_CV_BYTES, PDF_MIME, DOCX_MIME
 from screening_generator import (
     ScreeningGenerationInput,
     ScreeningGenerationError,
@@ -3603,7 +3604,7 @@ class CandidateApplicantResponse(BaseModel):
     cv_size_bytes: int = Field(
         strict=True,
         ge=1,
-        le=5242880,
+        le=MAX_CV_BYTES,
     )
 
     answers: list[CandidateAnswer] = Field(
@@ -3933,16 +3934,18 @@ def download_job_application_cv(
 
     record = records[0]
 
-    expected_path = f"{application_id}/cv.pdf"
+    paths = {f"{application_id}/cv.pdf": ("pdf", PDF_MIME), f"{application_id}/cv.docx": ("docx", DOCX_MIME)}
+    stored_path = record.get("cv_object_path")
+    cv_format = paths.get(stored_path) if isinstance(stored_path, str) else None
 
     size = record.get("cv_size_bytes")
 
     if (
         record.get("id") != str(application_id)
         or record.get("job_id") != str(job_id)
-        or record.get("cv_object_path") != expected_path
+        or cv_format is None
         or type(size) is not int
-        or not 1 <= size <= 5242880
+        or not 1 <= size <= MAX_CV_BYTES
     ):
         raise HTTPException(
             502,
@@ -3951,19 +3954,20 @@ def download_job_application_cv(
 
     headers = candidate_service_headers()
 
-    content = download_candidate_cv(
+    download_args = (
         BASE,
         headers,
         application_id,
         size,
     )
+    content = download_candidate_cv(*download_args) if cv_format[0] == "pdf" else download_candidate_cv(*download_args, cv_format="docx")
 
     return Response(
         content=content,
-        media_type="application/pdf",
+        media_type=cv_format[1],
         headers={
             "Content-Disposition": (
-                'attachment; filename="candidate-cv.pdf"'
+                f'attachment; filename="candidate-cv.{cv_format[0]}"'
             ),
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
@@ -4252,7 +4256,7 @@ class AssessmentSourceRecord(BaseModel):
     cv_size_bytes: int = Field(
         strict=True,
         ge=1,
-        le=5242880,
+        le=MAX_CV_BYTES,
     )
 
 def require_candidate_generation_privacy():
@@ -4531,8 +4535,7 @@ def _create_application_assessment_impl(client_id, job_id, application_id, respo
                     or source.job_id != job_id
                     or source.screening_revision
                     != context.screening_revision
-                    or source.cv_object_path
-                    != f"{application_id}/cv.pdf"
+                    or source.cv_object_path not in (f"{application_id}/cv.pdf", f"{application_id}/cv.docx")
             ):
                 raise ValueError("Invalid application metadata.")
 
@@ -4551,12 +4554,9 @@ def _create_application_assessment_impl(client_id, job_id, application_id, respo
 
         headers = candidate_service_headers()
 
-        pdf = download_candidate_cv(
-            BASE,
-            headers,
-            application_id,
-            source.cv_size_bytes,
-        )
+        download_args = (BASE, headers, application_id, source.cv_size_bytes)
+        pdf = (download_candidate_cv(*download_args) if source.cv_object_path.endswith(".pdf")
+               else download_candidate_cv(*download_args, cv_format="docx"))
 
         try:
 

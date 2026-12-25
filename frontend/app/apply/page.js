@@ -10,7 +10,7 @@ import styles from "./apply.module.css";
 import { validSalaryText } from "../../components/candidateTerms";
 import { normalizeLinkedIn, validContactText, validMobile } from "../../components/candidateContact";
 
-const MAX_CV_BYTES = 5 * 1024 * 1024;
+const MAX_CV_BYTES = 10 * 1024 * 1024;
 
 export default function ApplyPage() {
   const [token, setToken] = useState(null);
@@ -150,15 +150,15 @@ export default function ApplyPage() {
     if (
       !(cv instanceof File) ||
       cv.size === 0 ||
-      cv.type !== "application/pdf" ||
-      !cv.name.toLowerCase().endsWith(".pdf")
+      !((cv.type === "application/pdf" && cv.name.toLowerCase().endsWith(".pdf")) ||
+        (cv.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" && cv.name.toLowerCase().endsWith(".docx")))
     ) {
-      setSubmitError("Upload a valid PDF CV.");
+      setSubmitError("Upload a valid PDF or DOCX CV.");
       return;
     }
 
     if (cv.size > MAX_CV_BYTES) {
-      setSubmitError("Your CV must not exceed 5 MB.");
+      setSubmitError("Your CV must not exceed 10 MB.");
       return;
     }
 
@@ -330,18 +330,18 @@ export default function ApplyPage() {
 
               <h2>Upload your CV</h2>
 
-              <label htmlFor="cv">CV (PDF only)</label>
+              <label htmlFor="cv">CV (PDF or DOCX)</label>
 
               <input
                 id="cv"
                 name="cv"
                 type="file"
-                accept=".pdf,application/pdf"
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 aria-describedby="cv-size-help"
                 required
               />
 
-              <p id="cv-size-help">Maximum file size: 5 MB.</p>
+              <p id="cv-size-help">Maximum file size: 10 MB. DOCX files with passwords, macros, embedded objects or external links are not supported.</p>
 
               <h2>Screening questionnaire</h2>
               <p role="status">

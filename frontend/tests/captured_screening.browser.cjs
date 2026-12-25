@@ -39,6 +39,8 @@ async function main() {
     const req = route.request(), path = new URL(req.url()).pathname;
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "authorization,content-type" } });
     assert.equal(req.headers().authorization, "Bearer fictional-recruiter-token");
+    if (path === `/clients/${CLIENT}/jobs/${JOB}/applications/${APP}/cv`)
+      return route.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers: {"access-control-allow-origin": "*"}, body: "fictional DOCX response" });
     let data, status = 200;
     if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
     else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Fictional Engineer", location: "Fictional location", status: "Active",
@@ -76,6 +78,8 @@ async function main() {
     await card.getByText("Current salary: AED 0.00 (monthly)").waitFor();
     await card.getByText("Expected salary: AED 12500.50 (monthly)").waitFor();
     await card.getByText("Notice period: 0 days").waitFor();
+    const [download] = await Promise.all([page.waitForEvent("download"), card.getByRole("button", {name:"Download CV"}).click()]);
+    assert.equal(download.suggestedFilename(), "candidate-cv.docx");
     const details = card.locator("details").filter({ hasText: "View screening answers" });
     await details.locator("summary").click();
     await details.getByText("Captured original question?").waitFor();

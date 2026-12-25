@@ -25,14 +25,14 @@ from pydantic import (
 
 from starlette.datastructures import UploadFile
 from hunt_search import normalize_profile_url
+from candidate_cv_format import MAX_CV_BYTES, PDF_MIME, DOCX_MIME, validate_cv
 
 
 logger = logging.getLogger(__name__)
 
 CV_BUCKET = "talent-candidate-cvs"
 
-MAX_CV_BYTES = 5 * 1024 * 1024
-MAX_REQUEST_BYTES = 6 * 1024 * 1024
+MAX_REQUEST_BYTES = 11 * 1024 * 1024
 
 
 def optional_candidate_contact(value, kind):
@@ -297,14 +297,12 @@ async def parse_candidate_request(request: Request):
                     "CV upload is required.",
                 )
 
-            if (
-                not cv.filename
-                or not cv.filename.lower().endswith(".pdf")
-                or cv.content_type != "application/pdf"
-            ):
+            formats = {".pdf": ("pdf", PDF_MIME), ".docx": ("docx", DOCX_MIME)}
+            suffix = next((ext for ext in formats if cv.filename and cv.filename.lower().endswith(ext)), None)
+            if suffix is None or cv.content_type != formats[suffix][1]:
                 raise HTTPException(
                     415,
-                    "Upload a PDF CV.",
+                    "Upload a PDF or DOCX CV.",
                 )
 
             cv_bytes = await cv.read(MAX_CV_BYTES + 1)
@@ -312,17 +310,17 @@ async def parse_candidate_request(request: Request):
             if len(cv_bytes) > MAX_CV_BYTES:
                 raise HTTPException(
                     413,
-                    "CV must not exceed 5 MB.",
+                    "CV must not exceed 10 MB.",
                 )
 
-            if (
-                not cv_bytes.startswith(b"%PDF-")
-                or b"%%EOF" not in cv_bytes[-2048:]
-            ):
+            try:
+                from starlette.concurrency import run_in_threadpool
+                await run_in_threadpool(validate_cv, cv_bytes, formats[suffix][0])
+            except ValueError:
                 raise HTTPException(
                     422,
-                    "Invalid PDF CV.",
-                )
+                    "Invalid or unsupported CV.",
+                ) from None
     except MultipartParseError as exc:
         raise HTTPException(400, "Invalid multipart application upload.") from exc
 
@@ -333,6 +331,7 @@ def cleanup_uncommitted_cv(
     base: str,
     headers: dict,
     application_id: UUID,
+    cv_format: str = "pdf",
 ):
     url = (
         base
@@ -340,7 +339,7 @@ def cleanup_uncommitted_cv(
         + CV_BUCKET
         + "/"
         + str(application_id)
-        + "/cv.pdf"
+        + "/cv." + cv_format
     )
 
     try:
@@ -372,6 +371,11 @@ def upload_and_save_candidate(
     cv_bytes: bytes,
 ):
     application_id = uuid4()
+    cv_format = "pdf" if cv_bytes.startswith(b"%PDF-") else "docx"
+    try:
+        validate_cv(cv_bytes, cv_format)
+    except ValueError:
+        raise HTTPException(422, "Invalid or unsupported CV.") from None
 
     upload_url = (
         base
@@ -379,7 +383,7 @@ def upload_and_save_candidate(
         + CV_BUCKET
         + "/"
         + str(application_id)
-        + "/cv.pdf"
+        + "/cv." + cv_format
     )
 
     try:
@@ -388,7 +392,7 @@ def upload_and_save_candidate(
             upload_url,
             headers={
                 **headers,
-                "Content-Type": "application/pdf",
+                "Content-Type": PDF_MIME if cv_format == "pdf" else DOCX_MIME,
                 "x-upsert": "false",
             },
             content=cv_bytes,
@@ -420,7 +424,7 @@ def upload_and_save_candidate(
     try:
         saved = httpx.request(
             "POST",
-            base + "/rest/v1/rpc/save_candidate_application_contact",
+            base + "/rest/v1/rpc/save_candidate_application_contact_file",
             headers=headers,
             json={
                 "p_token": str(token),
@@ -444,6 +448,7 @@ def upload_and_save_candidate(
                 "p_current_location": submission.current_location,
                 "p_linkedin_url": submission.linkedin_url,
                 "p_work_status": submission.work_status,
+                "p_cv_format": cv_format,
             },
             timeout=15,
         )
@@ -475,7 +480,7 @@ def upload_and_save_candidate(
             cleanup_uncommitted_cv(
                 base,
                 headers,
-                application_id,
+                application_id, cv_format,
             )
 
             messages = {
@@ -517,7 +522,7 @@ def upload_and_save_candidate(
         cleanup_uncommitted_cv(
             base,
             headers,
-            application_id,
+            application_id, cv_format,
         )
 
     elif result is not True:
@@ -538,14 +543,17 @@ def download_candidate_cv(
     headers,
     application_id,
     expected_size,
+    cv_format="pdf",
 ):
+    if cv_format not in ("pdf", "docx"):
+        raise HTTPException(502, "Invalid CV metadata.")
     url = (
         base
         + "/storage/v1/object/authenticated/"
         + CV_BUCKET
         + "/"
         + str(application_id)
-        + "/cv.pdf"
+        + "/cv." + cv_format
     )
 
     content = bytearray()
@@ -584,12 +592,14 @@ def download_candidate_cv(
 
     if (
         len(content) != expected_size
-        or not content.startswith(b"%PDF-")
-        or b"%%EOF" not in content[-2048:]
     ):
         raise HTTPException(
             502,
             "Stored CV could not be verified.",
         )
 
+    try:
+        validate_cv(bytes(content), cv_format)
+    except ValueError:
+        raise HTTPException(502, "Stored CV could not be verified.") from None
     return bytes(content)

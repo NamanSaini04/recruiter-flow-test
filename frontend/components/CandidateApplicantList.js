@@ -155,7 +155,7 @@ export function CandidateApplicantList({
       const anchor = document.createElement("a");
 
       anchor.href = url;
-      anchor.download = "candidate-cv.pdf";
+      anchor.download = blob.type === "application/pdf" ? "candidate-cv.pdf" : "candidate-cv.docx";
 
       document.body.appendChild(anchor);
       anchor.click();

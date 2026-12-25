@@ -41,7 +41,7 @@ def submission(cloud_app, monkeypatch):
         if "/storage/v1/object/" in url:
             assert method == "POST"
             return httpx.Response(200, json={"Key": "test"})
-        assert url.endswith("/rest/v1/rpc/save_candidate_application_contact")
+        assert url.endswith("/rest/v1/rpc/save_candidate_application_contact_file")
         if mode["timeout"]:
             raise httpx.ReadTimeout("Simulated uncertain save")
         if mode["status"] != 200:
@@ -176,7 +176,7 @@ def test_invalid_submission_never_uploads(submission, changes, file, status):
 
 
 def test_oversized_cv_never_uploads(submission):
-    too_large = b"%PDF-" + b"x" * (5 * 1024 * 1024) + b"%%EOF"
+    too_large = b"%PDF-" + b"x" * (10 * 1024 * 1024) + b"%%EOF"
     result = post_application(
         submission, file=("cv.pdf", too_large, "application/pdf")
     )
@@ -390,4 +390,94 @@ def test_wrong_cv_path_never_downloaded(recruiter):
 
 def test_corrupted_stored_cv_rejected(recruiter):
     recruiter.state["document"] = b"x" * len(PDF)
+    assert recruiter.client.get(CV).status_code == 502
+
+
+def fictional_docx():
+    from io import BytesIO
+    from docx import Document
+    document = Document()
+    document.add_paragraph('Fictional candidate built a data pipeline.')
+    result = BytesIO()
+    document.save(result)
+    return result.getvalue()
+
+
+def test_docx_upload_and_duplicate_cleanup_use_matching_private_path(submission):
+    docx = fictional_docx()
+    result = post_application(submission, file=('fictional.docx', docx, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'))
+    assert result.status_code == 202, result.text
+    upload, save = submission.calls
+    assert upload[1].endswith('/cv.docx')
+    assert upload[2]['headers']['Content-Type'] == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    assert save[2]['json']['p_cv_format'] == 'docx'
+    submission.calls.clear()
+    submission.mode['result'] = False
+    assert post_application(submission, file=('fictional.docx', docx, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')).status_code == 202
+    assert submission.calls[-1][0] == 'DELETE' and submission.calls[-1][1].endswith('/cv.docx')
+
+
+def test_pdf_over_previous_limit_is_accepted(submission):
+    pdf = b'%PDF-1.4\n' + b' ' * (5 * 1024 * 1024) + b'\n%%EOF'
+    result = post_application(submission, file=('fictional.pdf', pdf, 'application/pdf'))
+    assert result.status_code == 202
+    assert submission.calls[-1][2]['json']['p_cv_format'] == 'pdf'
+
+
+@pytest.mark.parametrize('file', [
+    ('fictional.docx', b'PK\x03\x04not a word document', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+    ('fictional.doc', b'not a word document', 'application/msword'),
+    ('fictional.docx', PDF, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+    ('fictional.pdf', PDF, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+])
+def test_spoofed_or_unsupported_cv_is_rejected_before_storage(submission, file):
+    assert post_application(submission, file=file).status_code in (415, 422)
+    assert submission.calls == []
+
+
+def test_owner_downloads_docx_as_attachment(recruiter):
+    docx = fictional_docx()
+    recruiter.state['metadata']['cv_object_path'] = APP + '/cv.docx'
+    recruiter.state['metadata']['cv_size_bytes'] = len(docx)
+    recruiter.state['document'] = docx
+    response = recruiter.client.get(CV)
+    assert response.status_code == 200
+    assert response.content == docx
+    assert response.headers['content-type'] == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    assert response.headers['content-disposition'] == 'attachment; filename="candidate-cv.docx"'
+    assert response.headers['x-content-type-options'] == 'nosniff'
+    assert recruiter.downloads[-1][1].endswith('/cv.docx')
+
+
+def test_exact_ten_megabyte_pdf_is_accepted(submission):
+    pdf = b'%PDF-1.4\n' + b' ' * (10 * 1024 * 1024 - len(b'%PDF-1.4\n') - len(b'\n%%EOF')) + b'\n%%EOF'
+    assert len(pdf) == 10 * 1024 * 1024
+    assert post_application(submission, file=('fictional.pdf', pdf, 'application/pdf')).status_code == 202
+
+
+def test_docx_over_previous_limit_is_accepted(submission):
+    from io import BytesIO
+    from zipfile import ZIP_STORED, ZipFile
+    docx = BytesIO(fictional_docx())
+    with ZipFile(docx, 'a', compression=ZIP_STORED) as archive:
+        archive.writestr('word/media/fictional.png', b'x' * (6 * 1024 * 1024))
+    data = docx.getvalue()
+    assert 5 * 1024 * 1024 < len(data) <= 10 * 1024 * 1024
+    assert post_application(submission, file=('fictional.docx', data, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')).status_code == 202
+
+
+def test_other_recruiter_cannot_read_docx(recruiter):
+    docx = fictional_docx()
+    recruiter.state['metadata']['cv_object_path'] = APP + '/cv.docx'
+    recruiter.state['metadata']['cv_size_bytes'] = len(docx)
+    recruiter.state['document'] = docx
+    recruiter.state['owner'] = OTHER
+    assert recruiter.client.get(CV).status_code == 404
+    assert recruiter.downloads == []
+
+
+def test_corrupt_stored_docx_never_downloaded_to_recruiter(recruiter):
+    recruiter.state['metadata']['cv_object_path'] = APP + '/cv.docx'
+    recruiter.state['document'] = b'PK\x03\x04fictional corrupted data'
+    recruiter.state['metadata']['cv_size_bytes'] = len(recruiter.state['document'])
     assert recruiter.client.get(CV).status_code == 502

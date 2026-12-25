@@ -105,3 +105,11 @@ def test_parser_error_does_not_expose_details(monkeypatch):
 def test_reject_non_bytes():
     with pytest.raises(ValueError):
         candidate_cv.extract_candidate_cv_text("Not bytes")
+
+def test_docx_cv_uses_bounded_parser():
+    from docx import Document
+    result = BytesIO()
+    document = Document()
+    document.add_paragraph('Fictional data pipeline experience.')
+    document.save(result)
+    assert candidate_cv.extract_candidate_cv_text(result.getvalue()) == {'status':'available', 'text':'Fictional data pipeline experience.'}
