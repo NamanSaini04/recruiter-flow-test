@@ -19,6 +19,7 @@ export default function ApplyPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
+  const [answerProgress, setAnswerProgress] = useState({});
 
   const inFlight = useRef(false);
   const confirmationHeading = useRef(null);
@@ -259,6 +260,9 @@ export default function ApplyPage() {
               <p id="cv-size-help">Maximum file size: 5 MB.</p>
 
               <h2>Screening questionnaire</h2>
+              <p role="status">
+                {Object.values(answerProgress).filter((answer) => answer.filled).length} of {job.questions.length} {job.questions.length === 1 ? "question" : "questions"} answered.
+              </p>
 
               {job.questions.map((item, index) => (
                 <div
@@ -276,8 +280,19 @@ export default function ApplyPage() {
                     name={`answer_${item.question_id}`}
                     rows={5}
                     maxLength={3000}
+                    aria-describedby={`answer_help_${item.question_id}`}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setAnswerProgress((current) => ({
+                        ...current,
+                        [item.question_id]: { length: value.length, filled: Boolean(value.trim()) },
+                      }));
+                    }}
                     required
                   />
+                  <p id={`answer_help_${item.question_id}`}>
+                    {answerProgress[item.question_id]?.length || 0} / 3000 characters
+                  </p>
                 </div>
               ))}
 

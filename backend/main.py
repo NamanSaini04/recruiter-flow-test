@@ -86,6 +86,7 @@ from candidate_applications import (
 )
 from candidate_assessment import calculate_framework_score
 from hunt_search import HuntSearchInput, HuntProviderError, normalize_profile_url, search_profiles, valid_source_title
+from hunt_import import HuntImportError, MAX_FILE_BYTES as HUNT_IMPORT_FILE_BYTES, preview_hunt_import, isolated_import_enabled
 from hunt_assessment import (EVIDENCE_SOURCE, normalize_hunt_evidence,
                              validate_hunt_assessment, generate_hunt_assessment)
 
@@ -221,6 +222,8 @@ class HuntSearchBodyLimitMiddleware:
         is_search = (is_post
                      and len(parts) == 7 and parts[1] == "clients" and parts[3] == "jobs"
                      and parts[5:] == ["hunt", "search"])
+        is_hunt_import_commit = (is_post and len(parts) == 8 and parts[1:2] == ["clients"]
+                                 and parts[3:4] == ["jobs"] and parts[5:] == ["hunt", "import", "commit"])
         is_hunt_assessment = (is_post and len(parts) == 9 and parts[1] == "clients" and parts[3] == "jobs"
                               and parts[5:7] == ["hunt", "candidates"] and parts[8] == "assessment")
         is_apply_assessment = (is_post and len(parts) == 9 and parts[1] == "clients" and parts[3] == "jobs"
@@ -249,10 +252,10 @@ class HuntSearchBodyLimitMiddleware:
         is_module9_access = is_post and parts[1:3] == ["module9", "access"]
         is_module9_stage = is_post and parts[1:3] == ["module9", "stage-settings"]
         is_module9_interviewer = is_post and parts[1:3] == ["module9", "interviewer"]
-        if not (is_search or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer or is_score_preview):
+        if not (is_search or is_hunt_import_commit or is_hunt_assessment or is_apply_assessment or is_shortlist_draft or is_shortlist_release or is_reviewed_release or is_shortlist_review or is_bulk_create or is_bulk_cancel or is_psychometric or is_interview or is_manager or is_module9_access or is_module9_stage or is_module9_interviewer or is_score_preview):
             await self.app(scope, receive, send)
             return
-        max_bytes = 4096 if is_module9_stage or is_score_preview else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
+        max_bytes = 4096 if is_module9_stage or is_score_preview else 131072 if is_interview or is_reviewed_release else 65536 if is_hunt_import_commit or is_hunt_assessment or is_shortlist_draft or is_bulk_create or is_psychometric or is_manager or is_module9_interviewer else self.MAX_BYTES
         chunks = []
         size = 0
         while True:
@@ -5928,6 +5931,35 @@ class HuntSelection(BaseModel):
         return self
 
 
+class HuntImportInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    items: list[HuntSelection] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def unique_profiles(self):
+        if (len({item.source_url for item in self.items}) != len(self.items)
+                or any(item.source_title[0] in "=+-@" for item in self.items)):
+            raise ValueError("Invalid or duplicate profiles.")
+        return self
+
+
+class HuntImportReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    created: StrictInt = Field(ge=0, le=50)
+    duplicates: StrictInt = Field(ge=0, le=50)
+
+
+class HuntImportHistoryEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    actor_id: UUID
+    created_count: StrictInt = Field(ge=0, le=50)
+    duplicate_count: StrictInt = Field(ge=0, le=50)
+    created_at: AwareDatetime
+
+
 class HuntStageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_stage: HuntStage
@@ -6131,6 +6163,68 @@ def hunt_save(client_id: UUID, job_id: UUID, data: HuntSelection, response: Resp
         raise HTTPException(502, "Candidate save could not be confirmed.") from None
     response.headers["Cache-Control"] = "no-store"
     return {"candidate": candidate, "created": raw["created"]}
+
+
+def require_hunt_import(client_id, job_id, user):
+    if LOCAL or not isolated_import_enabled(BASE, ORIGIN):
+        raise HTTPException(503, "Candidate import is unavailable.")
+    return require_hunt_job(client_id, job_id, user)
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/import/preview")
+async def hunt_import_preview(client_id: UUID, job_id: UUID, request: Request, response: Response,
+                              kind: Literal["csv", "xlsx"], user=Depends(identity)):
+    token = await run_in_threadpool(require_hunt_import, client_id, job_id, user)
+    # Check the database gate and recruiter/job authorization before reading a file.
+    access = await run_in_threadpool(cloud, "POST", "/rest/v1/rpc/list_hunt_import_history", token,
+                                     json={"p_client_id": str(client_id), "p_job_id": str(job_id)})
+    if not isinstance(access, dict) or not isinstance(access.get("events"), list):
+        raise HTTPException(502, "Candidate import is unavailable.")
+    if request.headers.get("content-type", "").lower().strip() != "application/octet-stream":
+        raise HTTPException(415, "Send a CSV or XLSX file as binary data.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > HUNT_IMPORT_FILE_BYTES:
+            raise HTTPException(413, "Import file is too large.")
+        body.extend(chunk)
+    try:
+        items = await run_in_threadpool(preview_hunt_import, bytes(body), kind)
+    except HuntImportError as exc:
+        raise HTTPException(422, str(exc)) from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": items}
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/hunt/import/commit")
+def hunt_import_commit(client_id: UUID, job_id: UUID, data: HuntImportInput, response: Response, user=Depends(identity)):
+    token = require_hunt_import(client_id, job_id, user)
+    raw = cloud("POST", "/rest/v1/rpc/import_hunt_candidates", token, json={
+        "p_client_id": str(client_id), "p_job_id": str(job_id), "p_request_id": str(data.request_id),
+        "p_items": [item.model_dump() for item in data.items]})
+    try:
+        receipt = HuntImportReceipt.model_validate(raw)
+        if receipt.request_id != data.request_id or receipt.created + receipt.duplicates != len(data.items):
+            raise ValueError("Invalid import receipt.")
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Import could not be confirmed; retry the same request.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return receipt
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/hunt/import/history")
+def hunt_import_history(client_id: UUID, job_id: UUID, response: Response, user=Depends(identity)):
+    token = require_hunt_import(client_id, job_id, user)
+    raw = cloud("POST", "/rest/v1/rpc/list_hunt_import_history", token, json={"p_client_id": str(client_id), "p_job_id": str(job_id)})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"events"} or not isinstance(raw["events"], list) or len(raw["events"]) > 25:
+            raise ValueError("Invalid import history.")
+        events = [HuntImportHistoryEvent.model_validate(event) for event in raw["events"]]
+        if any(str(event.actor_id) != str(user[0]) or not 1 <= event.created_count + event.duplicate_count <= 50 for event in events):
+            raise ValueError("Invalid import history.")
+    except (ValidationError, ValueError):
+        raise HTTPException(502, "Import history unavailable.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"events": events}
 
 
 @app.get("/clients/{client_id}/jobs/{job_id}/hunt/candidates/{candidate_id}/history")

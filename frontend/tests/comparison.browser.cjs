@@ -27,6 +27,8 @@ const huntAssessment = { assessment_id: HID, candidate_id: HUNT, job_id: JOB, co
   { competency_name: "Python", score: 0, rationale: "Fictional supplied evidence", evidence: [{ source: "recruiter_submitted_unverified", question_id: null, quote: huntEvidence }], missing_evidence: [] },
   { competency_name: "Design", score: null, rationale: "No supplied design evidence", evidence: [], missing_evidence: ["Additional design evidence needed"] },
 ] } };
+const huntOverlay = { ...huntAssessment, competency_framework: radarFramework, overall_score: 31, coverage: 100, assessment_result: { competencies: radarFramework.competencies.map((c, index) => ({ competency_name: c.name, score: [0, 60, 40][index], rationale: "Fictional example", evidence: [{source:"recruiter_submitted_unverified",question_id:null,quote:huntEvidence}], missing_evidence: [] })) } };
+const huntOverlayMissing = { ...huntOverlay, overall_score: null, coverage: 75, assessment_result: { competencies: huntOverlay.assessment_result.competencies.map((c, i) => i === 2 ? {...c, score:null, evidence:[], missing_evidence:["No delivery evidence"]} : c) } };
 
 async function main() {
   const url = new URL(process.env.TEST_URL || "http://127.0.0.1:13000");
@@ -66,7 +68,7 @@ async function main() {
         if (["disabled-denial", "scope-denial"].includes(mode)) { status = 403; data = { detail: "Denied" }; }
         else {
           data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false };
-          if (mode === "radar") { data.adjusted_overall_score = 61; data.adjusted_coverage = 100; }
+          if (mode === "radar" || mode.startsWith("overlay")) { data.adjusted_overall_score = 61; data.adjusted_coverage = 100; }
           if (mode === "radar-no-override") { data.adjusted_overall_score = 63; data.adjusted_coverage = 100; data.overrides = []; data.events = []; }
           if (mode === "radar-missing") { data.adjusted_coverage = 75; }
           if (mode === "radar-filled") {
@@ -82,13 +84,20 @@ async function main() {
           }
         } }
     } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
-      const id = path.split("/").at(-2); data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: null, adjusted_overall_score: null, adjusted_coverage: null, overrides: [], events: [], has_more: false };
-    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: ["radar", "radar-no-override"].includes(mode) ? radarAssessment : mode.startsWith("radar-") ? radarIncomplete : applyAssessment };
-    else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/assessment`)) data = { assessment: null };
-    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: mode.startsWith("radar") ? radarFramework : framework };
+      const id = path.split("/").at(-2), assessmentId = mode === "overlay-four" && [APP2, APP3].includes(id) ? (id === APP2 ? "10000000-0000-4000-8000-000000000020" : "10000000-0000-4000-8000-000000000021") : null;
+      data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: assessmentId, adjusted_overall_score: assessmentId ? 63 : null, adjusted_coverage: assessmentId ? 100 : null, overrides: [], events: [], has_more: false };
+    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: (["radar", "radar-no-override"].includes(mode) || mode.startsWith("overlay")) ? radarAssessment : mode.startsWith("radar-") ? radarIncomplete : applyAssessment };
+    else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/assessment`)) {
+      const id = path.split("/").at(-2), assessmentId = mode === "overlay-four" && [APP2, APP3].includes(id) ? (id === APP2 ? "10000000-0000-4000-8000-000000000020" : "10000000-0000-4000-8000-000000000021") : null;
+      data = { assessment: assessmentId ? {...radarAssessment, application_id:id, assessment_id:assessmentId} : null };
+    }
+    else if ([APP2, APP3].some(id => path === root + `/applications/${id}/assessment-context`) && mode === "overlay-four") {
+      const id = path.split("/").at(-2); data = { application_id:id, job_id:JOB, competency_revision:1, screening_revision:1, competency_framework:radarFramework };
+    }
+    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: (mode.startsWith("radar") || mode.startsWith("overlay")) ? radarFramework : framework };
     else if (path === root + `/hunt/candidates/${HUNT}/assessment`) {
       if (mode === "held") { status = 403; data = { detail: "Denied" }; }
-      else data = { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
+      else data = mode.startsWith("overlay") ? { assessment: mode === "overlay-missing" ? huntOverlayMissing : huntOverlay, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: mode === "overlay-missing" ? null : 31, adjusted_coverage: mode === "overlay-missing" ? 75 : 100 } : { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
     } else { status = 404; data = {}; }
     return route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(data) }).catch(() => {});
   });
@@ -161,6 +170,29 @@ async function main() {
     const huntRadar = visualizations.getByRole("region", { name: "Competency visualization for Unverified profile title" });
     await huntRadar.getByText("At least three captured competencies are needed for a radar chart.").waitFor();
     assert.equal(await huntRadar.locator(".radar-original").count(), 0);
+    const overlay = visualizations.getByRole("region", { name: "Combined competency radar" });
+    await overlay.getByText("Combined chart unavailable:", {exact:false}).waitFor();
+    assert.equal(await overlay.locator(".overlay-polygon").count(), 0);
+    mode = "overlay";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await overlay.getByRole("table", {name:"Captured original AI scores for the shared framework"}).waitFor();
+    assert.equal(await overlay.locator(".overlay-polygon").count(), 2);
+    await overlay.getByText("No saved assessment for:", {exact:false}).waitFor();
+    await overlay.getByRole("row", {name:/1\. Python \(40%\).*80 \/ 100.*0 \/ 100/}).waitFor();
+    await overlay.getByLabel("Effective scores (original unless manually overridden)").check();
+    await overlay.getByRole("row", {name:/1\. Python \(40%\).*75 \/ 100 \(manual override\).*0 \/ 100 \(no override\)/}).waitFor();
+    mode = "overlay-four";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await overlay.getByRole("table", {name:"Captured original AI scores for the shared framework"}).waitFor();
+    assert.equal(await overlay.locator(".overlay-polygon").count(), 4);
+    assert.equal(await overlay.getByRole("columnheader").count(), 5);
+    await page.setViewportSize({width:320, height:720});
+    assert.equal(await visualizations.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    await page.setViewportSize({width:1280, height:720});
+    mode = "overlay-missing";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await overlay.getByText("At least two candidates need complete scores for this chart.").waitFor();
+    assert.equal(await overlay.locator(".overlay-polygon").count(), 0);
     mode = "radar-missing";
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     await radar.getByText("Original AI chart unavailable: at least one score is missing.").waitFor();

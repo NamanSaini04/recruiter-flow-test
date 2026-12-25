@@ -4,6 +4,7 @@ import { AssessmentScorecard } from "./AssessmentScorecard";
 import { HuntAssessment } from "./HuntAssessment";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
+import { HuntImport } from "./HuntImport";
 import { HUNT_TRANSITIONS, searchHunt, listHunt, saveHunt, changeHuntStage, linkHuntApplication, getHuntHistory, getJobApplications } from "./api";
 
 const EMPTY_FILTERS = { job_title: "", location: "", target_companies: "", keywords: "", relevant_experience: "", limit: 10 };
@@ -96,6 +97,10 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
   return <section id={`hunt-${job.id}`} aria-label="HUNT candidates" style={{ marginTop: 32 }}>
     <h3>HUNT: source candidates</h3>
     <p>Search public professional profiles using job-related terms. Search terms are sent to Serper; do not enter personal or confidential information. Filters are search terms, not verified employment or experience. Titles are unverified search results; source information is not automatically assessment evidence. Recruiters make decisions.</p>
+    <HuntImport job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={reason => {
+      if (reason === "unavailable") { sequence.current++; lock.current = false; setBusy(""); setSaved(null); setResults(null); onShortlistAccessDenied?.("unavailable"); }
+      else clearAccess();
+    }} onImported={() => { void load(0); }} />
     <form onSubmit={search}>
       {[["job_title", "Job title"], ["location", "Location"], ["target_companies", "Target companies (comma-separated)"], ["keywords", "Keywords"], ["relevant_experience", "Relevant experience"]].map(([key, label]) =>
         <label key={key} style={{ display: "block", marginBottom: 8 }}>{label}<input value={filters[key]} maxLength={key === "target_companies" || key === "keywords" ? 160 : 120} disabled={Boolean(busy) || disabled} onChange={e => setFilters({ ...filters, [key]: e.target.value })} /></label>)}

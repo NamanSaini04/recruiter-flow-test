@@ -39,6 +39,13 @@ test("selection handles duplicates and checks job isolation", async () => {
   await assert.rejects(listHunt(CLIENT, JOB, "token"), /Invalid candidate response/);
 });
 
+test("saved HUNT titles use Unicode code point limits consistently with the backend", async () => {
+  const fetch = mock.method(globalThis, "fetch", async () => json({candidates:[{...candidate, source_title:"🛠".repeat(200)}],has_more:false}));
+  assert.equal((await listHunt(CLIENT, JOB, "token")).candidates.length, 1);
+  fetch.mock.mockImplementation(async () => json({candidates:[{...candidate, source_title:"🛠".repeat(201)}],has_more:false}));
+  await assert.rejects(listHunt(CLIENT, JOB, "token"), /Invalid candidate response/);
+});
+
 test("stage and explicit application link carry concurrency controls", async () => {
   const fetch = mock.method(globalThis, "fetch", async () => json({ stage: "Under Review", event_id: 1 }));
   await changeHuntStage(CLIENT, JOB, CANDIDATE, "token", "Hunted", "Under Review", " Reviewed ");

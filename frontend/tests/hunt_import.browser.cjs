@@ -1,0 +1,70 @@
+// Fictional browser workflow. All API requests are intercepted; no real service.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const CLIENT = "10000000-0000-4000-8000-000000000001", JOB = "10000000-0000-4000-8000-000000000002", OWNER = "10000000-0000-4000-8000-000000000004";
+const root = `/clients/${CLIENT}/jobs/${JOB}/hunt`, rows = Array.from({length:50}, (_, i) => ({source_url:`https://www.linkedin.com/in/fictional-${i}/`, source_title:`Fictional ${i}`}));
+
+async function main() {
+  const base = new URL(process.env.TEST_URL || "http://127.0.0.1:13000");
+  if (base.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(base.hostname) || base.username || base.password) throw new Error("Local frontend required.");
+  const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH || "/usr/bin/chromium", args:["--no-sandbox"]});
+  const page = await browser.newPage({viewport:{width:320, height:720}}); page.setDefaultTimeout(10000);
+  let savedRequest, attempts = 0, deny = false;
+  await page.route("**/*", route => {
+    const req = route.request();
+    return new URL(req.url()).origin === base.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort();
+  });
+  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//, async route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (req.method() === "OPTIONS") return route.fulfill({status:204, headers:{"access-control-allow-origin":"*", "access-control-allow-methods":"GET,POST,OPTIONS", "access-control-allow-headers":"authorization,content-type"}});
+    assert.equal(req.headers().authorization, "Bearer fictional-recruiter-token");
+    let data, status = 200;
+    if (path === "/clients") data = [{id:CLIENT,name:"Fictional Studio"}];
+    else if (path === `/clients/${CLIENT}/jobs`) data = [{id:JOB,client_id:CLIENT,owner_id:OWNER,title:"Fictional Engineer",location:"Dubai",status:"Active",competency_framework:{competencies:[{name:"Python",description:"Programming",weight:100}]},competency_revision:1,competency_approved_at:"2026-12-23T10:00:00Z",competency_approved_by:OWNER,screening_questionnaire:{questions:[{competency_name:"Python",question:"Describe a project.",evaluation_guidance:"Look for examples."}]},screening_revision:1,screening_competency_revision:1,screening_approved_at:"2026-12-23T10:00:00Z",screening_approved_by:OWNER}];
+    else if (path.endsWith("/application-link")) { status = 404; data = {}; }
+    else if (path === root + "/import/preview") {
+      assert.equal(req.headers()["content-type"], "application/octet-stream");
+      if (deny) { status = 403; data = {detail:"Denied"}; } else data = {items:rows};
+    } else if (path === root + "/import/commit") {
+      const body = req.postDataJSON(); assert.equal(body.items.length, 49);
+      if (!savedRequest) savedRequest = body; else assert.deepEqual(body, savedRequest);
+      if (++attempts === 1) return route.abort("failed");
+      if (attempts === 2) return route.fulfill({status:503,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"Unavailable"})});
+      data = {request_id:body.request_id, created:48, duplicates:1};
+    } else if (path === root + "/import/history") data = {events:[{request_id:savedRequest.request_id,actor_id:OWNER,created_count:48,duplicate_count:1,created_at:"2026-12-25T00:00:00Z"}]};
+    else if (path === root + "/candidates") data = {candidates:[],has_more:false};
+    else {status = 404; data = {};}
+    return route.fulfill({status,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify(data)});
+  });
+  try {
+    await page.goto(base.href, {waitUntil:"domcontentloaded"});
+    await page.evaluate(() => sessionStorage.setItem("session", "fictional-recruiter-token"));
+    await page.goto(new URL("/workspace", base).href, {waitUntil:"domcontentloaded"});
+    await page.getByText("View requisition details").click();
+    const panel = page.getByRole("region", {name:"Import HUNT candidates"});
+    await panel.getByText("Import HUNT candidates (isolated development)").waitFor();
+    await panel.getByLabel("Candidate file").setInputFiles({name:"fictional.csv",mimeType:"text/csv",buffer:Buffer.from("source_url,source_title\nfictional,fictional")});
+    await panel.getByRole("button", {name:"Preview candidates"}).click();
+    await panel.getByRole("heading", {name:"Review profiles"}).waitFor();
+    assert.equal(await panel.locator('input[type="checkbox"]').count(), 50);
+    await panel.getByLabel("Fictional 49", {exact:true}).uncheck();
+    await panel.getByRole("button", {name:"Import selected profiles"}).click();
+    await panel.getByRole("alert").getByText("Import outcome could not be confirmed.", {exact:false}).waitFor();
+    assert.equal(await panel.getByLabel("Candidate file").isDisabled(), true);
+    await panel.getByRole("button", {name:"Retry same import"}).click();
+    await panel.getByRole("alert").getByText("Import outcome could not be confirmed.", {exact:false}).waitFor();
+    await panel.getByRole("button", {name:"Retry same import"}).click();
+    await panel.getByText("Import completed: 48 saved, 1 already present in this job.").waitFor();
+    assert.equal(attempts, 3);
+    await panel.getByRole("button", {name:"Load import audit history"}).click();
+    await panel.getByText(savedRequest.request_id, {exact:false}).waitFor();
+    deny = true;
+    await panel.getByLabel("Candidate file").setInputFiles({name:"fictional.xlsx",mimeType:"application/octet-stream",buffer:Buffer.from("fictional")});
+    await panel.getByRole("button", {name:"Preview candidates"}).click();
+    await page.getByRole("alert").filter({hasText:"Candidate access is unavailable"}).first().waitFor();
+    assert.equal(await panel.getByRole("heading", {name:"Review profiles"}).count(), 0);
+    assert.equal(await panel.getByRole("heading", {name:"Import audit history"}).count(), 0);
+    console.log("PASS: fictional 50-row preview, selection, retry, audit and denial");
+  } finally { await browser.close(); }
+}
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 import sys
 from shutil import copytree
+from uuid import uuid4
 
 import pytest
 from pypdf import PdfReader
@@ -39,6 +40,22 @@ def test_branded_pdf_keeps_page_limit_for_long_captured_notes(monkeypatch):
     with pytest.raises(ExportError) as error:
         export_pdf(Release.model_validate(data))
     assert error.value.status == 413
+
+
+def test_pdf_candidate_sections_keep_snapshot_values_and_missing_assessment():
+    data = deepcopy(RELEASE)
+    data["items"].append({"kind": "hunt", "id": str(uuid4()), "note": "Fictional note",
+                          "label": "Unverified fictional title", "assessment": None})
+    snapshot = Release.model_validate(data)
+    captured = snapshot.model_dump(mode="json")
+    pages = PdfReader(BytesIO(export_pdf(snapshot))).pages
+    text = "\n".join(page.extract_text() for page in pages)
+    for expected in ("Candidate source: APPLY", "Candidate source: HUNT (title unverified)",
+                     "Competency: Python", "Original AI score: 80", "Competency: SQL",
+                     "Original AI score: Not available", "Recruiter-adjusted score: 70",
+                     "Assessment: No saved assessment. Scores and evidence unavailable."):
+        assert expected in text
+    assert snapshot.model_dump(mode="json") == captured
 
 
 def test_pdf_includes_unaltered_approved_logo_asset_on_every_page():

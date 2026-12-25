@@ -12,18 +12,22 @@ export async function request(
     body,
     method,
     formData,
+    rawFile,
     responseType = "json",
     signal,
     referrerPolicy,
   } = {}
 ) {
-  if (body !== undefined && formData !== undefined) {
-    throw new Error("Provide either body or formData, not both.");
+  if ([body, formData, rawFile].filter(value => value !== undefined).length > 1) {
+    throw new Error("Provide only one request body.");
+  }
+  if (rawFile !== undefined && !(rawFile instanceof Blob)) {
+    throw new Error("Invalid file body.");
   }
 
   const options = {
     method: method ?? (
-      body === undefined && formData === undefined
+      body === undefined && formData === undefined && rawFile === undefined
         ? "GET"
         : "POST"
     ),
@@ -34,9 +38,12 @@ export async function request(
       ...(body !== undefined && {
         "Content-Type": "application/json",
       }),
+      ...(rawFile !== undefined && { "Content-Type": "application/octet-stream" }),
       ...(token && { Authorization: "Bearer " + token }),
     },
-    ...(formData !== undefined
+    ...(rawFile !== undefined
+      ? { body: rawFile }
+      : formData !== undefined
       ? { body: formData }
       : body !== undefined
         ? { body: JSON.stringify(body) }
@@ -1312,7 +1319,7 @@ function huntPath(clientId, jobId, token) {
 function validHuntSource(x, provider = "serper") {
   return x && typeof x.source_url === "string" && HUNT_URL.test(x.source_url) &&
     x.source_provider === provider && typeof x.source_title === "string" &&
-    x.source_title.trim() === x.source_title && x.source_title.length > 0 && x.source_title.length <= 200 &&
+    x.source_title.trim() === x.source_title && x.source_title.length > 0 && Array.from(x.source_title).length <= 200 &&
     !/[\p{Cc}\p{Cf}@]/u.test(x.source_title);
 }
 function validHuntCandidate(x, jobId) {

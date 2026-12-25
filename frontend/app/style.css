@@ -423,6 +423,17 @@ small,
 .comparison-score-meter::-webkit-meter-optimum-value { background: var(--coral); border-radius: 6px; }
 .comparison-score-meter::-moz-meter-bar { background: var(--coral); border-radius: 6px; }
 .comparison-visualizations { margin-top: 24px; }
+.comparison-overlay { margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
+.comparison-overlay fieldset { border: 0; padding: 0; }
+.comparison-overlay label { display: inline-block; margin-right: 16px; }
+.overlay-polygon { fill: none; stroke-width: 2.5; }
+.overlay-series-0 { stroke: #f96167; border-color: #f96167; }
+.overlay-series-1 { stroke: #f5ebd9; border-color: #f5ebd9; stroke-dasharray: 9 4; border-top-style: dashed; }
+.overlay-series-2 { stroke: #72d5db; border-color: #72d5db; stroke-dasharray: 2 3; border-top-style: dotted; }
+.overlay-series-3 { stroke: #f4d35e; border-color: #f4d35e; stroke-dasharray: 9 3 2 3; border-top-style: dashed; }
+.overlay-swatch { display: inline-block; width: 28px; vertical-align: middle; border-top-width: 3px; border-top-style: solid; }
+.overlay-swatch.overlay-series-1, .overlay-swatch.overlay-series-3 { border-top-style: dashed; }
+.overlay-swatch.overlay-series-2 { border-top-style: dotted; }
 .comparison-radar-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .comparison-radar-card { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 .comparison-radar { display: block; width: min(100%, 280px); margin: 12px auto; }

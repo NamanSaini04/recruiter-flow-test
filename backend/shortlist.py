@@ -414,6 +414,40 @@ def export_xlsx(release: Release) -> bytes:
     overview.auto_filter.ref = overview.dimensions
     for column in overview.columns:
         overview.column_dimensions[column[0].column_letter].width = 26
+
+    # Keep each competency associated with its captured candidate, framework,
+    # score and evidence. This adds no live reads or derived scoring.
+    details = workbook.create_sheet("Competency evidence")
+    _append_literal_excel_row(details, ("Release version", "Release ID", "Candidate source", "Candidate ID",
+        "Candidate label", "Framework revision", "Competency", "Definition", "Captured weight",
+        "Original AI score", "Effective score", "Override event", "Override reason", "AI rationale",
+        "Evidence sources and quotes", "Missing information"))
+    for item in release.items:
+        assessment = item.assessment
+        if assessment is None:
+            continue
+        entries = {entry.competency_name: entry for entry in assessment.assessment_result.competencies}
+        overrides = {entry.competency_name: entry for entry in assessment.overrides}
+        for competency in assessment.framework.competencies:
+            result = entries[competency.name]
+            override = overrides.get(competency.name)
+            evidence = []
+            for entry in result.evidence:
+                source = {"cv": "Submitted CV", "screening": f"Screening answer {entry.question_id}",
+                          "recruiter_submitted_unverified": "Recruiter-submitted evidence (unverified)"}[entry.source]
+                evidence.append(f"{source}: {entry.quote}")
+            _append_literal_excel_row(details, (
+                str(release.version), str(release.release_id), "APPLY" if item.kind == "apply" else "HUNT (title unverified)",
+                str(item.id), item.label, str(assessment.competency_revision), competency.name,
+                competency.description, str(competency.weight), _value(result.score),
+                _value(override.score if override else result.score), str(override.event_id) if override else "None",
+                override.reason if override and override.reason is not None else "Not captured" if override else "None",
+                result.rationale, "\n".join(evidence) if evidence else "None supplied",
+                "\n".join(result.missing_evidence) if result.missing_evidence else "None reported"))
+    _style_excel_header(details)
+    details.auto_filter.ref = details.dimensions
+    for column in details.columns:
+        details.column_dimensions[column[0].column_letter].width = 30
     try:
         workbook.save(output)
     except (ValueError, TypeError) as exc:
@@ -480,21 +514,34 @@ def _export_pdf_locked(release: Release) -> bytes:
         pdf.setTitle("AI by AI released shortlist")
         page_frame(pages)
         y = top
-        for logical_line in text.split("\n"):
-            line = logical_line
-            while line:
-                ensure_room()
-                low, high = 1, min(len(line), 512)
-                while low < high:
-                    mid = (low + high + 1) // 2
-                    if pdfmetrics.stringWidth(line[:mid], PDF_FONT, 9) <= width - 2 * margin:
-                        low = mid
+        for key, value in rows:
+            # Give each candidate and competency a visible heading while
+            # keeping the existing captured field/value text in the PDF.
+            for line_index, logical_line in enumerate(f"{key}: {value}".split("\n")):
+                line = logical_line
+                first_segment = True
+                while line:
+                    ensure_room()
+                    low, high = 1, min(len(line), 512)
+                    while low < high:
+                        mid = (low + high + 1) // 2
+                        if pdfmetrics.stringWidth(line[:mid], PDF_FONT, 9) <= width - 2 * margin:
+                            low = mid
+                        else:
+                            high = mid - 1
+                    if key == "Candidate source" and line_index == 0 and first_segment:
+                        pdf.setFillColor(HexColor("#0e1428"))
+                        pdf.roundRect(margin - 4, y - 3, width - 2 * margin + 8, 13, 2, fill=1, stroke=0)
+                        pdf.setFillColor(HexColor("#f5ebd9"))
+                    elif key == "Competency" and line_index == 0 and first_segment:
+                        pdf.setFillColor(HexColor("#9c2936"))
                     else:
-                        high = mid - 1
-                pdf.drawString(margin, y, line[:low]); line = line[low:]; y -= line_height
-            if not logical_line:
-                ensure_room()
-                y -= line_height
+                        pdf.setFillColor(HexColor("#0e1428"))
+                    pdf.drawString(margin, y, line[:low]); line = line[low:]; y -= line_height
+                    first_segment = False
+                if not logical_line:
+                    ensure_room()
+                    y -= line_height
         pdf.save()
         return _finish_export(output.getvalue())
     except ExportError:

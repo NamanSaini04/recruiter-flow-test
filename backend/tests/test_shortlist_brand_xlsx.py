@@ -36,7 +36,7 @@ def test_overview_uses_only_selected_release_and_preserves_missing_scores_and_li
     snapshot = Release.model_validate(data)
     original = snapshot.model_dump(mode="json")
     workbook = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)
-    assert workbook.sheetnames == ["Released shortlist", "Candidate overview"]
+    assert workbook.sheetnames == ["Released shortlist", "Candidate overview", "Competency evidence"]
     sheet = workbook["Candidate overview"]
     assert sheet.freeze_panes == "A2" and sheet.auto_filter.ref == sheet.dimensions
     first = [cell.value for cell in sheet[2]]
@@ -58,3 +58,22 @@ def test_overview_keeps_zero_score_distinct_from_unavailable():
     assessment.update(overall_score=0, coverage=100, overrides=[], adjusted_overall_score=0, adjusted_coverage=100)
     sheet = load_workbook(BytesIO(export_xlsx(Release.model_validate(data))), data_only=False)["Candidate overview"]
     assert sheet["G2"].value == "0.0" and sheet["I2"].value == "0.0"
+
+
+def test_competency_evidence_keeps_snapshot_provenance_and_missing_values():
+    data = deepcopy(RELEASE)
+    data["items"][0]["label"] = '=HYPERLINK("https://example.test", "fictional")'
+    snapshot = Release.model_validate(data)
+    original = snapshot.model_dump(mode="json")
+    book = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)
+    sheet = book["Competency evidence"]
+    assert sheet.freeze_panes == "A2" and sheet.auto_filter.ref == sheet.dimensions
+    first, second = ([cell.value for cell in row] for row in list(sheet.iter_rows())[1:3])
+    assert first[:7] == ["1", str(snapshot.release_id), "APPLY", str(snapshot.items[0].id),
+                         snapshot.items[0].label, "3", "Python"]
+    assert first[8:13] == ["60", "80", "80", "None", "None"]
+    assert first[14] == "Screening answer 1: Built a fictional café report"
+    assert second[6] == "SQL" and second[9:13] == ["Not available", "70", "4", "Not captured"]
+    assert second[14:] == ["None supplied", "Need a SQL example"]
+    assert all(cell.data_type == "s" for row in sheet.iter_rows() for cell in row)
+    assert snapshot.model_dump(mode="json") == original

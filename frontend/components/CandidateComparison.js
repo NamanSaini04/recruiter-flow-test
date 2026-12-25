@@ -8,6 +8,7 @@ import { assessmentProvenance } from "./assessmentProvenance";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
 import { ComparisonRadar } from "./ComparisonRadar";
+import { ComparisonOverlay } from "./ComparisonOverlay";
 
 const MAX_SELECTED = 4;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -194,6 +195,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
     {result && <section aria-label="Competency visualizations" className="comparison-visualizations">
       <h4>Competency visualizations</h4>
       <p>Each chart uses that candidate’s captured framework. Frameworks and evidence can differ; these charts do not rank candidates. Recruiters make all decisions.</p>
+      <ComparisonOverlay items={result} selected={selected} />
       <div className="comparison-radar-grid">{result.map((item, index) => <ComparisonRadar key={candidateKey(item)} item={item} label={selected[index].label} />)}</div>
     </section>}
     {result && <div className="comparison-table-region" role="region" aria-label="Scrollable candidate assessment comparison" tabIndex={0}>
