@@ -88,14 +88,21 @@ export function InterviewCandidateResults({clientId, jobId, candidateId, kind, t
   const scope = `${clientId}:${jobId}:${kind}:${candidateId}:${token}`;
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const sequence = useRef(0), lock = useRef(false), controller = useRef(null);
+  const disabledRef = useRef(Boolean(disabled)); disabledRef.current = Boolean(disabled);
+  const scopeEpoch = useRef({scope, value:0}), disabledEpoch = useRef({disabled:Boolean(disabled), value:0});
+  if (scopeEpoch.current.scope !== scope) { scopeEpoch.current = {scope, value:scopeEpoch.current.value + 1}; lock.current = false; }
+  if (disabled && !disabledEpoch.current.disabled) { disabledEpoch.current.value++; lock.current = false; }
+  disabledEpoch.current.disabled = Boolean(disabled);
   const [loaded, setLoaded] = useState(null), [history, setHistory] = useState(null), [busy, setBusy] = useState(""), [error, setError] = useState(""), [denied, setDenied] = useState(false);
   useEffect(() => { sequence.current++; lock.current = false; setLoaded(null); setHistory(null); setBusy(""); setError(""); setDenied(false); return () => { sequence.current++; controller.current?.abort(); }; }, [scope]);
   useEffect(() => { if (!disabled) return; sequence.current++; controller.current?.abort(); lock.current = false; setLoaded(null); setHistory(null); setBusy(""); setError(""); }, [disabled]);
   async function run(label, action) {
     if (lock.current || disabled || denied || !token) return;
     lock.current = true; setBusy(label); setError(""); const n = ++sequence.current, abort = new AbortController(); controller.current = abort;
-    const current = () => n === sequence.current && scopeRef.current === scope;
-    try { await action(current, abort.signal); }
+    const epoch = scopeEpoch.current.value, disabledVersion = disabledEpoch.current.value;
+    const current = () => n === sequence.current && scopeRef.current === scope && !disabledRef.current &&
+      scopeEpoch.current.value === epoch && disabledEpoch.current.value === disabledVersion;
+    try { await action(current, abort.signal, epoch, disabledVersion); }
     catch (err) {
       if (!current()) return;
       if ([401,403,404].includes(err.status)) { setLoaded(null); setHistory(null); setDenied(true); onAccessDenied?.(); if (err.status === 401) onAuthError?.(err); }
@@ -104,12 +111,12 @@ export function InterviewCandidateResults({clientId, jobId, candidateId, kind, t
     } finally { if (current()) { lock.current = false; setBusy(""); } if (controller.current === abort) controller.current = null; }
   }
   async function load(offset = 0) {
-    await run("list", async (current, signal) => { const page = await listInterviews(clientId, jobId, token, kind, candidateId, offset, signal); if (current()) { setLoaded({scope, ...page, offset}); setHistory(null); } });
+    await run("list", async (current, signal, epoch, disabledVersion) => { const page = await listInterviews(clientId, jobId, token, kind, candidateId, offset, signal); if (current()) { setLoaded({scope, epoch, disabledVersion, ...page, offset}); setHistory(null); } });
   }
   async function open(record, offset = 0) {
-    await run("history", async (current, signal) => { const data = await getInterviewHistory(clientId, jobId, token, record.id, {kind,candidateId}, offset, signal); if (current()) setHistory({scope, id:record.id, ...data, offset}); });
+    await run("history", async (current, signal, epoch, disabledVersion) => { const data = await getInterviewHistory(clientId, jobId, token, record.id, {kind,candidateId}, offset, signal); if (current()) setHistory({scope, epoch, disabledVersion, id:record.id, ...data, offset}); });
   }
-  const page = !disabled && loaded?.scope === scope ? loaded : null;
+  const page = !disabled && loaded?.scope === scope && loaded.epoch === scopeEpoch.current.value && loaded.disabledVersion === disabledEpoch.current.value ? loaded : null;
   return <section aria-label="Interview records">
     <h5>Interview records</h5>
     {shortlistDraft && <p>These are live interview records for draft review. Enhanced releases can capture interview records when the relevant gates are enabled; legacy and previously released snapshots retain only what they captured. Review the selected release before exporting.</p>}
@@ -119,7 +126,7 @@ export function InterviewCandidateResults({clientId, jobId, candidateId, kind, t
     {page && <>{page.interviews.length === 0 ? <p>No interviews recorded.</p> : page.interviews.map(record => <section key={record.id}><InterviewRecordView record={record} />
       <SeparateInterviewerScores clientId={clientId} jobId={jobId} record={record} token={token} disabled={disabled || denied || Boolean(busy)} onAuthError={onAuthError} onAccessDenied={onAccessDenied} />
       <button type="button" disabled={disabled || denied || Boolean(busy)} onClick={() => open(record)}>View interview version history</button>
-      {!disabled && history?.scope === scope && history.id === record.id && <div><h6>Version history</h6>{history.versions.length === 0 && <p>No versions available.</p>}{history.versions.map(v => <details key={v.revision}><summary>Version {v.revision}: {v.action}; recruiter {v.actor_id}; {new Date(v.created_at).toLocaleString()}</summary><InterviewRecordView record={v.record} /></details>)}
+      {!disabled && history?.scope === scope && history.epoch === scopeEpoch.current.value && history.disabledVersion === disabledEpoch.current.value && history.id === record.id && <div><h6>Version history</h6>{history.versions.length === 0 && <p>No versions available.</p>}{history.versions.map(v => <details key={v.revision}><summary>Version {v.revision}: {v.action}; recruiter {v.actor_id}; {new Date(v.created_at).toLocaleString()}</summary><InterviewRecordView record={v.record} /></details>)}
         <button type="button" disabled={Boolean(busy) || history.offset === 0} onClick={() => open(record, Math.max(0, history.offset - 25))}>Previous interview versions</button>{" "}<button type="button" disabled={Boolean(busy) || !history.has_more} onClick={() => open(record, history.offset + 25)}>More interview versions</button></div>}</section>)}
       <button type="button" disabled={Boolean(busy) || page.offset === 0} onClick={() => load(Math.max(0, page.offset - 25))}>Previous interviews</button>{" "}<button type="button" disabled={Boolean(busy) || !page.has_more} onClick={() => load(page.offset + 25)}>More interviews</button></>}
   </section>;

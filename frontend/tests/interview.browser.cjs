@@ -17,8 +17,8 @@ async function main(){
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox"]});
  const page=await browser.newPage();page.setDefaultTimeout(10000);
  let interview=null, original=null, latestUpdate=null, createAttempt=null, updateAttempt=null, uncertainAttempt=null, createState=0, updateState=0, mode="ok", scoreMode="ok", unexpected=[];
- let markInterview, releaseInterview, markBusy, releaseBusy;
- const interviewHeld=new Promise(resolve=>{markInterview=resolve;}), busyHeld=new Promise(resolve=>{markBusy=resolve;});
+ let markInterview, releaseInterview, markBusy, releaseBusy, markRead, releaseRead;
+ const interviewHeld=new Promise(resolve=>{markInterview=resolve;}), busyHeld=new Promise(resolve=>{markBusy=resolve;}), readHeld=new Promise(resolve=>{markRead=resolve;});
  await page.route("**/*",route=>{const req=route.request();return new URL(req.url()).origin===url.origin && !["fetch","xhr"].includes(req.resourceType())?route.continue():route.abort();});
  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//,async route=>{
   const req=route.request(),parsed=new URL(req.url()),path=parsed.pathname,method=req.method();
@@ -49,6 +49,7 @@ async function main(){
    if(mode==="disabled"){status=503;data={detail:"Unavailable"};}
    else if(mode==="error"){status=500;data={detail:"Fictional failure"};}
    else if(mode==="denied"){status=403;data={detail:"Denied"};}
+   else if(mode==="hold-list"){markRead();await new Promise(resolve=>{releaseRead=resolve;});data={interviews:[interview],has_more:false};}
    else {const kind=parsed.searchParams.get("candidate_kind"),cid=parsed.searchParams.get("candidate_id");assert.ok(["apply","hunt"].includes(kind));data={interviews:kind==="apply"&&cid===APP&&interview?[interview]:[],has_more:false};}
   }
   else if(path===endpoint && method==="POST"){
@@ -111,9 +112,12 @@ async function main(){
   await panel.getByLabel("Interview notes").fill("Fictional stale edit");mode="stale-update";await panel.getByRole("button",{name:"Save interview version"}).click();
   await panel.getByText("The interview was not saved because it changed.",{exact:false}).waitFor();assert.equal(await panel.getByRole("button",{name:"Retry same interview request"}).count(),0);assert.equal(await panel.getByRole("button",{name:"Save interview version"}).count(),0);
   await panel.getByRole("button",{name:"Load candidate interviews"}).click();await panel.getByRole("button",{name:"Open interview"}).click();assert.equal(await panel.getByLabel("Interview notes").inputValue(),"Fictional concurrent update");
+  mode="ok";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).waitFor();
+  mode="hold-list";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await readHeld;
   await panel.getByLabel("Interview notes").fill("Fictional uncertain edit");mode="uncertain-update";await panel.getByRole("button",{name:"Save interview version"}).click();await interviewHeld;
   await page.getByLabel("New client name").fill("Fictional other client");await page.getByRole("button",{name:"Add client"}).click();await busyHeld;await panel.getByText("Interview controls are temporarily unavailable.").waitFor();
-  releaseInterview();releaseBusy();await panel.getByText("is unconfirmed.",{exact:false}).waitFor();await panel.getByRole("button",{name:"Retry same interview request"}).click();await panel.getByText("The request remains frozen",{exact:false}).waitFor();
+  assert.equal(await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).count(),0);
+  releaseRead();releaseInterview();releaseBusy();await panel.getByText("is unconfirmed.",{exact:false}).waitFor();await panel.getByRole("button",{name:"Retry same interview request"}).click();await panel.getByText("The request remains frozen",{exact:false}).waitFor();assert.equal(await reports.nth(0).getByText("72 / 100 (human-entered)",{exact:false}).count(),0);
   mode="ok";await compare.getByRole("button",{name:"Load APPLY applications"}).click();await compare.getByLabel("Fictional Candidate").check();await compare.getByRole("button",{name:"Load saved HUNT profiles"}).click();await compare.getByLabel("Fictional profile (unverified profile title)").check();await compare.getByRole("button",{name:"Compare selected candidates"}).click();
   mode="denied";await reports.nth(0).getByRole("button",{name:"Load interview records"}).click();await compare.getByText("Candidate access is unavailable.",{exact:false}).waitFor();assert.equal(await compare.getByRole("table").count(),0);
   mode="stale-create";await page.goto(new URL("/workspace",url).href,{waitUntil:"domcontentloaded",timeout:30000});await page.getByText("View requisition details").click();
