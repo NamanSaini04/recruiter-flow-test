@@ -136,6 +136,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
       <button type="button" disabled={disabled || !versions.has_more} onClick={() => loadVersions(versions.offset + 25)}>More HUNT versions</button></div>}
     {status && <p role="status">{status === "generating" ? "Generating HUNT assessment..." : status === "saving" ? "Saving score override..." : "Loading HUNT assessment..."}</p>}
     {error && <p role="alert">{error}</p>}
+    {!snapshot && !status && !error && <p>Assessment status and missing evidence have not been loaded. Load the assessment to review them.</p>}
     {snapshot && !assessment && <p>No saved HUNT assessment is available.</p>}
     {assessment && <div>
       <p><strong>{assessmentProvenance(assessment.model_id)}</strong></p>

@@ -32,7 +32,11 @@ export function CandidateReview({ job, application, token, disabled, onAuthError
     try { await action(isCurrent); }
     catch (error) {
       if (!isCurrent()) return;
-      if (error.status === 401) onAuthError?.(error);
+      if (error.status === 401) {
+        // Clear candidate data even if local session cleanup or redirect fails.
+        try { onAuthError?.(error); } catch { /* access clearing still runs */ }
+        onAccessDenied?.(); return;
+      }
       if ([403, 404].includes(error.status)) { onAccessDenied?.(); return; }
       setState({ status: "error", scope, message: error.status === 409
         ? "The application or assessment changed. Reload the review before trying again."

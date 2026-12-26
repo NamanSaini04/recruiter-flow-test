@@ -156,6 +156,7 @@ export function AssessmentScorecard({ ownerId, clientId, jobId, applicationId, t
         <button type="button" disabled={disabled || ["loading", "generating", "history-loading"].includes(visible.status) || versions.offset === 0} onClick={() => loadVersions(Math.max(0, versions.offset - 25))}>Previous assessment versions</button>{" "}
         <button type="button" disabled={disabled || ["loading", "generating", "history-loading"].includes(visible.status) || !versions.has_more} onClick={() => loadVersions(versions.offset + 25)}>More assessment versions</button></div>}
       {visible.status === "loading" && <p role="status">Loading assessment...</p>}
+      {visible.status === "idle" && <p>Assessment status and missing evidence have not been loaded. Load the assessment to review them.</p>}
       {visible.status === "generating" && <p role="status">Generating assessment for this application...</p>}
       {visible.status === "history-loading" && <p role="status">Loading assessment versions...</p>}
       {visible.status === "empty" && <p>No saved assessment is available for this application.</p>}

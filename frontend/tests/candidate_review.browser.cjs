@@ -35,7 +35,7 @@ async function main() {
     else if (path === root + "/assessment") data = { assessment };
     else if (path === root + "/assessment-context") data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
     else if (path === root + "/review") {
-      if (denied) { status = 403; data = { detail: "Denied" }; }
+      if (denied) { status = denied === true ? 403 : denied; data = { detail: "Denied" }; }
       else data = { application_id: APP, job_id: JOB, stage, assessment_id: ASSESSMENT, overrides, events: missingEvent ? [] : mismatch ? events.map(e => e.action === "score_override" ? {...e, updated_value:74} : e) : events, has_more: false,
         adjusted_overall_score: overrides.length ? 75 : 80, adjusted_coverage: 100 };
     }
@@ -103,6 +103,11 @@ async function main() {
     await page.getByRole("button", { name: "Load or refresh review" }).click();
     await page.locator(`#applications-${JOB}`).getByText("Candidate access is unavailable.", { exact: false }).waitFor();
     assert.equal(await page.getByText("Fictional Candidate", { exact: true }).count(), 0);
+    denied=false;await page.reload({waitUntil:"domcontentloaded"});await page.getByText("View requisition details").click();await page.getByRole("button",{name:"Load applicants"}).click();
+    await page.evaluate(()=>{const original=Storage.prototype.removeItem;Storage.prototype.removeItem=function(key){if(key==="session")throw new DOMException("Blocked","SecurityError");return original.call(this,key);};});
+    denied=401;await page.getByRole("button",{name:"Load or refresh review"}).click();
+    await page.locator(`#applications-${JOB}`).getByText("Candidate access is unavailable.",{exact:false}).waitFor();
+    assert.equal(await page.getByText("Fictional Candidate",{exact:true}).count(),0);
     console.log("PASS mocked fictional stage, reason, score override, audit, conflict and denied-access workflow");
   } catch (error) { console.error((await page.locator("body").innerText()).slice(0, 2000)); throw error; }
   finally { await browser.close(); }

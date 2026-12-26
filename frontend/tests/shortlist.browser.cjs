@@ -142,8 +142,10 @@ async function main() {
     assert.equal(candidateReads,0);
     const panel = page.getByRole("region", { name: "Shortlist management" });
     await page.getByRole("button", { name: "Load applicants" }).click();
+    await page.getByRole("group",{name:"Fictional Applicant 5"}).getByRole("region",{name:"Candidate assessment"}).getByText("Assessment status and missing evidence have not been loaded.",{exact:false}).waitFor();
     const source = page.getByRole("region", { name: "HUNT candidates" });
     await source.getByRole("button", { name: "Load saved HUNT candidates" }).click();
+    await source.getByRole("region",{name:"Independent HUNT assessment"}).getByText("Assessment status and missing evidence have not been loaded.",{exact:false}).waitFor();
     const comparison = page.getByRole("region", { name: "Candidate comparison" });
     await comparison.getByRole("button", { name: "Load APPLY applications" }).click();
     await comparison.getByLabel("Fictional Applicant 5").check();
@@ -178,12 +180,23 @@ async function main() {
     await panel.getByRole("button", { name: "Add queued candidates to draft" }).click();
     await panel.getByLabel("Shortlist notes").fill("First fictional release");
     await panel.getByRole("group", { name: "APPLY: Fictional Applicant 5" }).getByLabel("Recruiter note").fill("Fictional recruiter note");
+    await panel.getByText("Unsaved shortlist changes.",{exact:false}).waitFor();
+    assert.equal(await page.evaluate(()=>{const event=new Event("beforeunload",{cancelable:true});window.dispatchEvent(event);return event.defaultPrevented;}),true);
     await page.locator('[data-journey-target="shortlist"]').getByRole("button",{name:"Back to recruitment journey"}).click();
     assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("aria-label")),"Recruitment journey");
     await nav.getByRole("button",{name:"Go to APPLY candidates"}).click();await nav.getByRole("button",{name:"Go to Shortlist"}).click();
     assert.equal(await panel.getByLabel("Shortlist notes").inputValue(),"First fictional release");assert.equal(await comparison.getByLabel("Fictional Applicant 6").isChecked(),true);
     await panel.getByRole("button", { name: "Save shortlist draft" }).click();
     await panel.getByText("Shortlist draft saved.", { exact: false }).waitFor();
+    assert.equal(await page.evaluate(()=>{const event=new Event("beforeunload",{cancelable:true});window.dispatchEvent(event);return event.defaultPrevented;}),false);
+    await nav.getByRole("button",{name:"Go to Shortlist"}).click();
+    await page.reload({waitUntil:"domcontentloaded"});await page.getByText("View requisition details").click();
+    await nav.getByRole("button",{name:"Resume Shortlist"}).click();
+    await panel.getByRole("button",{name:"Load shortlist draft"}).click();
+    await panel.getByText("Shortlist draft loaded at revision 1.",{exact:false}).waitFor();
+    assert.equal(await panel.getByLabel("Shortlist notes").inputValue(),"First fictional release");
+    assert.equal(await panel.getByRole("group",{name:"APPLY: Fictional Applicant 5"}).getByLabel("Recruiter note").inputValue(),"Fictional recruiter note");
+    await panel.getByText("Queued from the workspace: 0 / 25.",{exact:false}).waitFor();
     for (const bad of ["review-invalid", "review-large"]) {
       mode=bad; await panel.getByRole("button", {name:"Review evidence for release"}).click();
       await panel.getByText("The selected evidence cannot be prepared", {exact:false}).waitFor();

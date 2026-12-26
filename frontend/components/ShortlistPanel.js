@@ -50,6 +50,13 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
 
   useEffect(() => { if (disabled) { sequence.current++; controller.current?.abort(); controller.current = null; lock.current = false; pendingMode.current = null; setBusy(""); setReview(null); setConfirmed(false); } }, [disabled]);
 
+  useEffect(() => {
+    if (!dirty || stateScope !== scope || visibleEpoch !== accessEpoch) return;
+    const warnBeforeLeaving = event => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+  }, [dirty, stateScope, scope, visibleEpoch, accessEpoch]);
+
   function invalidateReview() { setReview(null); setConfirmed(false); }
 
   async function run(label, action) {
@@ -102,6 +109,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
       ]);
       if (!current()) return;
       setDraft(data); setReviewMode(mode); setDirty(false); setConflict(false); invalidateReview();
+      setNotice(`Shortlist draft loaded at revision ${data.revision}. Review it before making changes or releasing.`);
     });
   }
   function addSelected() {
@@ -207,6 +215,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
   return <section aria-label="Shortlist management" style={{ marginTop: 32 }}>
     <h3>Shortlist</h3>
     <p>Recruiters select candidates, edit notes and explicitly release each immutable version. AI recommendations are advisory; people make decisions.</p>
+    <p>After refreshing or returning to this job, load the shortlist draft to restore its saved candidates and notes. Unsaved edits are not restored.</p>
     <p>Queued from the workspace: {selected.length} / 25. HUNT titles are unverified.</p>
     {selectionMessage && <p role="alert">{selectionMessage}</p>}
     {selected.length > 0 && <ul aria-label="Candidates queued for shortlist">{selected.map(item => <li key={key(item)}>{item.kind.toUpperCase()}: {item.label}{item.kind === "hunt" ? " (unverified profile title)" : ""}{" "}<button type="button" disabled={inactive} onClick={() => onRemoveSelected?.(item.kind, item.id)}>Remove {item.label} from queue</button></li>)}</ul>}
@@ -219,6 +228,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
     {busy && <p role="status">{busy === "release" ? "Releasing shortlist…" : busy.startsWith("export-") ? "Preparing export…" : "Loading or saving shortlist…"}</p>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {draft && <div><h4>Editable draft — revision {draft.revision}</h4>
+      {dirty && <p role="status">Unsaved shortlist changes. Save the draft before refreshing or leaving this page.</p>}
       <p>Separately attributed interviewer scorecards are not captured in shortlist releases or PDF and Excel exports. Review them separately in the candidate comparison or interview view.</p>
       {reviewMode === "enhanced" && <p>Save changes, then load the exact evidence preview and review it before releasing. The release will fail if the reviewed versions change.</p>}
       {reviewMode === "legacy" && <p>Interview and psychometric capture is disabled. Legacy release captures the saved AI assessment and overrides only; interview and psychometric information will not appear in the snapshot or exports. A detailed evidence preview is unavailable in this mode.</p>}
