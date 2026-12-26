@@ -2,6 +2,8 @@
 
 This is a **planning document**, not authorization to deploy, change configuration, migrate a remote database, enable a feature, use a provider or invite anyone. The 26 December rehearsal started at `835149232cce20ce7a6fec8184e91427ca27febe`; its exact-SHA offline regression completed successfully. The target environment, its deployed revision, migration history, credentials, integrations and backups have **not** been inspected or verified here. Repeat verification against the exact release candidate; do not assume this baseline is still current. [PROJECT_HANDOVER.md](PROJECT_HANDOVER.md) is the source for detailed local integration gaps and latest status; the README and TESTING.md contain historical release details.
 
+Use the [fictional assessment acceptance checklist](FICTIONAL_ASSESSMENT_ACCEPTANCE.md) for fixture lifecycle, recovery, mixed HUNT/APPLY release and manager authorization checks. Its offline preflight does not replace real local authorization or Storage verification. Record passed, failed, mocked and unrun cases against the exact release-candidate SHA before seeking a separate staging decision.
+
 ## Required decisions before a staging change
 
 - [ ] Name the release owner, database operator, security reviewer, approver and incident contact; agree the release window, affected users, stop criteria and communication plan. Record the separately approved change ticket and exact code SHA. A plan or a stakeholder demo is not deployment approval.

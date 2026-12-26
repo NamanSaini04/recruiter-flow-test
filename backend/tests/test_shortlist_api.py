@@ -273,6 +273,29 @@ def test_exports_use_requested_immutable_snapshot_and_safe_response_headers(api)
             assert "Original AI score" in values and "Recruiter-adjusted score" in values
 
 
+def test_mixed_hunt_apply_release_renders_captured_evidence_and_override():
+    data = deepcopy(RELEASE)
+    hunt_assessment = deepcopy(ASSESSMENT)
+    hunt_assessment["assessment_id"] = str(uuid4())
+    hunt_assessment["model_id"] = "fictional-mock-only"
+    hunt_assessment["assessment_result"]["competencies"][0]["evidence"] = [
+        {"source": "recruiter_submitted_unverified", "question_id": None, "quote": "Fictional professional evidence"}]
+    data["items"].append({"kind": "hunt", "id": HUNT, "note": "Fictional review", "label": "Unverified fictional title", "assessment": hunt_assessment})
+    snapshot = Release.model_validate(data)
+    captured = snapshot.model_dump(mode="json")
+    data["items"][1]["assessment"]["assessment_result"]["competencies"][0]["evidence"][0]["quote"] = "Changed later"
+    pdf = "\n".join(page.extract_text() for page in PdfReader(BytesIO(export_pdf(snapshot))).pages)
+    assert "Fictional professional evidence" in pdf and "Changed later" not in pdf
+    assert "Recruiter-submitted evidence (unverified)" in pdf and "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT" in pdf
+    assert "Original AI score: 80" in pdf and "Recruiter-adjusted score: 70" in pdf
+    book = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False)
+    values = [cell.value for row in book["Released shortlist"] for cell in row]
+    assert "Fictional professional evidence" in values and "Changed later" not in values
+    assert "Recruiter-submitted evidence (unverified)" in values
+    assert "FICTIONAL MOCK - NOT A REAL AI ASSESSMENT" in values
+    assert snapshot.model_dump(mode="json") == captured
+
+
 def test_historical_snapshot_without_model_provenance_keeps_its_field_shape(api):
     _, client, _, rpc = api
     rpc.return_value = deepcopy(RELEASE)
