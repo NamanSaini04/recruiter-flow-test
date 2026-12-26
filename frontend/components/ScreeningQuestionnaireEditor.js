@@ -6,6 +6,7 @@ import { CandidateApplicantList } from "./CandidateApplicantList";
 import { HuntWorkspace } from "./HuntWorkspace";
 import { CandidateComparison } from "./CandidateComparison";
 import { ShortlistPanel } from "./ShortlistPanel";
+import { ManagerOffboarding } from "./ManagerOffboarding";
 import { BulkAssessmentPanel } from "./BulkAssessmentPanel";
 import { PsychometricPanel } from "./PsychometricPanel";
 import { InterviewPanel } from "./InterviewPanel";
@@ -498,6 +499,7 @@ export function ScreeningQuestionnaireEditor({
         <PsychometricPanel key={`psychometric:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <BulkAssessmentPanel key={`bulk:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <ShortlistPanel key={`shortlist:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} selected={visibleShortlistSelection} selectionMessage={shortlistSelection.scope === shortlistScope ? shortlistSelection.message : ""} accessEpoch={shortlistAccessEpoch} onAccessDenied={clearShortlistAccess} onRemoveSelected={(kind, id) => setShortlistSelection(previous => previous.scope === shortlistScope ? { ...previous, items: previous.items.filter(item => item.kind !== kind || item.id !== id), message: "" } : previous)} onClearSelected={() => setShortlistSelection({ scope: shortlistScope, items: [], message: "" })} />
+        <ManagerOffboarding key={`manager-offboarding:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
       </section>
     );
   }

@@ -82,6 +82,25 @@ export async function listManagerInvitations(client,job,owner,version,token,sign
   if (!id(owner) || !rev(version) || version < 1) throw new Error("Invalid manager scope.");
   return checkedItems(await request(ownerPath(client,job,token)+`/manager-invitations?version=${version}`,{token,signal}), a => validateManagerAccess(a,{client,job,owner,version}));
 }
+function offboardingRecord(value) {
+  if (!exact(value,["id","state","revision"]) || !id(value.id) || !["pending","active","revoked"].includes(value.state) || !rev(value.revision) || value.revision < 1) throw new Error("Invalid offboarding response.");
+  return value;
+}
+export async function listManagerOffboarding(client,job,version,offset,token,signal) {
+  if (!rev(version) || version < 1 || !Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid offboarding scope.");
+  const data=await request(ownerPath(client,job,token)+`/manager-offboarding?version=${version}&offset=${offset}`,{token,signal});
+  if (!exact(data,["items","has_more"]) || !Array.isArray(data.items) || data.items.length>50 || typeof data.has_more!=="boolean") throw new Error("Invalid offboarding response.");
+  data.items.forEach(offboardingRecord);
+  if (new Set(data.items.map(row=>row.id.toLowerCase())).size!==data.items.length) throw new Error("Invalid offboarding response.");
+  return data;
+}
+export async function revokeManagerOffboarding(client,job,row,requestId,token,signal) {
+  offboardingRecord(row);
+  if(row.state==="revoked" || row.revision>=2147483647 || !id(requestId)) throw new Error("Invalid offboarding request.");
+  const updated=offboardingRecord(await request(ownerPath(client,job,token)+`/manager-offboarding/${encodeURIComponent(row.id)}/revoke`,{token,signal,body:{expected_revision:row.revision,request_id:requestId}}));
+  if (!same(updated.id,row.id) || updated.state!=="revoked" || updated.revision!==row.revision+1) throw new Error("Revocation could not be confirmed.");
+  return updated;
+}
 export async function revokeManagerInvitation(client,job,owner,version,access,requestId,token,signal) {
   validateManagerAccess(access,{client,job,owner,version});
   if (!id(requestId) || access.state === "revoked") throw new Error("Invalid manager revocation.");

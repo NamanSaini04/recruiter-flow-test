@@ -13,7 +13,7 @@ async function main(){
  const url=new URL(process.env.TEST_URL||"http://127.0.0.1:13090");if(url.protocol!=="http:"||!["127.0.0.1","localhost"].includes(url.hostname)||url.username||url.password)throw Error("Loopback frontend required");
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox"]});
  const ownerPage=await browser.newPage(),managerPage=await browser.newPage();ownerPage.setDefaultTimeout(12000);managerPage.setDefaultTimeout(12000);
- let invitation=null,records=[],events=[],revoked=false,failFeedback=true,commit503=true,loseInvitation=true,firstLostId=null,capturedGateClosed=false,failOwnerRevoke=false,failMetadataRevoke=false,jobStatus="Active",unexpected=[];
+ let invitation=null,records=[],events=[],revoked=false,failFeedback=true,commit503=true,loseInvitation=true,firstLostId=null,capturedGateClosed=false,failOwnerRevoke=false,failMetadataRevoke=false,jobStatus="Active",unexpected=[],offboardingFail=true,offboardingRequest=null;
  async function routes(page){
   await page.route("**/*",route=>{const req=route.request();return new URL(req.url()).origin===url.origin&&!['fetch','xhr'].includes(req.resourceType())?route.continue():route.abort();});
   await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//,async route=>{
@@ -37,6 +37,12 @@ async function main(){
     assert.equal(auth,`Bearer ${OWNER_TOKEN}`);const body=req.postDataJSON();assert.equal(body.expected_revision,invitation.revision);assert.ok(body.request_id);if((capturedGateClosed&&failMetadataRevoke)||(!capturedGateClosed&&failOwnerRevoke)){if(capturedGateClosed)failMetadataRevoke=false;else failOwnerRevoke=false;assert.equal(invitation.state,"pending");assert.equal(invitation.revision,1);invitation={...invitation,state:"active",revision:2};return route.fulfill({status:409,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"Conflict"})});}invitation={...invitation,state:"revoked",revision:invitation.revision+1};revoked=true;events.push({id:4,invitation_id:invitation.id,action:"revoked",actor_id:OWNER,candidate_kind:null,candidate_id:null,revision:null,created_at:"2026-12-24T10:04:00Z"});data=invitation;
    }else if(path===base+"/manager-feedback"){assert.equal(auth,`Bearer ${OWNER_TOKEN}`);data={items:records};}
    else if(path===base+"/manager-history"){assert.equal(auth,`Bearer ${OWNER_TOKEN}`);data={events};}
+   else if(path===base+"/manager-offboarding"&&method==="GET"){assert.equal(auth,`Bearer ${OWNER_TOKEN}`);data={items:invitation&&!offboardingRequest?[{id:invitation.id,state:invitation.state,revision:invitation.revision}]:[],has_more:false};}
+   else if(invitation&&path===base+`/manager-offboarding/${invitation.id}/revoke`&&method==="POST"){
+    assert.equal(auth,`Bearer ${OWNER_TOKEN}`);const body=req.postDataJSON();assert.equal(body.expected_revision,2);
+    if(offboardingFail){offboardingFail=false;offboardingRequest=body.request_id;invitation={...invitation,state:"revoked",revision:3};status=503;data={detail:"Unavailable"};return route.fulfill({status,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify(data)});}
+    assert.equal(body.request_id,offboardingRequest);data={id:invitation.id,state:"revoked",revision:3};
+   }
    else if(path==="/manager/invitations/redeem"&&method==="POST"){
     assert.equal(auth,`Bearer ${MANAGER_TOKEN}`);assert.equal(req.postDataJSON().code,`${invitation.id}.${secret}`);invitation={...invitation,state:"active",revision:2};events.push({id:2,invitation_id:invitation.id,action:"accepted",actor_id:MANAGER,candidate_kind:null,candidate_id:null,revision:null,created_at:"2026-12-24T10:01:00Z"});data=invitation;
    }else if(path==="/manager/grants"&&method==="GET"){assert.equal(auth,`Bearer ${MANAGER_TOKEN}`);data={items:!invitation||revoked?[]:[invitation]};}
@@ -65,7 +71,9 @@ async function main(){
   const uncertainId=invitation.id;await shortlist.getByText("Shortlist service is unavailable",{exact:false}).waitFor();await ownerPage.reload({waitUntil:"domcontentloaded"});await ownerPage.getByText("View requisition details").click();
   let recovery=shortlist.getByRole("region",{name:"Manager access controls"});await recovery.getByText(`Invitation ${uncertainId} for version 1 is unconfirmed`,{exact:false}).waitFor();assert.equal(await ownerPage.evaluate(s=>JSON.stringify(sessionStorage).includes(s),secret),false);await recovery.getByRole("button",{name:"Load manager access metadata"}).click();await recovery.getByText(`Invitation ${uncertainId}; Manager`,{exact:false}).waitFor();await recovery.getByRole("button",{name:"Revoke manager access"}).click();await recovery.getByText("This invitation/access grant was revoked.").waitFor();
   // A previously assigned grant is still discoverable and revocable after a job closes.
-  invitation={...invitation,id:id(89),state:"active",revision:2};revoked=false;jobStatus="Draft";await ownerPage.reload({waitUntil:"domcontentloaded"});await ownerPage.getByText("View requisition details").click();recovery=ownerPage.getByRole("region",{name:"Manager access controls"});await recovery.getByLabel("Released version").fill("1");await recovery.getByRole("button",{name:"Load manager access metadata"}).click();await recovery.getByText(`Invitation ${id(89)}; Manager`,{exact:false}).waitFor();assert.equal(await recovery.getByText("Fictional evidence",{exact:false}).count(),0);await recovery.getByRole("button",{name:"Revoke manager access"}).click();await recovery.getByText("This invitation/access grant was revoked.").waitFor();
+  invitation={...invitation,id:id(89),state:"active",revision:2};revoked=false;jobStatus="Draft";await ownerPage.reload({waitUntil:"domcontentloaded"});await ownerPage.getByText("View requisition details").click();
+  if(process.env.TEST_MANAGER_OFFBOARDING==="true"){const offboard=ownerPage.getByRole("region",{name:"Manager offboarding recovery"});await offboard.getByLabel("Offboarding release version").fill("1");await offboard.getByRole("button",{name:"Load offboarding metadata"}).click();await offboard.getByText(`Invitation ${id(89)}; active; revision 2.`,{exact:false}).waitFor();}
+  recovery=ownerPage.getByRole("region",{name:"Manager access controls"});await recovery.getByLabel("Released version").fill("1");await recovery.getByRole("button",{name:"Load manager access metadata"}).click();await recovery.getByText(`Invitation ${id(89)}; Manager`,{exact:false}).waitFor();assert.equal(await recovery.getByText("Fictional evidence",{exact:false}).count(),0);await recovery.getByRole("button",{name:"Revoke manager access"}).click();await recovery.getByText("This invitation/access grant was revoked.").waitFor();
   invitation=null;jobStatus="Active";await ownerPage.reload({waitUntil:"domcontentloaded"});await ownerPage.getByText("View requisition details").click();await shortlist.getByRole("button",{name:"Load released versions"}).click();await shortlist.getByRole("button",{name:/View version 1/}).click();await ownerPanel.getByLabel("Fictional manager Auth user ID").fill(MANAGER);await ownerPanel.getByRole("button",{name:"Prepare local invitation"}).click();
   await ownerPanel.getByText("Its code cannot be recovered",{exact:false}).waitFor();await ownerPanel.getByRole("button",{name:"Load access history"}).click();await ownerPanel.getByText("No manager access assigned.").waitFor();
   await ownerPanel.getByRole("button",{name:"Acknowledge and allow a new invitation"}).click();await ownerPanel.getByText("earlier request may still create a pending invitation",{exact:false}).waitFor();await ownerPanel.getByRole("button",{name:"Prepare local invitation"}).click();
@@ -82,6 +90,17 @@ async function main(){
   await ownerPanel.getByRole("button",{name:"Load manager feedback"}).click();await ownerPanel.getByText("Fictional feedback",{exact:false}).waitFor();await ownerPanel.getByRole("button",{name:"Load manager audit history"}).click();await ownerPanel.getByText("feedback; actor",{exact:false}).waitFor();
   await ownerPanel.getByRole("button",{name:"Load access history"}).click();await ownerPanel.getByRole("button",{name:"Revoke access"}).click();await ownerPanel.getByText("This invitation/access grant was revoked.").waitFor();
   await assigned.getByRole("button",{name:"Download assigned version as PDF"}).click();await managerPage.getByText("Manager access is unavailable",{exact:false}).waitFor();assert.equal(await managerPage.getByRole("region",{name:"Assigned release"}).count(),0);
+  if(process.env.TEST_MANAGER_OFFBOARDING==="true"){
+   invitation={...invitation,id:id(92),state:"active",revision:2};
+   const offboard=ownerPage.getByRole("region",{name:"Manager offboarding recovery"});
+   await offboard.getByLabel("Offboarding release version").fill("1");await offboard.getByRole("button",{name:"Load offboarding metadata"}).click();
+   await offboard.getByText(`Invitation ${id(92)}; active; revision 2.`,{exact:false}).waitFor();
+   assert.equal(await offboard.getByText(MANAGER,{exact:false}).count(),0);
+   await offboard.getByRole("button",{name:"Revoke opaque manager access"}).click();await offboard.getByText("Revocation could not be confirmed.",{exact:false}).waitFor();
+   assert.equal(await offboard.getByText(`Invitation ${id(92)}; active; revision 2.`,{exact:false}).count(),0);
+   await offboard.getByRole("button",{name:"Load offboarding metadata"}).click();await offboard.getByText("No access records on this page.").waitFor();
+   await offboard.getByRole("button",{name:"Retry same offboarding revocation"}).click();await offboard.getByText("Manager access revoked.").waitFor();
+  }
   // A capture-domain gate may close after issuance. Metadata-only controls must
   // remain available without opening or leaking the protected release.
   invitation={...invitation,id:id(90),state:"pending",revision:1};revoked=false;capturedGateClosed=true;failMetadataRevoke=true;

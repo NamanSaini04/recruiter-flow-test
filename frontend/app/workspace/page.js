@@ -5,6 +5,7 @@ import { Brand } from "../../components/Brand";
 import { CompetencyEditor } from "../../components/CompetencyEditor";
 import { ScreeningQuestionnaireEditor } from "../../components/ScreeningQuestionnaireEditor";
 import { ManagerAccessControl } from "../../components/ManagerAccessControl";
+import { ManagerOffboarding } from "../../components/ManagerOffboarding";
 import { WorkspaceGettingStarted } from "../../components/WorkspaceGettingStarted";
 import { RecruiterSetup } from "../../components/RecruiterSetup";
 import { getRecruiterSetup, saveRecruiterSetup, setupMatches, validRecruiterSetupInput } from "../../components/recruiterSetupApi";
@@ -1125,6 +1126,7 @@ if (
   />
 )}
 {job.status !== "Active" && <ManagerAccessControl key={`manager-access:${job.id}`} job={job} token={token} disabled={busy || editingJob !== null || job.client_id !== selected} onAuthError={report} />}
+{job.status !== "Active" && <ManagerOffboarding key={`manager-offboarding:${job.id}`} job={job} token={token} disabled={busy || editingJob !== null || job.client_id !== selected} onAuthError={report} />}
     </details>
 </div>
 

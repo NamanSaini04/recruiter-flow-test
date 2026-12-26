@@ -118,7 +118,8 @@ from interviews import InterviewCreate, InterviewUpdate, InterviewRecord
 from interview_integrations import integration_capabilities
 from manager_workspace import (InviteInput as ManagerInviteInput, RedeemInput as ManagerRedeemInput,
                                RevokeInput as ManagerRevokeInput, FeedbackInput as ManagerFeedbackInput,
-                               Access as ManagerAccess, Feedback as ManagerFeedback, AuditEvent as ManagerAuditEvent)
+                               Access as ManagerAccess, Feedback as ManagerFeedback, AuditEvent as ManagerAuditEvent,
+                               OffboardingRecord as ManagerOffboardingRecord)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = os.getenv("APP_MODE") == "local"
@@ -6933,6 +6934,49 @@ def manager_owner_rpc(name, client_id, job_id, user, extra=None):
 def manager_rpc(name, user, extra=None):
     require_manager_workspace()
     return cloud("POST", "/rest/v1/rpc/" + name, user[1], json=extra or {})
+
+
+def require_manager_offboarding():
+    require_manager_workspace()
+    if os.getenv("MODULE9_MANAGER_OFFBOARDING_DEV_ENABLED") != "true":
+        raise HTTPException(503, "Manager offboarding is unavailable.")
+
+
+@app.get("/clients/{client_id}/jobs/{job_id}/manager-offboarding")
+def list_manager_offboarding(client_id: UUID, job_id: UUID, response: Response,
+                             version: int = Query(ge=1, le=2147483647),
+                             offset: int = Query(default=0, ge=0, le=1000000), user=Depends(identity)):
+    require_manager_offboarding()
+    raw = manager_rpc("m9_manager_offboarding_list", user, {"p_client_id": str(client_id), "p_job_id": str(job_id),
+                                                             "p_version": version, "p_offset": offset})
+    try:
+        if not isinstance(raw, dict) or set(raw) != {"items", "has_more"} or type(raw["has_more"]) is not bool or not isinstance(raw["items"], list) or len(raw["items"]) > 50:
+            raise ValueError("Invalid offboarding response.")
+        items = [ManagerOffboardingRecord.model_validate(item) for item in raw["items"]]
+        if len({item.id for item in items}) != len(items):
+            raise ValueError("Duplicate invitation.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Manager offboarding could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": items, "has_more": raw["has_more"]}
+
+
+@app.post("/clients/{client_id}/jobs/{job_id}/manager-offboarding/{invitation_id}/revoke")
+def revoke_manager_offboarding(client_id: UUID, job_id: UUID, invitation_id: UUID, data: ManagerRevokeInput,
+                               response: Response, user=Depends(identity)):
+    require_manager_offboarding()
+    if not invitation_id.int:
+        raise HTTPException(422, "Invalid invitation.")
+    raw = manager_rpc("m9_manager_offboarding_revoke", user, {"p_client_id": str(client_id), "p_job_id": str(job_id),
+        "p_invite_id": str(invitation_id), "p_expected_revision": data.expected_revision, "p_request_id": str(data.request_id)})
+    try:
+        item = ManagerOffboardingRecord.model_validate(raw)
+        if item.id != invitation_id or item.state != "revoked" or item.revision != data.expected_revision + 1:
+            raise ValueError("Revocation mismatch.")
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(502, "Manager offboarding could not be confirmed.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return item
 
 
 def manager_service_rpc(name, user, extra=None):

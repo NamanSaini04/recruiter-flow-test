@@ -51,6 +51,59 @@ def test_default_off_and_isolated_runtime_required(cloud_app, monkeypatch):
     with pytest.raises(HTTPException): cloud_app.require_manager_workspace()
 
 
+def test_opaque_offboarding_is_opt_in_signed_and_fails_closed(api, monkeypatch):
+    app, client = api
+    path = ROOT + '/manager-offboarding'
+    rpc = Mock(return_value={'items':[{'id':INVITE,'state':'active','revision':2}], 'has_more':False})
+    monkeypatch.setattr(app, 'manager_rpc', rpc)
+    monkeypatch.delenv('MODULE9_MANAGER_OFFBOARDING_DEV_ENABLED', raising=False)
+    assert client.get(path + '?version=1').status_code == 503
+    rpc.assert_not_called()
+    monkeypatch.setenv('MODULE9_MANAGER_OFFBOARDING_DEV_ENABLED', 'true')
+    result = client.get(path + '?version=1&offset=50')
+    assert result.status_code == 200 and result.headers['cache-control'] == 'no-store'
+    assert result.json() == {'items':[{'id':INVITE,'state':'active','revision':2}], 'has_more':False}
+    rpc.assert_called_once_with('m9_manager_offboarding_list', (OWNER, 'fictional-token'),
+        {'p_client_id':CLIENT,'p_job_id':JOB,'p_version':1,'p_offset':50})
+    for bad in ({'items':[{'id':INVITE,'state':'active','revision':2,'manager_id':MANAGER}],'has_more':False},
+                {'items':[{'id':INVITE,'state':'active','revision':True}],'has_more':False},
+                {'items':[{'id':INVITE,'state':'active','revision':2}]*2,'has_more':False}):
+        rpc.return_value = bad
+        assert client.get(path + '?version=1').status_code == 502
+    rpc.side_effect = HTTPException(404, 'Unavailable')
+    assert client.get(path + '?version=1').status_code == 404
+    assert client.get(path + '?version=0').status_code == 422
+
+
+def test_opaque_offboarding_never_skips_manager_runtime_gate(api, monkeypatch):
+    app, client = api
+    monkeypatch.setenv('MODULE9_MANAGER_OFFBOARDING_DEV_ENABLED', 'true')
+    monkeypatch.setattr(app, 'require_manager_workspace', Mock(side_effect=HTTPException(503, 'Unavailable')))
+    rpc=Mock()
+    monkeypatch.setattr(app, 'manager_rpc', rpc)
+    assert client.get(ROOT + '/manager-offboarding?version=1').status_code == 503
+    rpc.assert_not_called()
+
+
+def test_opaque_offboarding_revoke_binds_request_revision_and_receipt(api, monkeypatch):
+    app, client = api
+    monkeypatch.setenv('MODULE9_MANAGER_OFFBOARDING_DEV_ENABLED', 'true')
+    rpc=Mock(return_value={'id':INVITE,'state':'revoked','revision':3})
+    monkeypatch.setattr(app, 'manager_rpc', rpc)
+    path=ROOT + f'/manager-offboarding/{INVITE}/revoke'
+    data={'expected_revision':2,'request_id':REQUEST}
+    result=client.post(path,json=data)
+    assert result.status_code == 200 and result.headers['cache-control'] == 'no-store'
+    rpc.assert_called_once_with('m9_manager_offboarding_revoke', (OWNER, 'fictional-token'),
+        {'p_client_id':CLIENT,'p_job_id':JOB,'p_invite_id':INVITE,'p_expected_revision':2,'p_request_id':REQUEST})
+    for bad in ({'id':OTHER,'state':'revoked','revision':3}, {'id':INVITE,'state':'active','revision':3},
+                {'id':INVITE,'state':'revoked','revision':4}, {'id':INVITE,'state':'revoked','revision':3,'manager_id':MANAGER}):
+        rpc.return_value=bad
+        assert client.post(path,json=data).status_code == 502
+    rpc.side_effect=HTTPException(409, 'Conflict')
+    assert client.post(path,json=data).status_code == 409
+
+
 def test_issue_returns_one_time_code_but_stores_only_digest(api, monkeypatch):
     app, client = api
     calls = []

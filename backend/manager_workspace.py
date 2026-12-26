@@ -44,6 +44,20 @@ class RevokeInput(BaseModel):
         return value
 
 
+class OffboardingRecord(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: UUID
+    state: Literal['pending', 'active', 'revoked']
+    revision: int = Field(strict=True, ge=1, le=2147483647)
+
+    @field_validator('id')
+    @classmethod
+    def nonzero_id(cls, value):
+        if not value.int:
+            raise ValueError('Invalid identifier.')
+        return value
+
+
 class FeedbackInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: UUID

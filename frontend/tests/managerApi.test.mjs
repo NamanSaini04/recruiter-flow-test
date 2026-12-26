@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { createManagerInvitation, downloadManagerRelease, feedbackInput, getManagerGrant, listGrantFeedback, listManagerGrants, listManagerHistory, listManagerInvitations, listOwnerManagerFeedback, managerUiAllowed, redeemManagerInvitation, revokeManagerInvitation, submitManagerFeedback, validManagerCode } from "../components/managerApi.js";
+import { createManagerInvitation, downloadManagerRelease, feedbackInput, getManagerGrant, listGrantFeedback, listManagerGrants, listManagerHistory, listManagerInvitations, listManagerOffboarding, listOwnerManagerFeedback, managerUiAllowed, redeemManagerInvitation, revokeManagerInvitation, revokeManagerOffboarding, submitManagerFeedback, validManagerCode } from "../components/managerApi.js";
 
 const uuid = n => `10000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const client=uuid(1),job=uuid(2),owner=uuid(3),manager=uuid(4),invite=uuid(5),candidate=uuid(6),releaseId=uuid(7),requestId=uuid(8);
@@ -39,6 +39,23 @@ test("owner lists and revokes only the scoped invitation and can inspect feedbac
   assert.equal((await listManagerHistory(client,job,1,"token"))[0].action,"feedback");
   fetch.mock.mockImplementation(async()=>json({items:[{...active,client_id:uuid(99)}]}));
   await assert.rejects(listManagerInvitations(client,job,owner,1,"token"),/Invalid manager/);
+});
+
+test("opaque offboarding keeps only bounded metadata and binds revocation receipts",async()=>{
+  const row={id:invite,state:"active",revision:2};
+  const fetch=mock.method(globalThis,"fetch",async url=>url.endsWith("/revoke")?json({...row,state:"revoked",revision:3}):json({items:[row],has_more:false}));
+  assert.deepEqual((await listManagerOffboarding(client,job,1,0,"token")).items,[row]);
+  assert.equal((await revokeManagerOffboarding(client,job,row,requestId,"token")).state,"revoked");
+  assert.deepEqual(JSON.parse(fetch.mock.calls[1].arguments[1].body),{expected_revision:2,request_id:requestId});
+  fetch.mock.mockImplementation(async()=>json({items:[{...row,manager_id:manager}],has_more:false}));
+  await assert.rejects(listManagerOffboarding(client,job,1,0,"token"),/Invalid/);
+  fetch.mock.mockImplementation(async()=>json({items:[row,row],has_more:false}));
+  await assert.rejects(listManagerOffboarding(client,job,1,0,"token"),/Invalid/);
+  fetch.mock.mockImplementation(async()=>json({...row,state:"revoked",revision:4}));
+  await assert.rejects(revokeManagerOffboarding(client,job,row,requestId,"token"),/confirmed/);
+  fetch.mock.mockImplementation(async()=>json({detail:"Unavailable"},403));
+  await assert.rejects(listManagerOffboarding(client,job,1,0,"token"),error=>error.status===403);
+  await assert.rejects(revokeManagerOffboarding(client,job,{...row,state:"revoked"},requestId,"token"),/Invalid/);
 });
 
 test("manager only receives an assigned release and its separate feedback history",async()=>{
