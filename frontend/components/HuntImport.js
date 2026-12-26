@@ -97,7 +97,13 @@ export function HuntImport({job, token, disabled, onAuthError, onAccessDenied, o
   async function refreshRecovery(offset = 0) {
     await run(async current => {
       const page = await listHuntRecovery(job.client_id,job.id,token,offset);
-      if (current()) setRecovery({scope,epoch,...page});
+      if (current()) {
+        setRecovery({scope,epoch,...page});
+        // A previous processing response may have been lost after commit.
+        // Refresh the separately authorized candidate list only after a
+        // persisted receipt confirms a saved or duplicate profile.
+        if (page.batches.some(batch => batch.items.some(item => ["successful", "duplicate"].includes(item.status)))) onImported?.();
+      }
     }, "Recoverable imports could not be loaded. Please retry.");
   }
   async function startRecovery() {

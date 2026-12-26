@@ -44,7 +44,10 @@ async function main() {
       data=recovery;
     } else if (path === root + "/import/history") data = {events:[{request_id:savedRequest.request_id,actor_id:OWNER,created_count:48,duplicate_count:1,created_at:"2026-12-25T00:00:00Z"}]};
     else if (savedRequest && path === root + "/import/history/" + savedRequest.request_id + "/items") data = {available:true,items:Array.from({length:49},(_,i)=>({candidate_id:`20000000-0000-4000-8000-${String(i).padStart(12,"0")}`,created:i<48}))};
-    else if (path === root + "/candidates") data = {candidates:[],has_more:false};
+    else if (path === root + "/candidates") {
+      const item = recovery?.items.find(value => value.status === "successful");
+      data = {candidates:item ? [{id:item.candidate_id,job_id:JOB,source_url:item.source_url,source_title:item.source_title,source_provider:"recruiter_submitted",status:"Hunted",linked_application_id:null,link_revision:0,created_by:OWNER,created_at:"2026-12-25T00:00:00Z"}] : [],has_more:false};
+    }
     else {status = 404; data = {};}
     return route.fulfill({status,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify(data)});
   });
@@ -85,6 +88,11 @@ async function main() {
     const resumed=page.getByRole("region",{name:"Import HUNT candidates"});
     await resumed.getByRole("button",{name:"Load recoverable imports"}).click();
     await resumed.getByText("Fictional 0: successful").waitFor();
+    const savedProfile = page.getByRole("group", {name:"Saved profile"});
+    await savedProfile.getByRole("link", {name:"Fictional 0"}).waitFor();
+    const comparison = page.getByRole("region", {name:"Candidate comparison"});
+    await comparison.getByRole("button", {name:"Load saved HUNT profiles"}).click();
+    await comparison.getByLabel("Fictional 0 (unverified profile title)").check();
     await resumed.getByRole("button",{name:"Continue pending profiles"}).click();
     await resumed.getByText("Fictional 1: failed",{exact:false}).waitFor();
     await resumed.getByRole("button",{name:"Retry failed profiles"}).click();

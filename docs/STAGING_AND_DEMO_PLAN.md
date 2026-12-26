@@ -4,6 +4,8 @@ This is a **planning document**, not authorization to deploy, change configurati
 
 Use the [fictional assessment acceptance checklist](FICTIONAL_ASSESSMENT_ACCEPTANCE.md) for fixture lifecycle, recovery, mixed HUNT/APPLY release and manager authorization checks. Its offline preflight does not replace real local authorization or Storage verification. Record passed, failed, mocked and unrun cases against the exact release-candidate SHA before seeking a separate staging decision.
 
+The current fictional browser checks include `hunt_import.browser.cjs` for an interrupted import through saved-profile recovery and comparison selection, and `manager_workspace.browser.cjs` for assigned-version access, feedback and revocation. They use separate intercepted states and mock every API response. For a loopback-only rehearsal, start the frontend with `NEXT_PUBLIC_API_URL=http://127.0.0.1:18080`, `NEXT_PUBLIC_HUNT_IMPORT_DEV_ENABLED=true`, `NEXT_PUBLIC_MANAGER_DEV_ENABLED=true` and `NEXT_PUBLIC_MANAGER_OFFBOARDING_DEV_ENABLED=true`; set `TEST_URL` to that frontend and run each script separately, with `TEST_MANAGER_OFFBOARDING=true` for the offboarding scene. These are local UI opt-ins only, not instructions to enable database or remote gates. Reload comparison choices after an import. If a HUNT operation was already busy when recovered receipts were loaded, manually reload saved candidates once it finishes.
+
 ## Required decisions before a staging change
 
 - [ ] Name the release owner, database operator, security reviewer, approver and incident contact; agree the release window, affected users, stop criteria and communication plan. Record the separately approved change ticket and exact code SHA. A plan or a stakeholder demo is not deployment approval.
