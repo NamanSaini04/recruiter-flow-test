@@ -19,7 +19,7 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
-  let mode = "valid", count = 0, listReads = 0, paging = false, markHeld, releaseHeld, markDeniedHeld, releaseDeniedHeld, markCloseDenied, releaseCloseDenied, holdList = false, markListHeld, releaseList;
+  let mode = "valid", cvMode = "valid", count = 0, listReads = 0, paging = false, markHeld, releaseHeld, markDeniedHeld, releaseDeniedHeld, markCloseDenied, releaseCloseDenied, holdList = false, markListHeld, releaseList;
   const held = new Promise(resolve => { markHeld = resolve; });
   const deniedHeld = new Promise(resolve => { markDeniedHeld = resolve; });
   const closeDenied = new Promise(resolve => { markCloseDenied = resolve; });
@@ -40,7 +40,7 @@ async function main() {
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "authorization,content-type" } });
     assert.equal(req.headers().authorization, "Bearer fictional-recruiter-token");
     if (path === `/clients/${CLIENT}/jobs/${JOB}/applications/${APP}/cv`)
-      return route.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers: {"access-control-allow-origin": "*"}, body: "fictional DOCX response" });
+      return cvMode === "changed" ? route.fulfill({status:409,contentType:"application/json",headers:{"access-control-allow-origin":"*"},body:JSON.stringify({detail:"Changed"})}) : route.fulfill({ status: 200, contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers: {"access-control-allow-origin": "*"}, body: "fictional DOCX response" });
     let data, status = 200;
     if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
     else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Fictional Engineer", location: "Fictional location", status: "Active",
@@ -84,6 +84,9 @@ async function main() {
     await card.getByText("Notice period: 0 days").waitFor();
     const [download] = await Promise.all([page.waitForEvent("download"), card.getByRole("button", {name:"Download CV"}).click()]);
     assert.equal(download.suggestedFilename(), "candidate-cv.docx");
+    cvMode="changed";await card.getByRole("button",{name:"Download CV"}).click();
+    await page.getByRole("region",{name:"Candidate applications"}).getByRole("alert").getByText("The application, CV or requisition changed.",{exact:false}).waitFor();
+    assert.equal(await card.getByText("Fictional Applicant",{exact:true}).count(),1);cvMode="valid";
     const details = card.locator("details").filter({ hasText: "View screening answers" });
     await details.locator("summary").click();
     await details.getByText("Captured original question?").waitFor();

@@ -380,6 +380,54 @@ def test_owner_downloads_pdf_attachment(recruiter):
     assert url.endswith("/storage/v1/object/authenticated/talent-candidate-cvs/" + APP + "/cv.pdf")
     assert kwargs["headers"]["apikey"] == "sb_secret_test_only"
     assert kwargs["follow_redirects"] is False
+    reads = [call for call in recruiter.calls if call[0] == '/rest/v1/talent_applications']
+    assert len(reads) == 2 and reads[0] == reads[1]
+
+
+@pytest.mark.parametrize('denial', [401, 403, 404, 503])
+def test_cv_is_not_returned_if_signed_access_is_lost_during_storage_read(recruiter, monkeypatch, denial):
+    original_cloud = recruiter.app.cloud
+    state = {'downloaded': False}
+    def signed_cloud(method, path, token=None, **kwargs):
+        if state['downloaded'] and path == '/rest/v1/talent_applications':
+            if denial == 404:
+                return []  # RLS can represent revoked access as an empty list.
+            raise HTTPException(denial, 'Unavailable')
+        return original_cloud(method, path, token, **kwargs)
+    def storage_read(*_args, **_kwargs):
+        state['downloaded'] = True
+        return PDF
+    monkeypatch.setattr(recruiter.app, 'cloud', signed_cloud)
+    monkeypatch.setattr(recruiter.app, 'download_candidate_cv', storage_read)
+    result = recruiter.client.get(CV)
+    assert state['downloaded'] and result.status_code == denial
+    assert PDF not in result.content and result.headers.get('content-type') != 'application/pdf'
+
+
+def test_cv_metadata_change_during_storage_read_fails_closed(recruiter, monkeypatch):
+    def storage_read(*_args, **_kwargs):
+        recruiter.state['metadata']['cv_object_path'] = APP + '/cv.docx'
+        return PDF
+    monkeypatch.setattr(recruiter.app, 'download_candidate_cv', storage_read)
+    result = recruiter.client.get(CV)
+    assert result.status_code == 409 and PDF not in result.content
+
+
+def test_job_closure_during_storage_read_prevents_cv_delivery(recruiter, monkeypatch):
+    original_cloud = recruiter.app.cloud
+    state = {'downloaded': False}
+    def signed_cloud(method, path, token=None, **kwargs):
+        data = original_cloud(method, path, token, **kwargs)
+        if state['downloaded'] and path == '/rest/v1/talent_roles':
+            return [{**data[0], 'status': 'Closed'}]
+        return data
+    def storage_read(*_args, **_kwargs):
+        state['downloaded'] = True
+        return PDF
+    monkeypatch.setattr(recruiter.app, 'cloud', signed_cloud)
+    monkeypatch.setattr(recruiter.app, 'download_candidate_cv', storage_read)
+    result = recruiter.client.get(CV)
+    assert result.status_code == 409 and PDF not in result.content
 
 
 def test_wrong_cv_path_never_downloaded(recruiter):

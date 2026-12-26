@@ -3889,16 +3889,8 @@ def override_candidate_score(client_id: UUID, job_id: UUID, application_id: UUID
     response.headers["Cache-Control"] = "no-store"
     return result
 
-@app.get(
-    "/clients/{client_id}/jobs/{job_id}/"
-    "applications/{application_id}/cv"
-)
-def download_job_application_cv(
-    client_id: UUID,
-    job_id: UUID,
-    application_id: UUID,
-    user=Depends(identity),
-):
+def authorized_application_cv_source(client_id, job_id, application_id, user):
+    """Read CV metadata through the signed owner/session and application RLS path."""
     _, token = require_owned_application_job(
         client_id,
         job_id,
@@ -3956,6 +3948,20 @@ def download_job_application_cv(
             "Invalid CV metadata.",
         )
 
+    return token, stored_path, cv_format, size
+
+
+@app.get(
+    "/clients/{client_id}/jobs/{job_id}/"
+    "applications/{application_id}/cv"
+)
+def download_job_application_cv(
+    client_id: UUID,
+    job_id: UUID,
+    application_id: UUID,
+    user=Depends(identity),
+):
+    token, stored_path, cv_format, size = authorized_application_cv_source(client_id, job_id, application_id, user)
     headers = candidate_service_headers()
 
     download_args = (
@@ -3965,6 +3971,14 @@ def download_job_application_cv(
         size,
     )
     content = download_candidate_cv(*download_args) if cv_format[0] == "pdf" else download_candidate_cv(*download_args, cv_format="docx")
+
+    # The service-credential Storage read is a separate transaction. Recheck
+    # the signed owner, session, RLS and metadata after the buffered read so a
+    # revocation observed during that read prevents delivery. This is not an
+    # atomic revocation guarantee: access can change again after this check.
+    current = authorized_application_cv_source(client_id, job_id, application_id, user)
+    if current != (token, stored_path, cv_format, size):
+        raise HTTPException(409, "Application CV changed. Reload before retrying.")
 
     return Response(
         content=content,

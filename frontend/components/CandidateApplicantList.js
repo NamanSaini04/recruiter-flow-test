@@ -76,7 +76,7 @@ export function CandidateApplicantList({
     setVisibleEpoch(accessEpoch);
   }, [accessEpoch, visibleEpoch]);
 
-  async function run(action) {
+  async function run(action, operation = "") {
     if (locked.current || generationActive || disabled || !token || latestEpoch.current !== accessEpoch) return;
 
     locked.current = true;
@@ -106,7 +106,9 @@ export function CandidateApplicantList({
         if (!canApply()) return;
       }
 
-      setError("Could not complete the applicant request.");
+      setError(operation === "cv" && err.status === 409
+        ? "The application, CV or requisition changed. Refresh applicants and check the job before retrying."
+        : "Could not complete the applicant request.");
     } finally {
       if (sameScope()) {
         locked.current = false;
@@ -171,7 +173,7 @@ export function CandidateApplicantList({
       window.setTimeout(() => {
         URL.revokeObjectURL(url);
       }, 1000);
-    });
+    }, "cv");
   }
 
   if (visibleEpoch !== accessEpoch) return <section aria-label="Candidate applications"><h3>Candidate applications</h3><p role="status">Refreshing candidate access…</p></section>;
