@@ -24,7 +24,7 @@ function ScoreMeter({ value, label }) {
 
 // Each column is a separate assessed record. Linked HUNT/APPLY records are
 // not merged: their recruiter-asserted identity link is not independently verified.
-export function CandidateComparison({ job, token, disabled, onAuthError, onSelectForShortlist, onShortlistAccessDenied, accessEpoch }) {
+export function CandidateComparison({ job, token, disabled, onAuthError, onSelectForShortlist, shortlistSelected = [], onShortlistAccessDenied, accessEpoch }) {
   const [pages, setPages] = useState({ apply: null, hunt: null });
   const [selected, setSelected] = useState([]);
   const [result, setResult] = useState(null);
@@ -161,6 +161,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
     <p>HUNT profile titles are unverified discovery metadata, not competency evidence. Linked HUNT and APPLY records remain separate; a recruiter-asserted identity link is not independent verification.</p>
     <p>Captured frameworks, weights and definitions may differ. A matching competency name does not establish identical assessment criteria.</p>
     <p>Interview and psychometric records are loaded separately for each candidate. Their versions may have changed since the assessment comparison was loaded. No combined score or ranking is calculated; the recruiter decides.</p>
+    <p>Queue individual candidates from a completed comparison, then add them to the shortlist draft. Queuing does not save or release a shortlist.</p>
     {(["apply", "hunt"]).map(kind => {
       const page = pages[kind], heading = kind === "apply" ? "APPLY applications" : "saved HUNT profiles";
       return <section key={kind} aria-label={`Choose ${heading}`}>
@@ -198,8 +199,9 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       <ComparisonOverlay items={result} selected={selected} />
       <div className="comparison-radar-grid">{result.map((item, index) => <ComparisonRadar key={candidateKey(item)} item={item} label={selected[index].label} />)}</div>
     </section>}
+    {result && shortlistSelected.length >= 25 && <p role="status">The shortlist queue is full. Remove a queued candidate before adding another.</p>}
     {result && <div className="comparison-table-region" role="region" aria-label="Scrollable candidate assessment comparison" tabIndex={0}>
-      <table className="comparison-table"><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => <th scope="col" key={candidateKey(item)}>{selected[index].label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}</th>)}</tr></thead>
+      <table className="comparison-table"><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => { const choice = selected[index], queued = shortlistSelected.some(value => candidateKey(value) === candidateKey(choice)); return <th scope="col" key={candidateKey(item)}>{choice.label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}<br /><button type="button" disabled={Boolean(busy) || disabled || denied || !onSelectForShortlist || queued || shortlistSelected.length >= 25} aria-label={`Queue ${choice.label} (${item.kind.toUpperCase()} ${item.id}) for shortlist`} onClick={() => onSelectForShortlist?.([choice])}>{queued ? "Queued for shortlist" : "Queue for shortlist"}</button></th>; })}</tr></thead>
         <tbody><tr><th scope="row">Version and overall scores</th>{result.map(item => <td key={candidateKey(item)}>{item.assessment ? <>
           <p>Assessment {item.assessment.assessment_id}{item.assessment.version ? `, version ${item.assessment.version}` : ""}; captured framework revision {item.assessment.competency_revision}.</p>
           <p><strong>{assessmentProvenance(item.assessment.model_id)}</strong></p>

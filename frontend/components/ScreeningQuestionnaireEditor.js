@@ -493,7 +493,7 @@ export function ScreeningQuestionnaireEditor({
   accessEpoch={shortlistAccessEpoch}
 />
         <HuntWorkspace key={`hunt:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
-        <CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
+        <CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} shortlistSelected={visibleShortlistSelection} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <InterviewPanel key={`interview:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <PsychometricPanel key={`psychometric:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <BulkAssessmentPanel key={`bulk:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />

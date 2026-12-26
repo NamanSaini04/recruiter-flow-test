@@ -45,6 +45,12 @@ async function main() {
     else if (path === root + "/applications") data = { applications: [...(submitted ? [apply(APP)] : []), apply(APP2)], has_more: false };
     else if (path === root + "/hunt/candidates") { if (mode === "source-denied") { status = 403; data = { detail: "Denied" }; } else data = { candidates: [hunt], has_more: false }; }
     else if (path === root + `/applications/${APP}/review` && mode === "held-nested-401") { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); status = 401; data = { detail: "Expired" }; }
+    else if (path === root + `/applications/${APP}/review`) data = {application_id:APP,job_id:JOB,stage:"Applied",assessment_id:AID,overrides:[{competency_name:"Python",score:75,event_id:1}],events:[{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}],has_more:false,adjusted_overall_score:75,adjusted_coverage:100};
+    else if (path === root + `/applications/${APP}/assessment`) data = {assessment:{model_id:"fictional-mock-only",assessment_id:AID,application_id:APP,job_id:JOB,competency_revision:1,screening_revision:1,overall_score:80,coverage:100,assessment_result:captured.assessment_result}};
+    else if (path === root + `/applications/${APP}/assessment-context`) data = {application_id:APP,job_id:JOB,competency_revision:1,screening_revision:1,competency_framework:framework};
+    else if (path === root + `/hunt/candidates/${HUNT}/assessment`) data = {assessment:{...huntCaptured,candidate_id:HUNT,job_id:JOB,version:1,generated_by:OWNER,generated_at:"2026-12-23T10:00:00Z",model_id:"fictional-mock-only",rubric_version:"fictional-v1",competency_framework:framework,evidence_source:"recruiter_submitted_unverified",evidence_text:"Built a fictional Python service."},overrides:[{competency_name:"Python",score:65,event_id:2}],events:[],has_more:false,is_latest:true,adjusted_overall_score:65,adjusted_coverage:100};
+    else if (path === root + "/interviews") data = {interviews:parsed.searchParams.get("candidate_id") === APP ? [interview(interviewVersion)] : [],has_more:false};
+    else if (path === `/module9/interviewer${root}/interviews/${INTERVIEW}/scorecards`) data = {items:[{assignment_id:ASSIGNMENT,interview_id:INTERVIEW,client_id:CLIENT,job_id:JOB,candidate_kind:"apply",interviewer_id:TEMPLATE,revision:1,request_id:QUESTION,actor_id:TEMPLATE,created_at:"2026-12-23T10:00:00Z",evaluations:[{competency_name:"Python",rating:4,evidence:"Fictional separate interviewer evidence",note:""}]}],has_more:false};
     else if (path === base + "/capabilities" && method === "GET") { if (typeof mode === "number") { status = mode; data = {detail:"Unavailable"}; } else data = {review_mode:reviewMode}; }
     else if (path === base + "/draft" && method === "GET") { if (typeof mode === "number") { status = mode; data = { detail: "Unavailable" }; } else data = withLabels(draft); }
     else if (path === base + "/draft" && method === "PUT") {
@@ -115,12 +121,35 @@ async function main() {
     await openWorkspace();
     const panel = page.getByRole("region", { name: "Shortlist management" });
     await page.getByRole("button", { name: "Load applicants" }).click();
-    await page.getByRole("group", { name: "Fictional Applicant 5" }).getByRole("button", { name: "Select for shortlist draft" }).click();
     const source = page.getByRole("region", { name: "HUNT candidates" });
     await source.getByRole("button", { name: "Load saved HUNT candidates" }).click();
-    await source.getByRole("group", { name: "Saved profile" }).getByRole("button", { name: "Select for shortlist draft" }).click();
     const comparison = page.getByRole("region", { name: "Candidate comparison" });
     await comparison.getByRole("button", { name: "Load APPLY applications" }).click();
+    await comparison.getByLabel("Fictional Applicant 5").check();
+    await comparison.getByRole("button", {name:"Load saved HUNT profiles"}).click();
+    await comparison.getByLabel("Unverified profile title (unverified profile title)").check();
+    await comparison.getByRole("button", {name:"Compare selected candidates"}).click();
+    const comparisonTable=comparison.getByRole("table",{name:"Candidate assessment comparison"});
+    await comparisonTable.getByText("Original AI score: 80 / 100.",{exact:false}).waitFor();
+    await comparisonTable.getByText("Recruiter-adjusted score: 75 / 100",{exact:false}).waitFor();
+    await comparisonTable.getByText("Recruiter-submitted evidence (unverified)",{exact:false}).waitFor();
+    const interviewRegion=comparisonTable.getByRole("region",{name:"Interview records"}).nth(0);
+    await interviewRegion.getByRole("button",{name:"Load interview records"}).click();
+    await interviewRegion.getByText("Fictional interview evidence version 2",{exact:false}).waitFor();
+    if (process.env.TEST_SEPARATE_INTERVIEWER === "true") {
+      const separate=interviewRegion.getByRole("region",{name:"Separate interviewer scorecards"});
+      await separate.getByRole("button",{name:"Load separate interviewer scorecards"}).click();
+      await separate.getByText("Fictional separate interviewer evidence",{exact:false}).waitFor();
+      await separate.getByText("4 / 5 (interviewer)",{exact:false}).waitFor();
+    }
+    const applyQueue=comparisonTable.getByRole("button",{name:`Queue Fictional Applicant 5 (APPLY ${APP}) for shortlist`});
+    await applyQueue.click();assert.equal(await applyQueue.isDisabled(),true);
+    const huntQueue=comparisonTable.getByRole("button",{name:`Queue Unverified profile title (HUNT ${HUNT}) for shortlist`});
+    await huntQueue.click();assert.equal(await huntQueue.isDisabled(),true);
+    await panel.getByRole("button",{name:"Remove Unverified profile title from queue"}).click();
+    assert.equal(await huntQueue.isEnabled(),true);await huntQueue.click();
+    assert.equal(draft.revision,0);assert.equal(releases.length,0);
+    assert.equal(await comparisonTable.count(),1);
     await comparison.getByLabel("Fictional Applicant 6").check();
     await comparison.getByRole("button", { name: "Select these for shortlist draft" }).click();
     await panel.getByText("Queued from the workspace: 3 / 25.", { exact: false }).waitFor();
@@ -161,6 +190,7 @@ async function main() {
     await snapshot.getByText("Original AI score: 60 / 100.", { exact: false }).waitFor();
     await snapshot.getByText("Fictional interview evidence version 2", {exact:false}).waitFor();
     assert.equal(await snapshot.getByText("Fictional interview evidence version 3", {exact:false}).count(),0);
+    assert.equal(await snapshot.getByText("Fictional separate interviewer evidence", {exact:false}).count(),0);
     await snapshot.getByText("response version 1", {exact:false}).waitFor();
     await snapshot.getByText("Psychometric results were not captured.").waitFor();
     for (const [button, extension] of [["Download this version as PDF", "pdf"], ["Download this version as Excel", "xlsx"]]) {
