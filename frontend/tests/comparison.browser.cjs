@@ -94,7 +94,7 @@ async function main() {
     else if ([APP2, APP3].some(id => path === root + `/applications/${id}/assessment-context`) && mode === "overlay-four") {
       const id = path.split("/").at(-2); data = { application_id:id, job_id:JOB, competency_revision:1, screening_revision:1, competency_framework:radarFramework };
     }
-    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: (mode.startsWith("radar") || mode.startsWith("overlay")) ? radarFramework : framework };
+    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: (mode.startsWith("radar") || mode.startsWith("overlay")) ? radarFramework : framework, screening_questionnaire: questionnaire };
     else if (path === root + `/hunt/candidates/${HUNT}/assessment`) {
       if (mode === "held") { status = 403; data = { detail: "Denied" }; }
       else data = mode.startsWith("overlay") ? { assessment: mode === "overlay-missing" ? huntOverlayMissing : huntOverlay, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: mode === "overlay-missing" ? null : 31, adjusted_coverage: mode === "overlay-missing" ? 75 : 100 } : { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
@@ -144,6 +144,8 @@ async function main() {
     await table.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).waitFor();
     await table.getByText("No saved assessment. Scores and evidence are unavailable.").first().waitFor();
     await table.getByText("Original AI score: 80 / 100.").waitFor();
+    await table.getByText("Captured question: Describe a project.").waitFor();
+    await table.getByText("Captured screening questionnaire revision: 1.").waitFor();
     await table.getByText("Recruiter-adjusted score: 75 / 100 (manual override).").waitFor();
     assert.equal(await table.getByRole("meter", { name: "Original AI score for Python: Fictional Applicant 5" }).getAttribute("value"), "80");
     assert.equal(await table.getByRole("meter", { name: "Recruiter-adjusted score for Python: Fictional Applicant 5" }).getAttribute("value"), "75");

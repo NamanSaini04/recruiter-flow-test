@@ -102,7 +102,7 @@ async function loadCandidate(clientId, jobId, token, selection) {
   }
   if ((assessment?.assessment_id ?? null) !== review.assessment_id) throw conflict();
   validateOverrides(review.overrides, assessment, framework);
-  return { kind, id, assessment, framework, overrides: withOverrideProvenance(review.overrides, review.events, assessment, kind),
+  return { kind, id, assessment, framework, screeningQuestions: data?.screeningQuestions ?? null, overrides: withOverrideProvenance(review.overrides, review.events, assessment, kind),
     adjusted_overall_score: review.adjusted_overall_score,
     adjusted_coverage: review.adjusted_coverage };
 }

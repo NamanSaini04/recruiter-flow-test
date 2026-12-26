@@ -18,7 +18,7 @@ const framework = { competencies: [
   { name: "Python", description: "Programming", weight: 60 },
   { name: "SQL", description: "Data", weight: 40 },
 ] };
-const context = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
+const context = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework, screening_questionnaire: {questions} };
 const assessment = { model_id: "fictional-mock-only", assessment_id: ASSESSMENT, application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, overall_score: null, coverage: 60,
   assessment_result: { competencies: [
     { competency_name: "Python", score: 80, rationale: "Relevant example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] },
@@ -115,11 +115,13 @@ async function main() {
     await page.getByText("View requisition details").click();
     await page.getByRole("button", { name: "Load applicants" }).click();
     await page.getByText("Demo Candidate").waitFor();
-    await page.getByText("Generating sends this application's CV and screening answers to OpenAI for assessment.").waitFor();
+    await page.getByText("Candidate assessment generation is currently unavailable", {exact:false}).waitFor();
     assessmentMode = "slow";
     await page.getByRole("button", { name: "Load assessment", exact: true }).click();
     await page.getByRole("status").getByText("Loading assessment...").waitFor();
     await page.getByText("Evidence coverage: 60%").waitFor();
+    await page.getByText("Captured question: Describe a Python project.").waitFor();
+    await page.getByText("Captured screening questionnaire revision: 1.").waitFor();
     await page.getByText("FICTIONAL MOCK ASSESSMENT", { exact: false }).first().waitFor();
     const candidateCard = page.getByRole("group", {name:"Demo Candidate"});
     const psych = candidateCard.getByRole("region", {name:"Psychometric assessments"});

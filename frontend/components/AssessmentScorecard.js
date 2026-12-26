@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { generateApplicationAssessment, getApplicationAssessment, getApplicationAssessmentHistory } from "./api";
 import { assessmentAttemptStore } from "./assessmentAttempts";
 import { assessmentProvenance } from "./assessmentProvenance";
+import { capturedScreeningQuestion } from "./screeningCitation";
 
 export function AssessmentScorecard({ ownerId, clientId, jobId, applicationId, token, disabled, onAuthError, onAccessDenied, onGenerationStateChange }) {
   const [state, setState] = useState({ status: "idle" });
@@ -144,8 +145,7 @@ export function AssessmentScorecard({ ownerId, clientId, jobId, applicationId, t
         {visible.status === "generating" ? "Generating assessment..." : "Generate assessment"}
       </button>
       {" "}<button type="button" onClick={() => loadVersions()} disabled={disabled || !token || ["loading", "generating", "history-loading"].includes(visible.status)}>Load assessment versions</button>
-      <p>Generation is available only when the isolated local assessment service is explicitly enabled. Recruiters review recommendations and make decisions.</p>
-      <p>Generating sends this application's CV and screening answers to OpenAI for assessment.</p>
+      <p>Candidate assessment generation is currently unavailable pending privacy and authorization verification. Previously saved assessments remain available for recruiter review.</p>
       {recovery.scope === scope && recovery.status === "error" && <p role="alert">Assessment request recovery is unavailable. Enable browser session storage and reload before generating.</p>}
       {attempt.current && <div><p>A request ID is saved for this recruiter and application in this browser tab. Retry uses that same ID. A previous request might still complete; a request that remains pending requires operator reconciliation. Load the latest assessment before intentionally starting a new request.</p>
         {terminalAttempt && <p>The service confirmed this request failed before dispatch. Load the latest assessment before starting a new request.</p>}
@@ -163,6 +163,7 @@ export function AssessmentScorecard({ ownerId, clientId, jobId, applicationId, t
       {visible.status === "ready" && <div>
         <h4>Assessment scorecard</h4>
         <p><strong>{assessmentProvenance(assessment.model_id)}</strong></p>
+        <p>Captured screening questionnaire revision: {assessment.screening_revision}.</p>
         {visible.historical && <p>Historical assessment view. Candidate review and overrides apply to the latest assessment.</p>}
         <p>AI recommendations require recruiter review. Humans make hiring decisions.</p>
         <p>Overall score: {assessment.overall_score === null ? "Not available — evidence is incomplete" : `${assessment.overall_score} / 100`}</p>
@@ -175,7 +176,8 @@ export function AssessmentScorecard({ ownerId, clientId, jobId, applicationId, t
             <p>Rationale: {item.rationale}</p>
             <strong>Supporting evidence</strong>
             {item.evidence.length ? <ul>{item.evidence.map((e, i) => <li key={i}>
-              {e.source === "cv" ? "CV" : `Screening question ${e.question_id}`}: “{e.quote}”
+              {e.source === "cv" ? "Submitted CV" : `Screening question ${e.question_id}`}: “{e.quote}”
+              {e.source === "screening" && <p>Captured question: {capturedScreeningQuestion(visible.data.screeningQuestions, e, item.competency_name) ?? "Unavailable for this citation."}</p>}
             </li>)}</ul> : <p>No supporting evidence provided.</p>}
             <strong>Missing information</strong>
             {item.missing_evidence.length ? <ul>{item.missing_evidence.map((e, i) => <li key={i}>{e}</li>)}</ul> : <p>None reported.</p>}

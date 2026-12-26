@@ -117,7 +117,7 @@ async function main() {
     await hunt.getByRole("button", { name: "Load assessment", exact: true }).click();
     await hunt.getByText("Overall score: 80 / 100").waitFor();
     const independent = hunt.getByRole("region", { name: "Independent HUNT assessment" });
-    await independent.getByText("Generating sends the supplied text to OpenAI for assessment.").waitFor();
+    await independent.getByText("Candidate assessment generation is currently unavailable", {exact:false}).waitFor();
     await independent.getByLabel("Recruiter-supplied evidence").fill(huntEvidence);
     await independent.getByLabel("I attest this is separately supplied, job-relevant evidence for this candidate.").check();
     await independent.getByLabel("I confirm this evidence is not a search snippet or profile title.").check();

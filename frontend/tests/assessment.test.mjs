@@ -7,6 +7,7 @@ const client = "10000000-0000-4000-8000-000000000001";
 const job = "10000000-0000-4000-8000-000000000002";
 const app = "10000000-0000-4000-8000-000000000003";
 const context = { application_id: app, job_id: job, competency_revision: 1, screening_revision: 2,
+  screening_questionnaire: { questions: [{ competency_name: "Python", question: "Describe a fictional project.", evaluation_guidance: "Look for examples." }] },
   competency_framework: { competencies: [
     { name: "Python", description: "Programming", weight: 60 },
     { name: "SQL", description: "Data", weight: 40 },
@@ -36,11 +37,20 @@ test("assessment and captured context use authenticated scoped requests", async 
   assert.equal(result.assessment.overall_score, null);
   assert.equal(result.assessment.coverage, 60);
   assert.equal(result.framework.competencies[0].weight, 60);
+  assert.equal(result.screeningQuestions[0].question, "Describe a fictional project.");
   assert.equal(fetch.mock.calls.length, 2);
   for (const call of fetch.mock.calls) {
     assert.match(call.arguments[0], new RegExp(`/clients/${client}/jobs/${job}/applications/${app}/assessment`));
     assert.equal(call.arguments[1].headers.Authorization, "Bearer demo-token");
     assert.equal(call.arguments[1].cache, "no-store");
+  }
+});
+
+test("missing, malformed or foreign questionnaire does not invent citation context", async () => {
+  const fetch = mock.method(globalThis, "fetch", async url => url.endsWith("assessment-context") ? json(context) : json({ assessment }));
+  for (const screening_questionnaire of [undefined, {questions:[]}, {questions:[{competency_name:"Other", question:"Wrong question", evaluation_guidance:"Examples"}]}]) {
+    fetch.mock.mockImplementation(async url => url.endsWith("assessment-context") ? json({...context, screening_questionnaire}) : json({assessment}));
+    assert.equal((await getApplicationAssessment(client, job, app, "demo-token")).screeningQuestions, null);
   }
 });
 

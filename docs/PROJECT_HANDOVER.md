@@ -1,5 +1,15 @@
 # AI by AI Talent Platform: project handover and gap analysis
 
+## Assessment citation context — 26 December 2026
+
+Starting from `36e0376`, the APPLY assessment scorecard and live comparison show the captured screening questionnaire revision and, for a screening citation, the corresponding captured question when its validated positional ID and competency match. The data comes from the already authorized assessment-context read, bound to the application's saved assessment and screening revisions; the current requisition questionnaire is never substituted. Missing, malformed, out-of-range or competency-mismatched question context is labelled unavailable. The quoted evidence remains the existing saved assessment citation; displaying its question does not independently verify the answer, its relevance or the assessment. HUNT remains separate and its recruiter-supplied evidence remains unverified. Original assessments, overrides, snapshots and export formats are unchanged.
+
+The APPLY and HUNT UI now accurately states that candidate assessment generation is currently unavailable pending privacy and authorization verification. The existing server-side hard stop and disabled provider behavior are unchanged; fictional browser responses can still simulate older generation and recovery paths and are not evidence of real generation. Existing assessment requests and recovery data are not modified by this change.
+
+Focused verification passed: 32 frontend tests, 68 backend assessment-context and privacy-stop tests, the production build, and fictional intercepted APPLY, HUNT and comparison browser workflows. The browser APIs are mocked; these checks do not prove real Auth/PostgREST, full migrations or deployed operation.
+
+Independent verification must check real local Auth/PostgREST scope and revocation, captured questionnaire revision and positional identity for two fictional jobs, missing and mismatched context, older assessment versions and concurrent source changes. No real candidate evidence or provider calls. Unapproved separate CV/questionnaire scoring, psychometric role-fit and interview aggregation remain unavailable; privacy safeguards and independent authorization review remain prerequisites for real provider dispatch. Separate interviewer scorecards are not captured in released snapshots or exports. Human reviewers retain decisions.
+
 ## Interviewer scorecard disclosure checkpoint — 26 December 2026
 
 From `0be5e7f`, the recruiter draft and release preview, the released snapshot view and the isolated manager view explicitly say that separately attributed interviewer scorecards are not included in releases or PDF/Excel reports. The enhanced review wording now distinguishes recruiter-entered interview records from those separate scorecards. This prevents the existing live comparison from implying that its separate 1–5 evaluations will be released. It does not add capture, new database or backend access, change historical snapshots or reports, alter scoring, or make any release available that was blocked before.

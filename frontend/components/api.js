@@ -1291,7 +1291,15 @@ export async function getApplicationAssessment(clientId, jobId, applicationId, t
     }
     names.add(item.competency_name);
   }
-  return { assessment, framework };
+  // Older/malformed responses must never be supplemented with the current
+  // job questionnaire. The assessment context is bound to the captured
+  // screening revision above; omit question text if it cannot be validated.
+  let screeningQuestions = null;
+  try {
+    const captured = prepareScreeningQuestionnaire(context.screening_questionnaire).questions;
+    if (captured.every(q => framework.competencies.some(c => c.name === q.competency_name))) screeningQuestions = captured;
+  } catch { /* Citation numbers remain usable; question text is unavailable. */ }
+  return { assessment, framework, screeningQuestions };
 }
 
 export async function downloadApplicationCV(

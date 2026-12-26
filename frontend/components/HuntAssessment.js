@@ -114,8 +114,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
   return <section aria-label="Independent HUNT assessment" style={{ marginTop: 16 }}>
     <h5>Independent HUNT assessment</h5>
     <p>Provide separate job-relevant evidence. Search results, profile titles, URLs and linked applications are not automatically used as evidence. The source is recruiter-attested and not independently verified. Recruiters make hiring decisions.</p>
-    <p>Generation is available only when the isolated local assessment service is explicitly enabled.</p>
-    <p>Generating sends the supplied text to OpenAI for assessment.</p>
+    <p>Candidate assessment generation is currently unavailable pending privacy and authorization verification. Previously saved assessments remain available for recruiter review.</p>
     <form onSubmit={generate}>
       <label>Recruiter-supplied evidence<textarea required maxLength={10000} value={evidence} disabled={disabled || attempt.current?.evidence != null} onChange={e => setEvidence(e.target.value)} /></label>
       <label><input type="checkbox" checked={attested} disabled={disabled || attempt.current?.evidence != null} onChange={e => setAttested(e.target.checked)} /> I attest this is separately supplied, job-relevant evidence for this candidate.</label>

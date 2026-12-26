@@ -73,6 +73,14 @@ test("mixed comparison uses authenticated scoped existing APIs and retains separ
   }
 });
 
+test("APPLY comparison retains only its captured questionnaire context", async () => {
+  const questionnaire = {questions:[{competency_name:"Python",question:"Describe a fictional project.",evaluation_guidance:"Look for examples."}]};
+  fetchFixture({context:json({...context,screening_questionnaire:questionnaire})});
+  const [applied, sourced] = await loadComparison(client, job, "fictional-token", selections);
+  assert.equal(applied.screeningQuestions[0].question, "Describe a fictional project.");
+  assert.equal(sourced.screeningQuestions, undefined);
+});
+
 test("no assessment remains null rather than generating scores or evidence", async () => {
   fetchFixture({ assessment: json({ assessment: null }), review: json({ ...review, assessment_id: null, overrides: [], adjusted_overall_score: null, adjusted_coverage: null }),
     hunt: json({ assessment: null, overrides: [], events: [], has_more: false, is_latest: false, adjusted_overall_score: null, adjusted_coverage: null }) });

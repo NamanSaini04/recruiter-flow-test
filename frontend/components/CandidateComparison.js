@@ -5,6 +5,7 @@ import { getJobApplications, listHunt } from "./api";
 import { loadComparison, observedComparisonScope } from "./comparisonData";
 import { getScorePreview } from "./scorePreview";
 import { assessmentProvenance } from "./assessmentProvenance";
+import { capturedScreeningQuestion } from "./screeningCitation";
 import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
 import { ComparisonRadar } from "./ComparisonRadar";
@@ -204,6 +205,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       <table className="comparison-table"><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => { const choice = selected[index], queued = shortlistSelected.some(value => candidateKey(value) === candidateKey(choice)); return <th scope="col" key={candidateKey(item)}>{choice.label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}<br /><button type="button" disabled={Boolean(busy) || disabled || denied || !onSelectForShortlist || queued || shortlistSelected.length >= 25} aria-label={`Queue ${choice.label} (${item.kind.toUpperCase()} ${item.id}) for shortlist`} onClick={() => onSelectForShortlist?.([choice])}>{queued ? "Queued for shortlist" : "Queue for shortlist"}</button></th>; })}</tr></thead>
         <tbody><tr><th scope="row">Version and overall scores</th>{result.map(item => <td key={candidateKey(item)}>{item.assessment ? <>
           <p>Assessment {item.assessment.assessment_id}{item.assessment.version ? `, version ${item.assessment.version}` : ""}; captured framework revision {item.assessment.competency_revision}.</p>
+          {item.kind === "apply" && <p>Captured screening questionnaire revision: {item.assessment.screening_revision}.</p>}
           <p><strong>{assessmentProvenance(item.assessment.model_id)}</strong></p>
           <p>Original AI overall: {score(item.assessment.overall_score)}; coverage: {item.assessment.coverage}%.</p>
           <p>Recruiter-adjusted overall: {score(item.adjusted_overall_score)}; coverage: {item.adjusted_coverage}%.</p>
@@ -223,7 +225,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
             <ScoreMeter value={override ? override.score : competency.score} label={`Recruiter-adjusted score for ${name}: ${selected[index].label}`} />
             {override && (override.event ? <p>Override reason: {override.event.reason}. Recorded by recruiter {override.event.actor_id}; {new Date(override.event.created_at).toLocaleString()} (audit event {override.event_id}).</p> : <p>Override audit event {override.event_id} was not returned in the loaded audit page; open the candidate's audit history for its reason and author.</p>)}
             <p>Rationale: {competency.rationale}</p>
-            <strong>Supporting evidence</strong>{competency.evidence.length ? <ul>{competency.evidence.map((e, index) => <li key={index}>{e.source === "cv" ? "Submitted CV" : e.source === "screening" ? `Screening answer ${e.question_id}` : "Recruiter-submitted evidence (unverified)"}: “{e.quote}”</li>)}</ul> : <p>No supporting evidence.</p>}
+            <strong>Supporting evidence</strong>{competency.evidence.length ? <ul>{competency.evidence.map((e, index) => <li key={index}>{e.source === "cv" ? "Submitted CV" : e.source === "screening" ? `Screening answer ${e.question_id}` : "Recruiter-submitted evidence (unverified)"}: “{e.quote}”{e.source === "screening" && <p>Captured question: {capturedScreeningQuestion(item.screeningQuestions, e, name) ?? "Unavailable for this citation."}</p>}</li>)}</ul> : <p>No supporting evidence.</p>}
             <strong>Missing information</strong>{competency.missing_evidence.length ? <ul>{competency.missing_evidence.map((text, index) => <li key={index}>{text}</li>)}</ul> : <p>None reported.</p>}
           </> : <p>{item.assessment ? "Not in this captured framework." : "No saved assessment."}</p>}</td>;
         })}</tr>)}
