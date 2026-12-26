@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { getJobApplications, listHunt } from "./api";
-import { loadComparison, observedComparisonScope } from "./comparisonData";
+import { comparisonCriteriaDiffer, loadComparison, observedComparisonScope } from "./comparisonData";
 import { getScorePreview } from "./scorePreview";
 import { assessmentProvenance } from "./assessmentProvenance";
 import { capturedScreeningQuestion } from "./screeningCitation";
@@ -212,7 +212,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
         </> : <p>No saved assessment. Scores and evidence are unavailable.</p>}</td>)}</tr>
         <tr><th scope="row">Psychometric assessments (separate and indicative)</th>{result.map(item => <td key={candidateKey(item)}><PsychometricCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
         <tr><th scope="row">Human interview evaluations (separate)</th>{result.map(item => <td key={candidateKey(item)}><InterviewCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
-        {competencies.map(name => <tr key={name}><th scope="row">{name}</th>{result.map((item, index) => {
+        {competencies.map(name => <tr key={name}><th scope="row">{name}{comparisonCriteriaDiffer(result, name) && <p>Captured definitions or weights differ across candidates; review separately.</p>}</th>{result.map((item, index) => {
           const competency = item.assessment?.assessment_result.competencies.find(c => c.competency_name === name);
           const capturedCompetency = item.framework?.competencies.find(c => c.name === name);
           const override = item.overrides.find(o => o.competency_name === name);

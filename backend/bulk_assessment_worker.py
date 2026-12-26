@@ -209,6 +209,9 @@ def process_claim(claim):
                 "p_recruiter_id": claim["actor_id"], "p_session_id": claim["session_id"],
                 "p_model_id": MODEL, "p_rubric_version": "v1", "p_assessment_result": result.model_dump(mode="json")})
         else:
+            if (reservation["screening_revision"] != claim["fixture"]["context_snapshot"]["screening_revision"]
+                    or reservation["cv_sha256"] != claim["fixture"]["cv_sha256"]):
+                raise ValueError("Fictional APPLY reservation changed.")
             latest_cv, _ = _download_fixture_cv(claim)
             if latest_cv != cv_bytes:
                 raise ValueError("Fictional CV changed.")

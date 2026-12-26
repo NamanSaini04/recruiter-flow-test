@@ -247,6 +247,7 @@ def test_exports_use_requested_immutable_snapshot_and_safe_response_headers(api)
     _, client, _, rpc = api
     old = deepcopy(RELEASE); old["note"] = "Old released snapshot"
     current = deepcopy(RELEASE); current.update(version=2, note="New changed candidate data")
+    current["items"][0]["assessment"]["assessment_result"]["competencies"][0]["evidence"][0]["quote"] = "New fictional evidence"
     def fetch(method, path, token, **kwargs):
         assert path.endswith("/get_shortlist_release")
         return deepcopy(old if kwargs["json"]["p_version"] == 1 else current)
@@ -261,11 +262,15 @@ def test_exports_use_requested_immutable_snapshot_and_safe_response_headers(api)
             text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(r.content)).pages)
             assert "Old released snapshot" in text and "New changed candidate data" not in text
             assert "Caf\u00e9 evidence" in text
+            assert "Built a fictional caf\u00e9 report" in text and "New fictional evidence" not in text
+            assert "Original AI score" in text and "Recruiter-adjusted score" in text
         else:
             book = load_workbook(BytesIO(r.content), data_only=False)
             values = [cell.value for row in book.active for cell in row]
             assert "Old released snapshot" in values and "New changed candidate data" not in values
             assert "Built a fictional caf\u00e9 report" in values
+            assert "New fictional evidence" not in values
+            assert "Original AI score" in values and "Recruiter-adjusted score" in values
 
 
 def test_historical_snapshot_without_model_provenance_keeps_its_field_shape(api):

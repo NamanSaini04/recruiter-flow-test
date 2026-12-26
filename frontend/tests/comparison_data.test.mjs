@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { loadComparison, observedComparisonScope } from "../components/comparisonData.js";
+import { comparisonCriteriaDiffer, loadComparison, observedComparisonScope } from "../components/comparisonData.js";
 
 const client = "10000000-0000-4000-8000-000000000001";
 const job = "10000000-0000-4000-8000-000000000002";
@@ -40,6 +40,15 @@ function fetchFixture(changes = {}) {
   });
 }
 afterEach(() => mock.restoreAll());
+
+test("flags same-named captured criteria with different weights or definitions", () => {
+  const item = { assessment: {}, framework };
+  const changed = (description, weight) => ({ assessment: {}, framework: { competencies: [{ name: "Python", description, weight }] } });
+  assert.equal(comparisonCriteriaDiffer([item, changed("Programming", 60)], "Python"), false);
+  assert.equal(comparisonCriteriaDiffer([item, changed("Different work", 60)], "Python"), true);
+  assert.equal(comparisonCriteriaDiffer([item, changed("Programming", 40)], "Python"), true);
+  assert.equal(comparisonCriteriaDiffer([item, { assessment: null, framework }], "Python"), false);
+});
 
 test("scope identity rejects stale responses after scope or epoch ABA", () => {
   const epochA = {}, epochB = {};

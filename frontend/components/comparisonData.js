@@ -4,6 +4,18 @@ import { withOverrideProvenance } from "./overrideProvenance.js";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COMPARISON_TIMEOUT_MS = 15000;
 
+// Same-named competencies are not necessarily the same criteria. Flag
+// differences on the populated table without mapping or averaging scores.
+export function comparisonCriteriaDiffer(items, name) {
+  const criteria = items.flatMap(item => {
+    if (!item.assessment) return [];
+    const entry = item.framework?.competencies?.find(value => value.name === name);
+    return entry ? [entry] : [];
+  });
+  return criteria.length > 1 && criteria.some(entry =>
+    entry.description !== criteria[0].description || entry.weight !== criteria[0].weight);
+}
+
 // Identity changes on every observed scope or access-epoch transition,
 // including a later return to the same scope/epoch pair.
 export function observedComparisonScope(previous, scope, epoch) {

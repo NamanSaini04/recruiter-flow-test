@@ -141,16 +141,65 @@ def test_apply_changed_cv_after_dispatch_is_never_saved(monkeypatch):
             {"competency_name": "Python", "question": "What did you build?", "evaluation_guidance": "Review evidence."}]}},
         "expected_result": APPLY_RESULT,
         "mock_draft": {"competencies": [{"competency_name": "Python", "score": 70, "evidence_ids": ["Q01_001"],
-                                         "rationale": "Fictional evidence.", "missing_evidence": []}]}, "evidence_text": None}
+                                         "rationale": "Fictional evidence.", "missing_evidence": []}]}, "evidence_text": None, "cv_sha256": "a" * 64}
     downloads = iter([(b"first", None), (b"changed", None)])
     monkeypatch.setattr(worker, "_download_fixture_cv", lambda _: next(downloads))
     calls = []
     def fake_rpc(name, payload):
         calls.append(name)
-        return reservation(claim)
+        return reservation(claim) | {"screening_revision": 1, "cv_sha256": "a" * 64}
     monkeypatch.setattr(worker, "rpc", fake_rpc)
     worker.process_claim(claim)
     assert calls == ["dispatch_bulk_assessment"]
+
+
+@pytest.mark.parametrize("changed", ["screening_revision", "cv_sha256"])
+def test_apply_changed_reservation_stays_fenced(monkeypatch, changed):
+    claim = hunt_claim()
+    claim["kind"] = "apply"
+    claim["fixture"] = {"source_snapshot": {"id": CANDIDATE, "job_id": JOB, "screening_revision": 1, "answers": [{"question_id": 1, "answer": TEXT}]},
+        "context_snapshot": {"application_id": CANDIDATE, "screening_revision": 1, "competency_revision": 1, "competency_framework": FRAMEWORK, "screening_questionnaire": {"questions": [
+            {"competency_name": "Python", "question": "What did you build?", "evaluation_guidance": "Review evidence."}]}},
+        "expected_result": APPLY_RESULT, "mock_draft": {"competencies": [{"competency_name": "Python", "score": 70,
+            "evidence_ids": ["Q01_001"], "rationale": "Fictional evidence.", "missing_evidence": []}]},
+        "evidence_text": None, "cv_sha256": "a" * 64}
+    download = Mock(return_value=(b"fictional", None))
+    monkeypatch.setattr(worker, "_download_fixture_cv", download)
+    calls = []
+    def fake_rpc(name, payload):
+        calls.append(name)
+        value = reservation(claim) | {"screening_revision": 1, "cv_sha256": "a" * 64}
+        value[changed] = 2 if changed == "screening_revision" else "b" * 64
+        return value
+    monkeypatch.setattr(worker, "rpc", fake_rpc)
+    worker.process_claim(claim)
+    assert calls == ["dispatch_bulk_assessment"]
+    assert download.call_count == 1
+
+
+def test_apply_matching_reservation_persists_and_completes(monkeypatch):
+    claim = hunt_claim()
+    claim["kind"] = "apply"
+    claim["fixture"] = {"source_snapshot": {"id": CANDIDATE, "job_id": JOB, "screening_revision": 1, "answers": [{"question_id": 1, "answer": TEXT}]},
+        "context_snapshot": {"application_id": CANDIDATE, "screening_revision": 1, "competency_revision": 1, "competency_framework": FRAMEWORK, "screening_questionnaire": {"questions": [
+            {"competency_name": "Python", "question": "What did you build?", "evaluation_guidance": "Review evidence."}]}},
+        "expected_result": APPLY_RESULT, "mock_draft": {"competencies": [{"competency_name": "Python", "score": 70,
+            "evidence_ids": ["Q01_001"], "rationale": "Fictional evidence.", "missing_evidence": []}]},
+        "evidence_text": None, "cv_sha256": "a" * 64}
+    monkeypatch.setattr(worker, "_download_fixture_cv", Mock(return_value=(b"fictional", None)))
+    calls = []
+    def fake_rpc(name, payload):
+        calls.append(name)
+        if name == "dispatch_bulk_assessment":
+            return reservation(claim) | {"screening_revision": 1, "cv_sha256": "a" * 64}
+        if name == "finalize_recruiter_application_assessment":
+            assert payload["p_assessment_result"] == APPLY_RESULT
+            return {"id": ITEM, "model_id": worker.MODEL, "assessment_result": APPLY_RESULT, "overall_score": 70, "coverage": 100}
+        assert name == "finish_bulk_assessment" and payload["p_outcome"] == "completed"
+        return True
+    monkeypatch.setattr(worker, "rpc", fake_rpc)
+    worker.process_claim(claim)
+    assert calls == ["dispatch_bulk_assessment", "finalize_recruiter_application_assessment", "finish_bulk_assessment"]
 
 
 @pytest.fixture
