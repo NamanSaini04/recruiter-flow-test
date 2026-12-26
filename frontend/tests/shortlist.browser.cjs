@@ -171,6 +171,7 @@ async function main() {
     mode="ok"; await panel.getByRole("button", {name:"Load shortlist draft"}).click();
     await panel.getByRole("button", { name: "Review evidence for release" }).click();
     await panel.getByLabel("Evidence review before release").getByText("Fictional interview evidence version 2", {exact:false}).waitFor();
+    await panel.getByLabel("Evidence review before release").getByText("Separate interviewer scorecards are excluded.",{exact:false}).waitFor();
     await panel.getByRole("checkbox", { name: "I reviewed this exact evidence", exact: false }).check(); await panel.getByRole("button", { name: "Release shortlist", exact: true }).click();
     await panel.getByText("Shortlist version 1 released.", { exact: false }).waitFor();
     interviewVersion = 3;
@@ -191,6 +192,7 @@ async function main() {
     await snapshot.getByText("Fictional interview evidence version 2", {exact:false}).waitFor();
     assert.equal(await snapshot.getByText("Fictional interview evidence version 3", {exact:false}).count(),0);
     assert.equal(await snapshot.getByText("Fictional separate interviewer evidence", {exact:false}).count(),0);
+    await snapshot.getByText("Separately attributed interviewer scorecards are not included in this release or its PDF and Excel exports.").waitFor();
     await snapshot.getByText("response version 1", {exact:false}).waitFor();
     await snapshot.getByText("Psychometric results were not captured.").waitFor();
     for (const [button, extension] of [["Download this version as PDF", "pdf"], ["Download this version as Excel", "xlsx"]]) {

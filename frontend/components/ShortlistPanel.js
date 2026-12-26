@@ -219,6 +219,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
     {busy && <p role="status">{busy === "release" ? "Releasing shortlist…" : busy.startsWith("export-") ? "Preparing export…" : "Loading or saving shortlist…"}</p>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {draft && <div><h4>Editable draft — revision {draft.revision}</h4>
+      <p>Separately attributed interviewer scorecards are not captured in shortlist releases or PDF and Excel exports. Review them separately in the candidate comparison or interview view.</p>
       {reviewMode === "enhanced" && <p>Save changes, then load the exact evidence preview and review it before releasing. The release will fail if the reviewed versions change.</p>}
       {reviewMode === "legacy" && <p>Interview and psychometric capture is disabled. Legacy release captures the saved AI assessment and overrides only; interview and psychometric information will not appear in the snapshot or exports. A detailed evidence preview is unavailable in this mode.</p>}
       {reviewMode === "unavailable" && <p role="alert">Shortlist release is unavailable. No release mode was selected.</p>}
@@ -232,7 +233,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
       {reviewMode === "legacy" && <button type="button" disabled={inactive || dirty || conflict || Boolean(pending) || !draft.items.length} onClick={() => save(true)}>I reviewed the assessments; refresh draft bindings</button>}{" "}
       {reviewMode === "enhanced" && <button type="button" disabled={inactive || dirty || conflict || Boolean(pending) || !draft.items.length} onClick={loadReview}>Review evidence for release</button>}{" "}
       {review && !disabled && <div aria-label="Evidence review before release"><h4>Evidence to be captured</h4>
-        <p>Review all displayed AI assessment evidence, interview notes and evaluations, psychometric results and recruiter notes. This content will be included in the selected version and its downloadable PDF and Excel exports. Interview evidence and identity are not independently verified. Psychometric results are indicative and not validated. Recruiters make all decisions.</p>
+        <p>Review the captured AI assessment evidence, recruiter-entered interview records, psychometric results and recruiter notes shown below. These captured records will be included in the selected version and its downloadable PDF and Excel exports. Separate interviewer scorecards are excluded. Interview evidence and identity are not independently verified. Psychometric results are indicative and not validated. Recruiters make all decisions.</p>
         {review.items.map(item => <ShortlistCapturedItem key={key(item)} item={item} />)}
       </div>}
       {reviewMode === "enhanced" && <label><input type="checkbox" checked={confirmed} disabled={inactive || dirty || conflict || Boolean(pending) || !review} onChange={e => setConfirmed(e.target.checked)} /> I reviewed this exact evidence and choose to release it in the immutable shortlist and exports.</label>}
@@ -249,6 +250,7 @@ export function ShortlistPanel({ job, token, disabled, onAuthError, selected, se
     {snapshot && <ManagerAssignments key={`manager-assignments:${snapshot.release_id}`} job={job} token={token} snapshot={snapshot} disabled={inactive} onAuthError={onAuthError} onAccessDenied={onAccessDenied} />}
     {snapshot && <div aria-label="Released shortlist snapshot"><h4>Released shortlist version {snapshot.version}</h4>
       <p>Released {new Date(snapshot.released_at).toLocaleString()} by recruiter {snapshot.released_by}; draft revision {snapshot.draft_revision}.</p><p>Shortlist notes: {snapshot.note || "None"}</p>
+      <p>Separately attributed interviewer scorecards are not included in this release or its PDF and Excel exports.</p>
       <button type="button" disabled={inactive} onClick={() => download("pdf")}>Download this version as PDF</button>{" "}<button type="button" disabled={inactive} onClick={() => download("xlsx")}>Download this version as Excel</button>
       {snapshot.items.map(item => <ShortlistCapturedItem key={key(item)} item={item} />)}
     </div>}
