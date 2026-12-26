@@ -7,6 +7,7 @@ import { HuntWorkspace } from "./HuntWorkspace";
 import { CandidateComparison } from "./CandidateComparison";
 import { ShortlistPanel } from "./ShortlistPanel";
 import { ManagerOffboarding } from "./ManagerOffboarding";
+import { JourneySection, RecruitmentJourneyNav } from "./RecruitmentJourneyNav";
 import { BulkAssessmentPanel } from "./BulkAssessmentPanel";
 import { PsychometricPanel } from "./PsychometricPanel";
 import { InterviewPanel } from "./InterviewPanel";
@@ -436,7 +437,8 @@ export function ScreeningQuestionnaireEditor({
   if (job.status === "Active") {
     return (
       <section className="competency-editor">
-        <h3>Screening questionnaire</h3>
+        <RecruitmentJourneyNav job={job} token={token} disabled={disabled} />
+        <h3 tabIndex={-1} data-journey-target="screening">Screening questionnaire</h3>
 
         <p>
           <strong>Requisition activated</strong>
@@ -483,7 +485,7 @@ export function ScreeningQuestionnaireEditor({
   disabled={disabled}
   onAuthError={onAuthError}
 />
-        <CandidateApplicantList
+        <JourneySection target="apply" disabled={disabled}><CandidateApplicantList
   key={`apply:${job.id}`}
   job={job}
   token={token}
@@ -492,13 +494,14 @@ export function ScreeningQuestionnaireEditor({
   onSelectForShortlist={selectForShortlist}
   onShortlistAccessDenied={clearShortlistAccess}
   accessEpoch={shortlistAccessEpoch}
-/>
-        <HuntWorkspace key={`hunt:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
-        <CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} shortlistSelected={visibleShortlistSelection} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
-        <InterviewPanel key={`interview:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
+/></JourneySection>
+        <JourneySection target="hunt" disabled={disabled}><HuntWorkspace key={`hunt:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} /></JourneySection>
+        <JourneySection target="assessment" disabled={disabled}><section aria-label="Assessment review guidance"><h4>Assessment review</h4><p>Load an applicant or saved HUNT profile above, then load its saved assessment and review the evidence, missing information and human adjustments. Candidate AI generation is currently unavailable. No assessment is created by navigating here.</p></section></JourneySection>
+        <JourneySection target="comparison" disabled={disabled}><CandidateComparison key={`comparison:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onSelectForShortlist={selectForShortlist} shortlistSelected={visibleShortlistSelection} onShortlistAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} /></JourneySection>
+        <JourneySection target="interviews" disabled={disabled}><InterviewPanel key={`interview:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} /></JourneySection>
         <PsychometricPanel key={`psychometric:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
         <BulkAssessmentPanel key={`bulk:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} onAccessDenied={clearShortlistAccess} accessEpoch={shortlistAccessEpoch} />
-        <ShortlistPanel key={`shortlist:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} selected={visibleShortlistSelection} selectionMessage={shortlistSelection.scope === shortlistScope ? shortlistSelection.message : ""} accessEpoch={shortlistAccessEpoch} onAccessDenied={clearShortlistAccess} onRemoveSelected={(kind, id) => setShortlistSelection(previous => previous.scope === shortlistScope ? { ...previous, items: previous.items.filter(item => item.kind !== kind || item.id !== id), message: "" } : previous)} onClearSelected={() => setShortlistSelection({ scope: shortlistScope, items: [], message: "" })} />
+        <JourneySection target="shortlist" disabled={disabled}><ShortlistPanel key={`shortlist:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} selected={visibleShortlistSelection} selectionMessage={shortlistSelection.scope === shortlistScope ? shortlistSelection.message : ""} accessEpoch={shortlistAccessEpoch} onAccessDenied={clearShortlistAccess} onRemoveSelected={(kind, id) => setShortlistSelection(previous => previous.scope === shortlistScope ? { ...previous, items: previous.items.filter(item => item.kind !== kind || item.id !== id), message: "" } : previous)} onClearSelected={() => setShortlistSelection({ scope: shortlistScope, items: [], message: "" })} /></JourneySection>
         <ManagerOffboarding key={`manager-offboarding:${job.id}`} job={job} token={token} disabled={disabled} onAuthError={onAuthError} />
       </section>
     );

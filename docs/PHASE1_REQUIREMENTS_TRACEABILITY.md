@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**Recruiter navigation:** Active job details now link requisition, framework, screening, APPLY, HUNT, assessment guidance, interview, comparison and shortlist views. An allowlisted tab-scoped section hint supports explicit resume after reopening the job; it does not persist candidate data, selections or unsaved drafts. Fictional intercepted browser verification does not establish real multiuser or persistent Supabase integration. See [handover](PROJECT_HANDOVER.md).
+
 **M9 manager offboarding:** A separately gated local API/UI now exposes the existing signed current-owner opaque invitation list and revoke RPCs after the manager role cutover, including when its role gate is paused. It exposes IDs, states and revisions only; ordinary content authorization is unchanged. Fictional mocked browser/backend and synthetic PostgreSQL tests passed; full-chain local Auth/PostgREST verification and broader role/session enforcement remain outstanding. See [handover](PROJECT_HANDOVER.md).
 
 **APPLY citation context:** The scorecard and live comparison show the captured questionnaire revision and a matching captured screening question beside each citation, with unavailable text when validation or competency matching fails. No current job question is substituted, no assessment is changed and the citation is not independently verified. Candidate provider generation remains hard-stopped; unapproved stage mappings and separate interviewer snapshot capture remain outstanding. See [handover](PROJECT_HANDOVER.md).

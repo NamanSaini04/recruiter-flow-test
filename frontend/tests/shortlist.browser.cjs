@@ -18,7 +18,7 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage({ acceptDownloads: true }); page.setDefaultTimeout(12000);
-  let mode = "ok", submitted = false, draft = { revision: 0, note: "", items: [] }, releases = [], events = [], cancelled = new Set(), exportPaths = [], held, releaseHeld, markHeld, interviewVersion = 2, reviewed = null, reviewMode = "enhanced";
+  let mode = "ok", submitted = false, draft = { revision: 0, note: "", items: [] }, releases = [], events = [], cancelled = new Set(), exportPaths = [], held, releaseHeld, markHeld, interviewVersion = 2, reviewed = null, reviewMode = "enhanced", candidateReads = 0;
   function prepareHold() { held = new Promise(resolve => { markHeld = resolve; }); }
   const root = `/clients/${CLIENT}/jobs/${JOB}`, base = root + "/shortlist";
   const withLabels = d => ({ ...d, items: d.items.map(item => ({ ...item, label: label(item) })) });
@@ -42,8 +42,8 @@ async function main() {
     if (path === "/clients") data = [{ id: CLIENT, name: "Fictional Studio" }];
     else if (path === `/clients/${CLIENT}/jobs`) data = [{ id: JOB, client_id: CLIENT, owner_id: OWNER, title: "Data Engineer", location: "Dubai", status: "Active", competency_framework: framework, competency_revision: 1, competency_approved_at: "2026-12-23T10:00:00Z", competency_approved_by: OWNER, screening_questionnaire: questionnaire, screening_revision: 1, screening_competency_revision: 1, screening_approved_at: "2026-12-23T10:00:00Z", screening_approved_by: OWNER }];
     else if (path.endsWith("/application-link")) { data = {}; status = 404; }
-    else if (path === root + "/applications") data = { applications: [...(submitted ? [apply(APP)] : []), apply(APP2)], has_more: false };
-    else if (path === root + "/hunt/candidates") { if (mode === "source-denied") { status = 403; data = { detail: "Denied" }; } else data = { candidates: [hunt], has_more: false }; }
+    else if (path === root + "/applications") {candidateReads++; data = { applications: [...(submitted ? [apply(APP)] : []), apply(APP2)], has_more: false };}
+    else if (path === root + "/hunt/candidates") { candidateReads++; if (mode === "source-denied") { status = 403; data = { detail: "Denied" }; } else data = { candidates: [hunt], has_more: false }; }
     else if (path === root + `/applications/${APP}/review` && mode === "held-nested-401") { markHeld(); await new Promise(resolve => { releaseHeld = resolve; }); status = 401; data = { detail: "Expired" }; }
     else if (path === root + `/applications/${APP}/review`) data = {application_id:APP,job_id:JOB,stage:"Applied",assessment_id:AID,overrides:[{competency_name:"Python",score:75,event_id:1}],events:[{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}],has_more:false,adjusted_overall_score:75,adjusted_coverage:100};
     else if (path === root + `/applications/${APP}/assessment`) data = {assessment:{model_id:"fictional-mock-only",assessment_id:AID,application_id:APP,job_id:JOB,competency_revision:1,screening_revision:1,overall_score:80,coverage:100,assessment_result:captured.assessment_result}};
@@ -119,6 +119,27 @@ async function main() {
     await page.getByRole("heading", {name:"Application received"}).waitFor();
     assert.equal(submitted, true);
     await openWorkspace();
+    const nav=page.getByRole("navigation",{name:"Recruitment journey"});
+    await page.setViewportSize({width:320,height:720});
+    assert.equal(await nav.evaluate(element=>element.scrollWidth<=element.clientWidth),true);
+    await page.setViewportSize({width:1280,height:720});
+    for(const [label,target] of [["Competencies","framework"],["Screening questions","screening"],["APPLY candidates","apply"],["HUNT candidates","hunt"],["Assessment review","assessment"],["Interviews","interviews"],["Shortlist","shortlist"]]){
+      await nav.getByRole("button",{name:`Go to ${label}`}).click();assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-journey-target")),target);
+    }
+    await page.evaluate(()=>document.querySelector('[data-journey-target="framework"]').setAttribute("data-journey-target","temporarily-unavailable"));
+    await nav.getByRole("button",{name:"Go to Competencies"}).click();await nav.getByText("That section is unavailable for this job.").waitFor();
+    await page.evaluate(()=>document.querySelector('[data-journey-target="temporarily-unavailable"]').setAttribute("data-journey-target","framework"));
+    await nav.getByRole("button",{name:"Go to Requisition"}).click();assert.equal(await page.evaluate(()=>document.activeElement?.tagName),"SUMMARY");
+    await nav.getByRole("button",{name:"Go to Comparison"}).click();
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-journey-target")),"comparison");
+    await nav.getByRole("button",{name:"Resume Comparison"}).waitFor();
+    assert.equal(candidateReads,0);assert.equal(draft.revision,0);assert.equal(releases.length,0);
+    const stored=await page.evaluate(()=>Object.entries(sessionStorage).filter(([key])=>key.startsWith("recruitment-journey:v1:")));
+    assert.equal(stored.length,1);assert.equal(stored[0][1],"comparison");assert.equal(JSON.stringify(stored).includes("fictional-recruiter-token"),false);
+    await page.reload({waitUntil:"domcontentloaded"});await page.getByText("View requisition details").click();
+    await nav.getByRole("button",{name:"Resume Comparison"}).click();
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-journey-target")),"comparison");
+    assert.equal(candidateReads,0);
     const panel = page.getByRole("region", { name: "Shortlist management" });
     await page.getByRole("button", { name: "Load applicants" }).click();
     const source = page.getByRole("region", { name: "HUNT candidates" });
@@ -157,6 +178,10 @@ async function main() {
     await panel.getByRole("button", { name: "Add queued candidates to draft" }).click();
     await panel.getByLabel("Shortlist notes").fill("First fictional release");
     await panel.getByRole("group", { name: "APPLY: Fictional Applicant 5" }).getByLabel("Recruiter note").fill("Fictional recruiter note");
+    await page.locator('[data-journey-target="shortlist"]').getByRole("button",{name:"Back to recruitment journey"}).click();
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("aria-label")),"Recruitment journey");
+    await nav.getByRole("button",{name:"Go to APPLY candidates"}).click();await nav.getByRole("button",{name:"Go to Shortlist"}).click();
+    assert.equal(await panel.getByLabel("Shortlist notes").inputValue(),"First fictional release");assert.equal(await comparison.getByLabel("Fictional Applicant 6").isChecked(),true);
     await panel.getByRole("button", { name: "Save shortlist draft" }).click();
     await panel.getByText("Shortlist draft saved.", { exact: false }).waitFor();
     for (const bad of ["review-invalid", "review-large"]) {
@@ -321,6 +346,12 @@ async function main() {
         assert.equal(await area.getByLabel("Candidates queued for shortlist").count(), 0);
       }
     }
+    await page.addInitScript(()=>{const original=Storage.prototype.getItem;Storage.prototype.getItem=function(key){if(String(key).startsWith("recruitment-journey:v1:"))throw new DOMException("Blocked","SecurityError");return original.call(this,key);};});
+    mode="ok";await openWorkspace();
+    await nav.getByText("Section recovery is unavailable. Navigation still works.").waitFor();
+    await nav.getByRole("button",{name:"Go to Shortlist"}).click();
+    assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-journey-target")),"shortlist");
+    await nav.getByText("Section recovery is unavailable. Navigation still works.").waitFor();
     console.log("PASS: mocked fictional public application through recruiter shortlist selection, reviewed releases, selected-version exports, conflicts, recovery, audit and access clearing");
   } finally { await browser.close(); }
 }

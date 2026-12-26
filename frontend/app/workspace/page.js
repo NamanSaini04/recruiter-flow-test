@@ -1038,7 +1038,7 @@ if (
         </div>
       )}
       {job.competency_framework?.competencies?.length > 0 && (
-  <div className="competency-summary">
+  <div className="competency-summary" data-journey-target="framework" tabIndex={-1}>
     <h4>Competency framework</h4>
 
     <ol>
