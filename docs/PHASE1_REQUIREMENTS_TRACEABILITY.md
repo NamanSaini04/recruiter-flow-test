@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**Assessment override attribution:** APPLY and HUNT review panels now bind displayed override reasons and actors to the exact assessment, competency, event and score, with explicit unavailable history and conflict handling. Original scores and immutable releases are unchanged. Fictional mocked browser and frontend tests pass; real local Auth/PostgREST verification remains outstanding. See [handover](PROJECT_HANDOVER.md).
+
 **Recoverable HUNT import:** A separate default-off database-backed workflow stores selected rows and attempt events, resumes pending rows after refresh, retries failed rows and fences concurrent or replayed operations; the original atomic import is unchanged. Processing is recruiter-driven, transaction-internal and not an autonomous worker. Real Supabase Auth/PostgREST integration, operational retention/deletion and broader release approval remain outstanding. See [handover](PROJECT_HANDOVER.md).
 
 **HUNT import audit increment:** New atomic batches persist candidate IDs and saved/duplicate outcomes and expose them through the existing gated owner-scoped workflow. Older batches show unavailable details. Per-row errors, durable progress, failed-record retries and recovery after refresh remain **not implemented**; batch failure rolls back and same-request retry remains in memory only. See [handover](PROJECT_HANDOVER.md) for migration and isolation limitations.

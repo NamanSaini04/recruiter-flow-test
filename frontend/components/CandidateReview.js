@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { CANDIDATE_TRANSITIONS, getCandidateReview, changeCandidateStage, overrideCandidateScore, getApplicationAssessment } from "./api";
+import { withOverrideProvenance } from "./overrideProvenance";
 
 export function CandidateReview({ job, application, token, disabled, onAuthError, onAccessDenied, onStageChanged }) {
   const [state, setState] = useState({ status: "idle" });
@@ -54,8 +55,12 @@ export function CandidateReview({ job, application, token, disabled, onAuthError
       }
     }
     if (!isCurrent()) return;
+    if (assessment && review.overrides.some(item => !assessment.assessment_result.competencies.some(c => c.competency_name === item.competency_name))) {
+      const error = new Error("Assessment changed."); error.status = 409; throw error;
+    }
+    const overrides = withOverrideProvenance(review.overrides, review.events, {assessment_id:review.assessment_id}, "apply");
     onStageChanged?.(application.id, review.stage);
-    setState({ status: "ready", scope, review, assessment, assessmentError, offset });
+    setState({ status: "ready", scope, review:{...review,overrides}, assessment, assessmentError, offset });
   }
 
   async function load(offset = 0) {
@@ -106,8 +111,8 @@ export function CandidateReview({ job, application, token, disabled, onAuthError
         <p>Adjusted score coverage: {review.adjusted_coverage}%</p>
         <p>Calculated from the captured competency weights and current manual overrides; the original AI score remains unchanged.</p>
       </div>}
-      {review.overrides.length > 0 && <div><strong>Current manual scores</strong>
-        <ul>{review.overrides.map(item => <li key={item.competency_name}>{item.competency_name}: {item.score} / 100</li>)}</ul>
+      {review.overrides.length > 0 && <div role="region" aria-label="Current manual scores"><strong>Current manual scores</strong>
+        <ul>{review.overrides.map(item => { const original = current.assessment?.assessment_result.competencies.find(c => c.competency_name === item.competency_name); return <li key={item.competency_name}>{item.competency_name}: {item.score} / 100. Original AI score: {original?.score == null ? "Not available" : `${original.score} / 100`}. {item.event ? <>Reason: {item.event.reason}. Recruiter: {item.event.actor_id}. {new Date(item.event.created_at).toLocaleString()} (audit event {item.event_id}).</> : <>Audit event {item.event_id} is not on this history page; load another page to review its reason and author.</>}</li>; })}</ul>
         <p>These do not replace the AI scorecard.</p></div>}
       {current.assessment && <form onSubmit={submitScore}>
         <label>Competency<select value={skill} onChange={e => setSkill(e.target.value)} required disabled={busy || disabled}>

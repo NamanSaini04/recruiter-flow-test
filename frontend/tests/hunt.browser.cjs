@@ -15,7 +15,7 @@ async function main() {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
   let saved = false, stage = "Hunted", linked = null, revision = 0, failSearch = false, denyHistory = false, denyLinked = false, stageWrites = 0, listReads = 0;
-  let huntAssessment = null, generationRequest = null, generationAttempts = 0, override = null, terminalMode = false;
+  let huntAssessment = null, generationRequest = null, generationAttempts = 0, override = null, terminalMode = false, mismatchedAudit = false;
   let holdSearch = false, releaseSearch, releaseLinked, markSearchStarted, markLinkedStarted;
   const searchStarted = new Promise(resolve => { markSearchStarted = resolve; });
   const linkedStarted = new Promise(resolve => { markLinkedStarted = resolve; });
@@ -61,7 +61,7 @@ async function main() {
       else { if (generationRequest) assert.equal(body.request_id, generationRequest); else generationRequest = body.request_id;
         if (++generationAttempts === 1) { status = 503; data = { detail: "Unconfirmed" }; } else { huntAssessment = { ...huntAssessmentFixture, assessment_id: body.request_id }; data = { assessment: huntAssessment }; } }
     } else if (path === root + `/candidates/${CANDIDATE}/assessment/history`) data = { assessments: [{ assessment_id: huntAssessment.assessment_id, version: 1, generated_at: "2026-12-23T10:00:00Z", generated_by: OWNER, model_id: "fixture", rubric_version: "v1", overall_score: 80, coverage: 100 }], has_more: false };
-    else if (path === root + `/candidates/${CANDIDATE}/assessment`) data = { assessment: huntAssessment, overrides: override ? [{ competency_name: "Python", score: 70, event_id: 2 }] : [], events: override ? [{ id: 2, assessment_id: huntAssessment.assessment_id, competency_name: "Python", previous_value: 80, updated_value: 70, reason: "Reviewed fictional evidence", actor_id: OWNER, created_at: "2026-12-23T10:00:00Z" }] : [], has_more: false, is_latest: Boolean(huntAssessment), adjusted_overall_score: huntAssessment ? (override ? 70 : 80) : null, adjusted_coverage: huntAssessment ? 100 : null };
+    else if (path === root + `/candidates/${CANDIDATE}/assessment`) data = { assessment: huntAssessment, overrides: override ? [{ competency_name: "Python", score: 70, event_id: 2 }] : [], events: override ? [{ id: 2, assessment_id: huntAssessment.assessment_id, competency_name: "Python", previous_value: 80, updated_value: mismatchedAudit ? 71 : 70, reason: "Reviewed fictional evidence", actor_id: OWNER, created_at: "2026-12-23T10:00:00Z" }] : [], has_more: false, is_latest: Boolean(huntAssessment), adjusted_overall_score: huntAssessment ? (override ? 70 : 80) : null, adjusted_coverage: huntAssessment ? 100 : null };
     else if (path === root + `/candidates/${CANDIDATE}/score-override`) {
       const body = req.postDataJSON(); assert.deepEqual(body, { assessment_id: huntAssessment.assessment_id, competency_name: "Python", expected_score: 80, expected_event_id: null, new_score: 70, reason: "Reviewed fictional evidence" });
       override = true; data = { assessment_id: huntAssessment.assessment_id, competency_name: "Python", score: 70, event_id: 2 };
@@ -155,6 +155,12 @@ async function main() {
     await independent.getByRole("button", { name: "Save HUNT score override" }).click();
     await independent.getByText("Recruiter-adjusted overall score: 70 / 100", { exact: false }).waitFor();
     await independent.getByText("Original overall score: 80 / 100", { exact: false }).waitFor();
+    await independent.getByText(`Recruiter override: 70 / 100. Reason: Reviewed fictional evidence. Recruiter: ${OWNER}`, { exact: false }).waitFor();
+    mismatchedAudit = true; await independent.getByRole("button", {name:"Load HUNT assessment", exact:true}).click();
+    await independent.getByText("The assessment or request changed", {exact:false}).waitFor();
+    assert.equal(await independent.getByText("Recruiter override: 70 / 100", {exact:false}).count(),0);
+    mismatchedAudit = false; await independent.getByRole("button", {name:"Load HUNT assessment", exact:true}).click();
+    await independent.getByText("Recruiter override: 70 / 100", {exact:false}).waitFor();
     await independent.getByRole("button", { name: "Load HUNT assessment versions" }).click();
     await independent.getByRole("button", { name: new RegExp(huntAssessment.assessment_id) }).click();
     await independent.getByText("Historical assessment view.", { exact: false }).waitFor();

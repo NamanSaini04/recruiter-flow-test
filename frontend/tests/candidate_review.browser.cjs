@@ -18,7 +18,7 @@ async function main() {
   if (url.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(url.hostname) || url.username || url.password) throw new Error("Local frontend required.");
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium", args: ["--no-sandbox"] });
   const page = await browser.newPage(); page.setDefaultTimeout(10000);
-  let stage = "Applied", events = [], overrides = [], conflict = false, denied = false, writes = 0;
+  let stage = "Applied", events = [], overrides = [], conflict = false, denied = false, mismatch = false, missingEvent = false, writes = 0;
   await page.route("**/*", route => {
     const req = route.request();
     return new URL(req.url()).origin === url.origin && !["fetch", "xhr"].includes(req.resourceType()) ? route.continue() : route.abort();
@@ -36,7 +36,7 @@ async function main() {
     else if (path === root + "/assessment-context") data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: framework };
     else if (path === root + "/review") {
       if (denied) { status = 403; data = { detail: "Denied" }; }
-      else data = { application_id: APP, job_id: JOB, stage, assessment_id: ASSESSMENT, overrides, events, has_more: false,
+      else data = { application_id: APP, job_id: JOB, stage, assessment_id: ASSESSMENT, overrides, events: missingEvent ? [] : mismatch ? events.map(e => e.action === "score_override" ? {...e, updated_value:74} : e) : events, has_more: false,
         adjusted_overall_score: overrides.length ? 75 : 80, adjusted_coverage: 100 };
     }
     else if (path === root + "/stage") {
@@ -79,7 +79,17 @@ async function main() {
     await page.getByRole("button", { name: "Save score override" }).click();
     await page.getByText("Python: 75 / 100").waitFor();
     await page.getByText("Recruiter-adjusted overall score: 75 / 100").waitFor();
-    await page.getByText("Reviewed evidence", { exact: false }).waitFor();
+    const manual = page.getByRole("region", {name:"Current manual scores"});
+    await manual.getByText("Original AI score: 80 / 100", { exact: false }).waitFor();
+    await manual.getByText("Reason: Reviewed evidence.", { exact: false }).waitFor();
+    await manual.getByText(`Recruiter: ${OWNER}`, { exact: false }).waitFor();
+    missingEvent = true; await page.getByRole("button", { name: "Load or refresh review" }).click();
+    await manual.getByText("Audit event 2 is not on this history page", { exact: false }).waitFor();
+    mismatch = true; missingEvent = false; await page.getByRole("button", { name: "Load or refresh review" }).click();
+    await page.getByText("The application or assessment changed.", {exact:false}).waitFor();
+    assert.equal(await manual.count(),0);
+    mismatch = false; await page.getByRole("button", { name: "Load or refresh review" }).click();
+    await manual.getByText("Reason: Reviewed evidence.", {exact:false}).waitFor();
     assert.equal(assessment.assessment_result.competencies[0].score, 80);
     assert.equal(assessment.assessment_result.competencies[0].evidence[0].quote, "Built a fictional report.");
     await page.getByRole("button", { name: "Load assessment", exact: true }).click();

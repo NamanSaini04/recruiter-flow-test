@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { assessmentProvenance } from "./assessmentProvenance";
 import { generateHuntAssessment, getHuntAssessment, getHuntAssessmentHistory, overrideHuntScore } from "./api";
+import { withOverrideProvenance } from "./overrideProvenance";
 import { assessmentAttemptStore } from "./assessmentAttempts";
 
 // These assessments use only separately supplied evidence, never discovery metadata.
@@ -58,7 +59,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
         try { recoveryStore.current.clear(attempt.current.id); } catch { setRecovery({ status: "error", scope }); throw new Error("Request recovery is unavailable."); }
         attempt.current = null; setEvidence(""); setAttested(false); setNotSnippet(false); setCheckedLatest(false); setAcceptNewAttempt(false); setTerminalAttempt(false);
       } else if (!assessmentId && attempt.current) { setCheckedLatest(true); setAcceptNewAttempt(false); }
-      setSnapshot({ ...data, offset, selectedId: assessmentId });
+      setSnapshot({ ...data, overrides:withOverrideProvenance(data.overrides,data.events,data.assessment,"hunt"), offset, selectedId: assessmentId });
     });
   }
   async function loadVersions(offset = 0) {
@@ -89,7 +90,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
       catch { setRecovery({ status: "error", scope }); throw new Error("Request recovery is unavailable."); }
       attempt.current = null; setEvidence(""); setAttested(false); setNotSnippet(false);
       setCheckedLatest(false); setAcceptNewAttempt(false); setTerminalAttempt(false);
-      setSnapshot({ ...data, offset: 0, selectedId: null }); setVersions(null);
+      setSnapshot({ ...data, overrides:withOverrideProvenance(data.overrides,data.events,data.assessment,"hunt"), offset: 0, selectedId: null }); setVersions(null);
     });
   }
   async function override(e) {
@@ -106,7 +107,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
       const data = await getHuntAssessment(job.client_id, job.id, candidate.id, token);
       if (!current()) return;
       if (data.assessment?.assessment_id !== assessmentId) throw new Error("Assessment changed.");
-      setSnapshot({ ...data, offset: 0, selectedId: null }); setSkill(""); setScore(""); setReason("");
+      setSnapshot({ ...data, overrides:withOverrideProvenance(data.overrides,data.events,data.assessment,"hunt"), offset: 0, selectedId: null }); setSkill(""); setScore(""); setReason("");
     });
   }
   const assessment = snapshot?.assessment;
@@ -149,7 +150,7 @@ export function HuntAssessment({ job, candidate, token, disabled, onRun }) {
       {assessment.assessment_result.competencies.map(item => <section key={item.competency_name}>
         <h6>{item.competency_name} ({snapshot.framework.competencies.find(c => c.name === item.competency_name).weight}% weight)</h6>
         <p>Original score: {item.score === null ? "Not available" : `${item.score} / 100`}. Rationale: {item.rationale}</p>
-        <p>Recruiter override: {snapshot.overrides.find(o => o.competency_name === item.competency_name)?.score ?? "None"}</p>
+        {(() => { const manual = snapshot.overrides.find(o => o.competency_name === item.competency_name); return <p>Recruiter override: {manual ? `${manual.score} / 100` : "None"}. {manual && (manual.event ? <>Reason: {manual.event.reason}. Recruiter: {manual.event.actor_id}. {new Date(manual.event.created_at).toLocaleString()} (audit event {manual.event_id}).</> : <>Audit event {manual.event_id} is not on this history page; load another page to review its reason and author.</>)}</p>; })()}
         <strong>Supporting evidence</strong>
         {item.evidence.length ? <ul>{item.evidence.map((item, index) => <li key={index}>Recruiter-supplied, unverified: “{item.quote}”</li>)}</ul> : <p>No supporting evidence provided.</p>}
         <strong>Missing information</strong>{item.missing_evidence.length ? <ul>{item.missing_evidence.map((x, i) => <li key={i}>{x}</li>)}</ul> : <p>None reported.</p>}

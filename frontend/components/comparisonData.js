@@ -1,4 +1,5 @@
 import { getApplicationAssessment, getCandidateReview, getHuntAssessment } from "./api.js";
+import { withOverrideProvenance } from "./overrideProvenance.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COMPARISON_TIMEOUT_MS = 15000;
@@ -76,21 +77,6 @@ function validateOverrides(overrides, assessment, framework) {
   if (overrides.some(item => !names.has(item.competency_name))) {
     throw new Error("Invalid comparison overrides.");
   }
-}
-
-// The review endpoints return a bounded first page of events. Attach a reason
-// only when its ID and captured assessment/competency/score all match. Older
-// events may be outside that page; their absence is not an absence of an audit.
-function withOverrideProvenance(overrides, events, assessment, kind) {
-  return overrides.map(override => {
-    const matches = events.filter(event => event.id === override.event_id);
-    if (matches.length > 1) throw conflict();
-    const event = matches[0] ?? null;
-    if (event && ((kind === "apply" && event.action !== "score_override") ||
-        event.assessment_id.toLowerCase() !== assessment.assessment_id.toLowerCase() ||
-        event.competency_name !== override.competency_name || event.updated_value !== override.score)) throw conflict();
-    return { ...override, event };
-  });
 }
 
 async function loadCandidate(clientId, jobId, token, selection) {
