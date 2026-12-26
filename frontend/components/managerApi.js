@@ -121,6 +121,12 @@ export async function getManagerGrant(idValue,token,signal) {
   if (!same(release.released_by,access.owner_id)) throw new Error("Invalid manager release owner.");
   return {access,release};
 }
+export async function downloadManagerRelease(access, format, token, signal) {
+  validateManagerAccess(access);
+  if (access.state !== "active" || !["pdf", "xlsx"].includes(format)) throw new Error("Invalid manager export.");
+  return request(managerPath(token)+`/grants/${encodeURIComponent(access.id)}/export?format=${format}`,
+    {token,signal,responseType:format === "pdf" ? "shortlist-pdf" : "xlsx"});
+}
 export async function listGrantFeedback(access,token,signal) {
   validateManagerAccess(access);
   return checkedItems(await request(managerPath(token)+`/grants/${encodeURIComponent(access.id)}/feedback`,{token,signal}), f => validateManagerFeedback(f,{invitation:access.id,actor:access.manager_id}));

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { request } from "./api";
-import { feedbackInput, getManagerGrant, listGrantFeedback, listManagerGrants, managerUiAllowed, redeemManagerInvitation, submitManagerFeedback, validManagerCode } from "./managerApi";
+import { downloadManagerRelease, feedbackInput, getManagerGrant, listGrantFeedback, listManagerGrants, managerUiAllowed, redeemManagerInvitation, submitManagerFeedback, validManagerCode } from "./managerApi";
 import { ShortlistCapturedItem } from "./ShortlistCapturedItem";
 
 const same = (a,b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
@@ -79,6 +79,17 @@ export function ManagerWorkspace() {
     await run("feedback",async(current,signal)=>{const saved=await submitManagerFeedback(selected,attempt,token.current,signal);if(current()){setHistory(old=>[...(old||[]).filter(x=>!same(x.request_id,saved.request_id)),saved]);pending.current=null;setUncertain(false);setFields({strengths:"",concerns:"",questions:""});setNotice("Feedback saved as a separate version. The released snapshot is unchanged.");}});
   }
   function toggle(item){const k=key(item);setChosen(old=>old.includes(k)?old.filter(x=>x!==k):old.length<4?[...old,k]:old);}
+  async function download(format) {
+    if(!selected||!data||!token.current)return;
+    const access=selected, version=data.version;
+    await run("export",async(current,signal)=>{
+      const blob=await downloadManagerRelease(access,format,token.current,signal);
+      if(!current())return;
+      const url=URL.createObjectURL(blob), link=document.createElement("a");
+      try {link.href=url;link.download=`shortlist-v${version}.${format}`;document.body.appendChild(link);link.click();}
+      finally {link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    });
+  }
   if(!enabled)return <main style={{maxWidth:900,margin:"48px auto",padding:"0 24px"}}><h1>Manager workspace</h1><p role="status">Fictional local manager access is disabled or unavailable.</p></main>;
   return <main style={{maxWidth:1100,margin:"48px auto",padding:"0 24px"}}><meta name="referrer" content="no-referrer" /><h1>Fictional local manager workspace</h1>
     <p>Isolated development only. No email invitation or external sharing is configured. Human recruiters and hiring managers make all decisions.</p>
@@ -88,6 +99,7 @@ export function ManagerWorkspace() {
       <button type="button" disabled={Boolean(busy)} onClick={loadGrants}>Load assigned releases</button>
       {grants && <section><h2>Assigned released shortlists</h2>{grants.length===0?<p>No assigned releases are available.</p>:<ul>{grants.map(access=><li key={access.id}>Version {access.version}; job {access.job_id}; {access.state}. {access.state==="active"&&<button type="button" disabled={Boolean(busy)} onClick={()=>openGrant(access)}>Open assigned release</button>}</li>)}</ul>}</section>}
       {data&&selected&&<section aria-label="Assigned release"><h2>Assigned shortlist version {data.version}</h2><p>Released {new Date(data.released_at).toLocaleString()} by recruiter {data.released_by}. This stored snapshot does not change when live candidate records change.</p><p>Shortlist note: {data.note || "None"}</p><p>Original AI scores, recruiter adjustments, interview evaluations and psychometric results are separate and advisory.</p>
+        <button type="button" disabled={Boolean(busy)} onClick={()=>download("pdf")}>Download assigned version as PDF</button>{" "}<button type="button" disabled={Boolean(busy)} onClick={()=>download("xlsx")}>Download assigned version as Excel</button>
         {data.items.length===0?<p>No candidates are present in this release.</p>:<ul>{data.items.map(item=><li key={key(item)}><label><input type="checkbox" checked={chosen.includes(key(item))} disabled={Boolean(busy)||(!chosen.includes(key(item))&&chosen.length>=4)} onChange={()=>toggle(item)} /> {item.kind.toUpperCase()}: {item.label}{item.kind==="hunt"?" (unverified profile title)":""}</label><details><summary>View captured evidence for {item.label}</summary><ShortlistCapturedItem item={item} /></details></li>)}</ul>}
         <p>Select two to four candidates to compare. Matching competency names or scales do not imply equivalent criteria.</p>
         {chosen.length>=2&&<div style={{overflowX:"auto"}}><table><caption>Comparison of captured release evidence</caption><thead><tr>{chosen.map(k=>{const item=data.items.find(x=>key(x)===k);return <th scope="col" key={k}>{item.label}</th>;})}</tr></thead><tbody><tr>{chosen.map(k=>{const item=data.items.find(x=>key(x)===k);return <td key={k}><ShortlistCapturedItem item={item} /></td>;})}</tr></tbody></table></div>}

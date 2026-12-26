@@ -116,6 +116,46 @@ def test_manager_reads_only_its_exact_granted_immutable_release(api, monkeypatch
     assert client.get('/manager/grants/' + INVITE).status_code == 502
 
 
+@pytest.mark.parametrize('fmt,mime,magic', [
+    ('pdf', 'application/pdf', b'%PDF'),
+    ('xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', b'PK'),
+])
+def test_manager_export_uses_authorized_exact_snapshot(api, monkeypatch, fmt, mime, magic):
+    app, client = api
+    monkeypatch.setitem(app.app.dependency_overrides, app.identity, lambda: (MANAGER, 'fictional-manager-token'))
+    raw = {'access': deepcopy(ACTIVE), 'release': deepcopy(SNAPSHOT)}
+    calls = []
+    monkeypatch.setattr(app, 'manager_rpc', lambda name, user, payload: calls.append((name, user, payload)) or deepcopy(raw))
+    response = client.get(f'/manager/grants/{INVITE}/export?format={fmt}')
+    assert response.status_code == 200 and response.content.startswith(magic)
+    assert response.headers['content-type'] == mime
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.headers['x-content-type-options'] == 'nosniff'
+    assert response.headers['content-disposition'] == f'attachment; filename="shortlist-v1.{fmt}"'
+    assert calls == [('manager_get_release', (MANAGER, 'fictional-manager-token'), {'p_invite_id': INVITE})]
+    for change in ({'manager_id': OTHER}, {'state': 'revoked'}, {'version': 2}, {'job_id': OTHER}):
+        raw['access'] = {**ACTIVE, **change}
+        assert client.get(f'/manager/grants/{INVITE}/export?format={fmt}').status_code == 502
+    monkeypatch.setattr(app, 'manager_rpc', Mock(side_effect=HTTPException(404, 'Unavailable')))
+    assert client.get(f'/manager/grants/{INVITE}/export?format={fmt}').status_code == 404
+    assert client.get(f'/manager/grants/{INVITE}/export?format=html').status_code == 422
+
+
+def test_manager_export_fails_closed_when_disabled_or_at_capacity(api, monkeypatch):
+    app, client = api
+    monkeypatch.setitem(app.app.dependency_overrides, app.identity, lambda: (MANAGER, 'fictional-manager-token'))
+    monkeypatch.setattr(app, 'require_manager_workspace', Mock(side_effect=HTTPException(503, 'Unavailable')))
+    assert client.get(f'/manager/grants/{INVITE}/export?format=pdf').status_code == 503
+    assert app._shortlist_export_capacity.acquire(blocking=False)
+    assert app._shortlist_export_capacity.acquire(blocking=False)
+    try:
+        result = client.get(f'/manager/grants/{INVITE}/export?format=pdf')
+        assert result.status_code == 429 and result.headers['cache-control'] == 'no-store'
+    finally:
+        app._shortlist_export_capacity.release()
+        app._shortlist_export_capacity.release()
+
+
 def test_feedback_is_bounded_structured_and_revision_bound(api, monkeypatch):
     app, client = api
     monkeypatch.setitem(app.app.dependency_overrides, app.identity, lambda: (MANAGER, 'fictional-manager-token'))

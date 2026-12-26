@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { createManagerInvitation, feedbackInput, getManagerGrant, listGrantFeedback, listManagerGrants, listManagerHistory, listManagerInvitations, listOwnerManagerFeedback, managerUiAllowed, redeemManagerInvitation, revokeManagerInvitation, submitManagerFeedback, validManagerCode } from "../components/managerApi.js";
+import { createManagerInvitation, downloadManagerRelease, feedbackInput, getManagerGrant, listGrantFeedback, listManagerGrants, listManagerHistory, listManagerInvitations, listOwnerManagerFeedback, managerUiAllowed, redeemManagerInvitation, revokeManagerInvitation, submitManagerFeedback, validManagerCode } from "../components/managerApi.js";
 
 const uuid = n => `10000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const client=uuid(1),job=uuid(2),owner=uuid(3),manager=uuid(4),invite=uuid(5),candidate=uuid(6),releaseId=uuid(7),requestId=uuid(8);
@@ -51,6 +51,20 @@ test("manager only receives an assigned release and its separate feedback histor
   await assert.rejects(getManagerGrant(invite,"token"),/owner/);
   fetch.mock.mockImplementation(async()=>json({access:active,release:{...release,version:2}}));
   await assert.rejects(getManagerGrant(invite,"token"),/Invalid/);
+});
+
+test("manager export uses only an active assigned grant and a bounded supported response",async()=>{
+  const fetch=mock.method(globalThis,"fetch",async()=>new Response("fictional pdf",{headers:{"content-type":"application/pdf"}}));
+  assert.equal(await (await downloadManagerRelease(active,"pdf","fictional-token")).text(),"fictional pdf");
+  const [url,options]=fetch.mock.calls[0].arguments;
+  assert.ok(url.endsWith(`/manager/grants/${invite}/export?format=pdf`));
+  assert.equal(options.headers.Authorization,"Bearer fictional-token");
+  assert.equal(options.cache,"no-store");
+  await assert.rejects(downloadManagerRelease({...active,state:"revoked"},"pdf","fictional-token"));
+  await assert.rejects(downloadManagerRelease(active,"html","fictional-token"));
+  assert.equal(fetch.mock.callCount(),1);
+  fetch.mock.mockImplementation(async()=>new Response("wrong",{headers:{"content-type":"text/html"}}));
+  await assert.rejects(downloadManagerRelease(active,"pdf","fictional-token"),/Invalid shortlist export/);
 });
 
 test("feedback is bounded, versioned, idempotent and never contains a decision",async()=>{

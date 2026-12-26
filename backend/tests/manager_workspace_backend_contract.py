@@ -6,6 +6,7 @@ are deliberately replaced with synthetic sessions and a local psql adapter.
 No invitation code, bearer token or candidate text is printed.
 """
 import json
+from io import BytesIO
 import os
 import re
 import socket
@@ -43,6 +44,8 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import httpx
 import jwt
+from openpyxl import load_workbook
+from pypdf import PdfReader
 import time
 
 # Deny real HTTP and all IPv4/IPv6 connects before importing the application.
@@ -207,6 +210,7 @@ assert "no-store" in issue.headers.get("cache-control", "")
 as_actor(other)
 assert http.post("/manager/invitations/redeem", json={"code": code}).status_code == 404
 assert http.get("/manager/grants/" + invite_id).status_code == 404
+assert http.get("/manager/grants/" + invite_id + "/export?format=pdf").status_code == 404
 as_actor(manager)
 accepted = http.post("/manager/invitations/redeem", json={"code": code})
 assert accepted.status_code == 200 and accepted.json()["state"] == "active"
@@ -216,6 +220,18 @@ assert grants.status_code == 200 and any(item["id"] == invite_id and item["versi
 retrieved = http.get("/manager/grants/" + invite_id)
 assert retrieved.status_code == 200 and retrieved.json()["release"] == snapshot
 assert http.get("/manager/grants/" + second_release_id).status_code == 404
+for fmt, magic in (("pdf", b"%PDF"), ("xlsx", b"PK")):
+    report = http.get("/manager/grants/" + invite_id + "/export?format=" + fmt)
+    assert report.status_code == 200 and report.content.startswith(magic)
+    assert report.headers["content-disposition"] == f'attachment; filename="shortlist-v1.{fmt}"'
+    if fmt == "pdf":
+        text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(report.content)).pages)
+    else:
+        book = load_workbook(BytesIO(report.content), data_only=False)
+        text = "\n".join(str(cell.value) for sheet in book for row in sheet for cell in row if cell.value is not None)
+    assert "Fictional candidate" in text and "Fictional CV evidence" in text
+    assert "Fictional strength" not in text  # Feedback is never added to an immutable release.
+    assert http.get("/manager/grants/" + second_release_id + "/export?format=" + fmt).status_code == 404
 try:
     rpc("get_shortlist_release", {"p_client_id": client_id, "p_job_id": job_id, "p_version": 2}, actor=manager, auth_session=manager_session)
 except HTTPException as exc:
@@ -233,6 +249,9 @@ assert http.post(feedback_path, json={**feedback, "request_id": str(uuid4()), "c
 assert http.post(feedback_path, json={**feedback, "request_id": str(uuid4())}).status_code == 409
 history = http.get(feedback_path)
 assert history.status_code == 200 and history.json()["items"] == [saved.json()]
+after_feedback_pdf = http.get("/manager/grants/" + invite_id + "/export?format=pdf")
+assert after_feedback_pdf.status_code == 200
+assert "Fictional strength" not in "\n".join(page.extract_text() for page in PdfReader(BytesIO(after_feedback_pdf.content)).pages)
 
 as_actor(other)
 assert http.get(owner_path + "/manager-feedback?version=1").status_code == 404
@@ -258,6 +277,7 @@ execute("UPDATE public.talent_roles SET status='Active' WHERE id=" + literal(job
 main.require_owned_application_job = lambda _client, _job, user: ({}, user[1])
 as_actor(manager)
 assert http.get("/manager/grants/" + invite_id).status_code == 404
+assert http.get("/manager/grants/" + invite_id + "/export?format=xlsx").status_code == 404
 assert http.post(feedback_path, json=feedback).status_code == 404
 as_actor(owner)
 after = http.get(owner_path + "/manager-feedback?version=1")

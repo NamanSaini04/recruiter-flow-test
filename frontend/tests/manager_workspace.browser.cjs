@@ -22,6 +22,7 @@ async function main(){
    let data={},status=200;
    if(path==="/session"&&method==="POST"){const body=req.postDataJSON();assert.equal(body.email,"manager@example.test");assert.equal(body.password,"fictional password");data={access_token:MANAGER_TOKEN};}
    else if(path==="/logout"&&method==="POST"){assert.equal(auth,`Bearer ${MANAGER_TOKEN}`);data={};}
+   else if(path==="/recruiter/setup"&&method==="GET"&&auth===`Bearer ${OWNER_TOKEN}`)data={setup:null};
    else if(path==="/clients"&&auth===`Bearer ${OWNER_TOKEN}`)data=[{id:CLIENT,name:"Fictional client"}];
    else if(path===`/clients/${CLIENT}/jobs`&&auth===`Bearer ${OWNER_TOKEN}`)data=[{...job,status:jobStatus}];
    else if(path===base+"/shortlist/releases"&&method==="GET")data={releases:[{version:1,release_id:RELEASE,released_at:release.released_at,released_by:OWNER,draft_revision:1}],has_more:false};
@@ -41,6 +42,9 @@ async function main(){
    }else if(path==="/manager/grants"&&method==="GET"){assert.equal(auth,`Bearer ${MANAGER_TOKEN}`);data={items:!invitation||revoked?[]:[invitation]};}
    else if(invitation&&path===`/manager/grants/${invitation.id}`&&method==="GET"){
     assert.equal(auth,`Bearer ${MANAGER_TOKEN}`);if(revoked){status=404;data={detail:"Unavailable"};}else data={access:invitation,release};
+   }else if(invitation&&path===`/manager/grants/${invitation.id}/export`&&method==="GET"){
+    assert.equal(auth,`Bearer ${MANAGER_TOKEN}`);const format=new URL(req.url()).searchParams.get("format");assert.ok(["pdf","xlsx"].includes(format));
+    if(revoked){status=404;data={detail:"Unavailable"};}else return route.fulfill({status:200,contentType:format==="pdf"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers:{"access-control-allow-origin":"*"},body:"fictional mocked export"});
    }else if(invitation&&path===`/manager/grants/${invitation.id}/feedback`&&method==="GET"){
     assert.equal(auth,`Bearer ${MANAGER_TOKEN}`);if(revoked){status=404;data={detail:"Unavailable"};}else data={items:records};
    }else if(invitation&&path===`/manager/grants/${invitation.id}/feedback`&&method==="POST"){
@@ -71,11 +75,12 @@ async function main(){
   await managerPage.getByLabel("Invitation code").fill(proof);await managerPage.getByRole("button",{name:"Redeem invitation"}).click();await managerPage.getByRole("button",{name:"Load assigned releases"}).click();await managerPage.getByRole("button",{name:"Open assigned release"}).click();
   const assigned=managerPage.getByRole("region",{name:"Assigned release"});await assigned.getByText("Assigned shortlist version 1").waitFor();await assigned.getByRole("checkbox",{name:"APPLY: Fictional applicant",exact:true}).check();await assigned.getByRole("checkbox",{name:"HUNT: Fictional profile (unverified profile title)",exact:true}).check();
   const table=assigned.getByRole("table",{name:"Comparison of captured release evidence"});await table.getByText("Original AI score: 80 / 100",{exact:false}).waitFor();await table.getByText("Recruiter-adjusted score: 75 / 100",{exact:false}).waitFor();await table.getByText("Fictional evidence",{exact:false}).waitFor();await table.getByText("No captured assessment",{exact:false}).waitFor();
+  for(const [label,extension] of [["Download assigned version as PDF","pdf"],["Download assigned version as Excel","xlsx"]]) {const [file]=await Promise.all([managerPage.waitForEvent("download"),assigned.getByRole("button",{name:label}).click()]);assert.equal(file.suggestedFilename(),`shortlist-v1.${extension}`);}
   const form=assigned.getByRole("region",{name:"Manager feedback"});await form.getByLabel("Candidate").selectOption(`apply:${APP}`);await form.getByLabel("Strengths").fill("Fictional feedback");await form.getByRole("button",{name:"Submit feedback"}).click();await managerPage.getByText("Feedback could not be confirmed",{exact:false}).waitFor();await form.getByRole("button",{name:"Retry same feedback"}).click();await managerPage.getByText("Feedback saved as a separate version",{exact:false}).waitFor();
   assert.equal(await managerPage.evaluate(t=>JSON.stringify(sessionStorage).includes(t),MANAGER_TOKEN),false);assert.equal(await managerPage.evaluate(p=>JSON.stringify(localStorage).includes(p),proof),false);
   await ownerPanel.getByRole("button",{name:"Load manager feedback"}).click();await ownerPanel.getByText("Fictional feedback",{exact:false}).waitFor();await ownerPanel.getByRole("button",{name:"Load manager audit history"}).click();await ownerPanel.getByText("feedback; actor",{exact:false}).waitFor();
   await ownerPanel.getByRole("button",{name:"Load access history"}).click();await ownerPanel.getByRole("button",{name:"Revoke access"}).click();await ownerPanel.getByText("This invitation/access grant was revoked.").waitFor();
-  await form.getByRole("button",{name:"Reload feedback history"}).click();await managerPage.getByText("Manager access is unavailable",{exact:false}).waitFor();assert.equal(await managerPage.getByRole("region",{name:"Assigned release"}).count(),0);
+  await assigned.getByRole("button",{name:"Download assigned version as PDF"}).click();await managerPage.getByText("Manager access is unavailable",{exact:false}).waitFor();assert.equal(await managerPage.getByRole("region",{name:"Assigned release"}).count(),0);
   // A capture-domain gate may close after issuance. Metadata-only controls must
   // remain available without opening or leaking the protected release.
   invitation={...invitation,id:id(90),state:"pending",revision:1};revoked=false;capturedGateClosed=true;failMetadataRevoke=true;

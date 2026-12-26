@@ -7069,6 +7069,25 @@ def get_manager_release(invitation_id: UUID, response: Response, user=Depends(id
     return {"access": access, "release": release}
 
 
+@app.get("/manager/grants/{invitation_id}/export")
+def export_manager_release(invitation_id: UUID, format: Literal["pdf", "xlsx"], user=Depends(identity)):
+    # Render only the snapshot returned by the signed manager RPC. Never use
+    # the owner endpoint or an independently supplied client, job or version.
+    if not _shortlist_export_capacity.acquire(blocking=False):
+        raise HTTPException(429, "Shortlist export capacity is busy. Try again later.", headers={"Cache-Control": "no-store"})
+    try:
+        access, release = _manager_release(invitation_id, user)
+        try:
+            data = export_pdf(release) if format == "pdf" else export_xlsx(release)
+        except ExportError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+    finally:
+        _shortlist_export_capacity.release()
+    mime = "application/pdf" if format == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                    "Content-Disposition": f'attachment; filename="shortlist-v{access.version}.{format}"'})
+
+
 @app.get("/manager/grants/{invitation_id}/feedback")
 def list_manager_feedback(invitation_id: UUID, response: Response, user=Depends(identity)):
     _, release = _manager_release(invitation_id, user)
