@@ -154,10 +154,25 @@ assert captured_assessment["overall_score"] == 70 and captured_assessment["adjus
 assert captured_assessment["overrides"][0]["reason"] == "Fictional override reason"
 assert captured_assessment["overrides"][0]["actor_id"] == owner
 body = {"expected_revision":1,"request_id":request_id,"fingerprint":preview["fingerprint"]}
+# Let the real synthetic-PostgreSQL release RPC commit, then simulate a lost
+# HTTP response. The handler must perform a fresh authorized read of the same
+# request and return the frozen receipt without issuing a second write.
+release_writes = 0
+def committed_then_response_lost(name, client_id, job_id, user, extra=None):
+    global release_writes
+    result = owner_rpc(name, client_id, job_id, user, extra)
+    if name == "release_shortlist":
+        release_writes += 1
+        raise HTTPException(502, "Fictional response lost after commit.")
+    return result
+main.shortlist_rpc = committed_then_response_lost
 released = http.post(path + "/releases/reviewed", json=body)
 assert released.status_code == 200, released.status_code
+assert release_writes == 1
 snapshot = released.json()["release"]
 assert snapshot["items"] == preview["items"]
+assert execute(f"SELECT count(*) FROM talent_private.shortlist_releases WHERE request_id={literal(request_id)};") == 1
+main.shortlist_rpc = owner_rpc
 
 # Change live evidence after commit. The old release, both exports and a
 # same-ID retry must still reflect only the original stored snapshot.
@@ -183,4 +198,6 @@ main.app.dependency_overrides[main.identity] = lambda: (other, "fictional-other"
 assert http.get(path + "/capabilities").status_code == 404
 assert http.get(path + "/releases/1").status_code == 404
 assert http.post(path + "/review", json={"expected_revision":1}).status_code == 404
+assert http.post(path + "/releases/reviewed", json=body).status_code == 404
+assert execute(f"SELECT count(*) FROM talent_private.shortlist_releases WHERE request_id={literal(request_id)};") == 1
 print("PASS: fictional backend-to-synthetic-PostgreSQL review, release, retry, exports and owner isolation")

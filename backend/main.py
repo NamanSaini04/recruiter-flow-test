@@ -5979,13 +5979,16 @@ def review_shortlist_capture(client_id: UUID, job_id: UUID, data: ShortlistRevie
 @app.post("/clients/{client_id}/jobs/{job_id}/shortlist/releases/reviewed")
 def release_reviewed_shortlist(client_id: UUID, job_id: UUID, data: ShortlistReviewedReleaseInput,
                                response: Response, user=Depends(identity)):
-    # Read-only lookup allows an exact same-ID retry to return its frozen
-    # release even when the live draft or source records changed afterward.
-    prior = shortlist_rpc("get_shortlist_request_result", client_id, job_id, user, {
-        "p_expected_revision": data.expected_revision, "p_request_id": str(data.request_id)})
-    if isinstance(prior, dict) and prior.get("state") == "completed":
+    def committed_receipt():
+        # Each lookup repeats the signed owner/session-scoped authorization.
+        # It never fences an absent request or initiates another release.
+        prior = shortlist_rpc("get_shortlist_request_result", client_id, job_id, user, {
+            "p_expected_revision": data.expected_revision, "p_request_id": str(data.request_id)})
+        if prior == {"state": "not_found"}:
+            return None
         try:
-            if set(prior) != {"state", "revision", "release", "fingerprint"}:
+            if (not isinstance(prior, dict) or prior.get("state") != "completed"
+                    or set(prior) != {"state", "revision", "release", "fingerprint"}):
                 raise ValueError("Invalid release state.")
             if (json.dumps(prior["fingerprint"], sort_keys=True, allow_nan=False, separators=(",", ":"))
                     != json.dumps(data.fingerprint, sort_keys=True, allow_nan=False, separators=(",", ":"))):
@@ -5997,10 +6000,14 @@ def release_reviewed_shortlist(client_id: UUID, job_id: UUID, data: ShortlistRev
                 raise ValueError("Invalid release state.")
         except (ValidationError, ValueError, TypeError):
             raise HTTPException(502, "Release status could not be confirmed.") from None
+        return receipt
+
+    # An exact same-ID retry returns the frozen release, even if live source
+    # data has changed since it was committed.
+    receipt = committed_receipt()
+    if receipt is not None:
         response.headers["Cache-Control"] = "no-store"
         return receipt
-    if prior != {"state": "not_found"}:
-        raise HTTPException(502, "Release status could not be confirmed.")
     preview, session = _shortlist_review_preview(client_id, job_id, data.expected_revision, user)
     if (json.dumps(preview["fingerprint"], sort_keys=True, allow_nan=False, separators=(",", ":"))
             != json.dumps(data.fingerprint, sort_keys=True, allow_nan=False, separators=(",", ":"))):
@@ -6014,10 +6021,21 @@ def release_reviewed_shortlist(client_id: UUID, job_id: UUID, data: ShortlistRev
         raise HTTPException(502, "Shortlist review could not be confirmed.")
     # The DB checks the attestation and all source versions again while holding
     # candidate locks, before it atomically writes a release and audit event.
-    receipt = release_shortlist(client_id, job_id, ShortlistReleaseInput(expected_revision=data.expected_revision,
-        request_id=data.request_id), response, user)
-    if ([item.model_dump(mode="json") for item in receipt.release.items] != preview["items"]):
-        raise HTTPException(502, "Released shortlist could not be confirmed. Reconcile this request before retrying.")
+    try:
+        receipt = release_shortlist(client_id, job_id, ShortlistReleaseInput(expected_revision=data.expected_revision,
+            request_id=data.request_id), response, user)
+        if ([item.model_dump(mode="json") for item in receipt.release.items] != preview["items"]):
+            raise HTTPException(502, "Released shortlist could not be confirmed. Reconcile this request before retrying.")
+    except HTTPException as exc:
+        if exc.status_code not in (502, 503):
+            raise
+        # The write may have committed even if its response was lost or invalid.
+        # Return success only for a fresh, authorized same-request lookup whose
+        # frozen fingerprint AND contents exactly match the reviewed preview.
+        receipt = committed_receipt()
+        if receipt is None or [item.model_dump(mode="json") for item in receipt.release.items] != preview["items"]:
+            raise exc
+        response.headers["Cache-Control"] = "no-store"
     return receipt
 
 

@@ -172,6 +172,69 @@ def test_committed_same_id_replay_uses_saved_snapshot_after_sources_change(prepa
     assert calls == []
 
 
+@pytest.mark.parametrize("failure", ["invalid_response", "lost_response"])
+def test_post_commit_failure_recovers_only_verified_same_request(prepared, failure):
+    app, client, root, _, preview, request, _ = prepared
+    original = app.shortlist_rpc.side_effect
+    saved = original("release_shortlist")
+    stored = None
+    writes = 0
+    lookups = 0
+    def rpc(name, *args):
+        nonlocal stored, writes, lookups
+        if name == "get_shortlist_request_result":
+            lookups += 1
+            return {"state": "not_found"} if stored is None else deepcopy(stored)
+        if name == "release_shortlist":
+            writes += 1
+            stored = {"state": "completed", **deepcopy(saved), "fingerprint": deepcopy(preview["fingerprint"])}
+            if failure == "lost_response":
+                raise HTTPException(503, "Fictional response lost.")
+            changed = deepcopy(saved)
+            changed["release"]["items"][0]["note"] = "Invalid response after commit"
+            return changed
+        return original(name, *args)
+    app.shortlist_rpc.side_effect = rpc
+    body = {"expected_revision": 1, "request_id": request, "fingerprint": preview["fingerprint"]}
+    response = client.post(root + "/releases/reviewed", json=body)
+    assert response.status_code == 200
+    assert app.ShortlistReceipt.model_validate(response.json()) == app.ShortlistReceipt.model_validate(saved)
+    assert response.headers["cache-control"] == "no-store" and writes == 1 and lookups == 2
+    assert client.post(root + "/releases/reviewed", json=body).json() == response.json()
+    assert writes == 1
+
+
+@pytest.mark.parametrize("failure", ["unconfirmed", "unauthorized", "expired", "foreign_scope", "fingerprint", "snapshot"])
+def test_post_commit_recovery_fails_closed_without_verified_authorized_match(prepared, failure):
+    app, client, root, _, preview, request, _ = prepared
+    original = app.shortlist_rpc.side_effect
+    saved = original("release_shortlist")
+    written = False
+    def rpc(name, *args):
+        nonlocal written
+        if name == "get_shortlist_request_result":
+            if not written or failure == "unconfirmed":
+                return {"state": "not_found"}
+            if failure in ("unauthorized", "expired", "foreign_scope"):
+                raise HTTPException({"unauthorized": 403, "expired": 401, "foreign_scope": 404}[failure], "Access unavailable.")
+            result = {"state": "completed", **deepcopy(saved), "fingerprint": deepcopy(preview["fingerprint"])}
+            if failure == "fingerprint":
+                result["fingerprint"][0]["content_sha256"] = "1" * 64
+            if failure == "snapshot":
+                result["release"]["items"][0]["note"] = "Different stored note"
+            return result
+        if name == "release_shortlist":
+            assert not written
+            written = True
+            raise HTTPException(502, "Fictional response unavailable.")
+        return original(name, *args)
+    app.shortlist_rpc.side_effect = rpc
+    body = {"expected_revision": 1, "request_id": request, "fingerprint": preview["fingerprint"]}
+    response = client.post(root + "/releases/reviewed", json=body)
+    assert response.status_code == {"unconfirmed": 502, "unauthorized": 403, "expired": 401, "foreign_scope": 404, "fingerprint": 409, "snapshot": 502}[failure]
+    assert written and "release" not in response.json()
+
+
 def test_default_off_remote_mode_retains_explicit_legacy_release(prepared, monkeypatch):
     app, client, root, _, _, request, _ = prepared
     earlier = app.shortlist_rpc.side_effect
