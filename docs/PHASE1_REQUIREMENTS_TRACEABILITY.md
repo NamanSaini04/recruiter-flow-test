@@ -1,5 +1,7 @@
 # Phase 1 requirements traceability
 
+**M7 radar labels:** Long and densely spaced axis labels now show numbered abbreviations, with full names in accessible score tables. This is a display-only change; see [handover](PROJECT_HANDOVER.md).
+
 **M7 comparison presentation:** The user reports authenticated manual verification of mixed comparison, weighted/unweighted totals, individual/combined radars and original versus adjusted scores, with the displayed calculations correct; the exact environment and SHA were not supplied. The comparison now uses a wider job area, readable horizontally accessible tables and larger charts with short axis names where practical. This is presentation only; see [handover](PROJECT_HANDOVER.md).
 
 **Review candidate evidence:** The user reports independent verification at `d0d5fbf` of migration 58, distinct APPLY/HUNT scores and persisted overrides, mixed exports with override attribution, historical immutability and manager authorization. This establishes those reported local scenarios, not all gate, race or staging cases. The [review candidate](REVIEW_RELEASE_CANDIDATE.md) consolidates remaining limitations and decisions. Earlier entries are historical checkpoints, not current evidence claims.

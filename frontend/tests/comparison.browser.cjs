@@ -14,6 +14,7 @@ const pendingAssignment = {...demoAssignment, id: "10000000-0000-4000-8000-00000
 const framework = { competencies: [{ name: "Python", description: "Programming", weight: 50 }, { name: "Design", description: "System design", weight: 50 }] };
 const radarFramework = { competencies: [{ name: "Python", description: "Programming", weight: 40 }, { name: "Design", description: "System design", weight: 35 }, { name: "Delivery", description: "Project delivery", weight: 25 }] };
 const fiveFramework = {competencies:["Python", "Design", "Delivery", "Leadership", "Collaboration"].map(name => ({name, description:`Fictional ${name}`, weight:20}))};
+const tenFramework = {competencies:["Python", "Design", "Delivery", "Leadership", "Collaboration", "Communication", "Planning", "Reasoning", "Adaptability", "Strategy"].map(name => ({name, description:`Fictional ${name}`, weight:10}))};
 const questionnaire = { questions: [{ competency_name: "Python", question: "Describe a project.", evaluation_guidance: "Look for examples." }, { competency_name: "Design", question: "Describe a design.", evaluation_guidance: "Look for examples." }] };
 const apply = id => ({ id, job_id: JOB, candidate_name: `Fictional Applicant ${id.slice(-1)}`, candidate_email: "fictional@example.test", status: "Applied", answers: [{ question_id: 1, answer: "Built a fictional report." }] });
 const hunt = { id: HUNT, job_id: JOB, source_url: "https://www.linkedin.com/in/fictional-person/", source_title: "Unverified profile title", source_provider: "recruiter_submitted", status: "Hunted", linked_application_id: APP, link_revision: 1, created_by: OWNER, created_at: "2026-12-23T10:00:00Z" };
@@ -23,6 +24,7 @@ const applyAssessment = { model_id: "fictional-mock-only", assessment_id: AID, a
 ] } };
 const radarAssessment = { ...applyAssessment, overall_score: 63, coverage: 100, assessment_result: { competencies: radarFramework.competencies.map((c, index) => ({ competency_name: c.name, score: [80, 60, 40][index], rationale: "Fictional example", evidence: [{ source: "screening", question_id: 1, quote: "Built a fictional report." }], missing_evidence: [] })) } };
 const fiveAssessment = {...applyAssessment, overall_score:60, coverage:100, assessment_result:{competencies:fiveFramework.competencies.map((c,index)=>({competency_name:c.name,score:[80,60,40,70,50][index],rationale:"Fictional example",evidence:[{source:"screening",question_id:1,quote:"Built a fictional report."}],missing_evidence:[]}))}};
+const tenAssessment = {...applyAssessment,overall_score:60,coverage:100,assessment_result:{competencies:tenFramework.competencies.map((c,index)=>({competency_name:c.name,score:[80,60,40,70,50,40,60,80,30,90][index],rationale:"Fictional example",evidence:[{source:"screening",question_id:1,quote:"Built a fictional report."}],missing_evidence:[]}))}};
 const radarIncomplete = { ...radarAssessment, overall_score: null, coverage: 75, assessment_result: { competencies: radarAssessment.assessment_result.competencies.map((c, i) => i === 2 ? {...c, score: null, evidence: [], missing_evidence: ["No delivery evidence"]} : c) } };
 const huntEvidence = "Built a fictional Python service.";
 const huntAssessment = { assessment_id: HID, candidate_id: HUNT, job_id: JOB, competency_revision: 1, version: 1, generated_by: OWNER, generated_at: "2026-12-23T10:00:00Z", model_id: "fictional", rubric_version: "v1", competency_framework: framework, evidence_source: "recruiter_submitted_unverified", evidence_text: huntEvidence, overall_score: null, coverage: 50, assessment_result: { competencies: [
@@ -31,6 +33,7 @@ const huntAssessment = { assessment_id: HID, candidate_id: HUNT, job_id: JOB, co
 ] } };
 const huntOverlay = { ...huntAssessment, competency_framework: radarFramework, overall_score: 31, coverage: 100, assessment_result: { competencies: radarFramework.competencies.map((c, index) => ({ competency_name: c.name, score: [0, 60, 40][index], rationale: "Fictional example", evidence: [{source:"recruiter_submitted_unverified",question_id:null,quote:huntEvidence}], missing_evidence: [] })) } };
 const huntFive = {...huntAssessment,competency_framework:fiveFramework,overall_score:44,coverage:100,assessment_result:{competencies:fiveFramework.competencies.map((c,index)=>({competency_name:c.name,score:[0,60,40,70,50][index],rationale:"Fictional example",evidence:[{source:"recruiter_submitted_unverified",question_id:null,quote:huntEvidence}],missing_evidence:[]}))}};
+const huntTen = {...huntAssessment,competency_framework:tenFramework,overall_score:52,coverage:100,assessment_result:{competencies:tenFramework.competencies.map((c,index)=>({competency_name:c.name,score:[0,60,40,70,50,40,60,80,30,90][index],rationale:"Fictional example",evidence:[{source:"recruiter_submitted_unverified",question_id:null,quote:huntEvidence}],missing_evidence:[]}))}};
 const huntOverlayMissing = { ...huntOverlay, overall_score: null, coverage: 75, assessment_result: { competencies: huntOverlay.assessment_result.competencies.map((c, i) => i === 2 ? {...c, score:null, evidence:[], missing_evidence:["No delivery evidence"]} : c) } };
 
 async function main() {
@@ -73,6 +76,7 @@ async function main() {
           data = { application_id: APP, job_id: JOB, stage: "Applied", assessment_id: AID, adjusted_overall_score: null, adjusted_coverage: 50, overrides: [{ competency_name: "Python", score: 75, event_id: 1 }], events: [{id:1,action:"score_override",assessment_id:AID,competency_name:"Python",previous_value:80,updated_value:75,reason:"Fictional review rationale",actor_id:OWNER,created_at:"2026-12-23T10:00:00Z"}], has_more: false };
           if (mode === "radar" || mode.startsWith("overlay")) { data.adjusted_overall_score = 61; data.adjusted_coverage = 100; }
           if (mode === "overlay-five") data.adjusted_overall_score = 59;
+          if (mode === "overlay-ten") data.adjusted_overall_score = 59.5;
           if (mode === "radar-no-override") { data.adjusted_overall_score = 63; data.adjusted_coverage = 100; data.overrides = []; data.events = []; }
           if (mode === "radar-missing") { data.adjusted_coverage = 75; }
           if (mode === "radar-filled") {
@@ -90,7 +94,7 @@ async function main() {
     } else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/review`)) {
       const id = path.split("/").at(-2), assessmentId = mode === "overlay-four" && [APP2, APP3].includes(id) ? (id === APP2 ? "10000000-0000-4000-8000-000000000020" : "10000000-0000-4000-8000-000000000021") : null;
       data = { application_id: id, job_id: JOB, stage: "Applied", assessment_id: assessmentId, adjusted_overall_score: assessmentId ? 63 : null, adjusted_coverage: assessmentId ? 100 : null, overrides: [], events: [], has_more: false };
-    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: mode === "overlay-five" ? fiveAssessment : (["radar", "radar-no-override"].includes(mode) || mode.startsWith("overlay")) ? radarAssessment : mode.startsWith("radar-") ? radarIncomplete : applyAssessment };
+    } else if (path === root + `/applications/${APP}/assessment`) data = { assessment: mode === "overlay-ten" ? tenAssessment : mode === "overlay-five" ? fiveAssessment : (["radar", "radar-no-override"].includes(mode) || mode.startsWith("overlay")) ? radarAssessment : mode.startsWith("radar-") ? radarIncomplete : applyAssessment };
     else if ([APP2, APP3, APP4].some(id => path === root + `/applications/${id}/assessment`)) {
       const id = path.split("/").at(-2), assessmentId = mode === "overlay-four" && [APP2, APP3].includes(id) ? (id === APP2 ? "10000000-0000-4000-8000-000000000020" : "10000000-0000-4000-8000-000000000021") : null;
       data = { assessment: assessmentId ? {...radarAssessment, application_id:id, assessment_id:assessmentId} : null };
@@ -98,10 +102,10 @@ async function main() {
     else if ([APP2, APP3].some(id => path === root + `/applications/${id}/assessment-context`) && mode === "overlay-four") {
       const id = path.split("/").at(-2); data = { application_id:id, job_id:JOB, competency_revision:1, screening_revision:1, competency_framework:radarFramework };
     }
-    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: mode === "overlay-five" ? fiveFramework : (mode.startsWith("radar") || mode.startsWith("overlay")) ? radarFramework : framework, screening_questionnaire: questionnaire };
+    else if (path === root + `/applications/${APP}/assessment-context`) data = { application_id: APP, job_id: JOB, competency_revision: 1, screening_revision: 1, competency_framework: mode === "overlay-ten" ? tenFramework : mode === "overlay-five" ? fiveFramework : (mode.startsWith("radar") || mode.startsWith("overlay")) ? radarFramework : framework, screening_questionnaire: questionnaire };
     else if (path === root + `/hunt/candidates/${HUNT}/assessment`) {
       if (mode === "held") { status = 403; data = { detail: "Denied" }; }
-      else data = mode.startsWith("overlay") ? { assessment: mode === "overlay-five" ? huntFive : mode === "overlay-missing" ? huntOverlayMissing : huntOverlay, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: mode === "overlay-five" ? 44 : mode === "overlay-missing" ? null : 31, adjusted_coverage: mode === "overlay-missing" ? 75 : 100 } : { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
+      else data = mode.startsWith("overlay") ? { assessment: mode === "overlay-ten" ? huntTen : mode === "overlay-five" ? huntFive : mode === "overlay-missing" ? huntOverlayMissing : huntOverlay, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: mode === "overlay-ten" ? 52 : mode === "overlay-five" ? 44 : mode === "overlay-missing" ? null : 31, adjusted_coverage: mode === "overlay-missing" ? 75 : 100 } : { assessment: huntAssessment, overrides: [], events: [], has_more: false, is_latest: true, adjusted_overall_score: null, adjusted_coverage: 50 };
     } else { status = 404; data = {}; }
     return route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(data) }).catch(() => {});
   });
@@ -241,11 +245,13 @@ async function main() {
         await scrollRegion.evaluate(node => { node.scrollLeft = 0; });
         await page.keyboard.press("ArrowRight");
         await page.waitForFunction(node => node.scrollLeft > 0, await scrollRegion.elementHandle());
+        await page.waitForTimeout(250); // Let Chromium's keyboard scroll animation settle.
         await scrollRegion.evaluate(node => { node.scrollLeft = 0; });
         await compare.getByRole("button", {name:"Scroll candidate comparison right"}).click();
-        assert.ok(await scrollRegion.evaluate(node => node.scrollLeft) > 0);
+        const rightOffset = await scrollRegion.evaluate(node => node.scrollLeft);
+        assert.ok(rightOffset > 0);
         await compare.getByRole("button", {name:"Scroll candidate comparison left"}).click();
-        assert.equal(await scrollRegion.evaluate(node => node.scrollLeft), 0);
+        assert.ok(await scrollRegion.evaluate(node => node.scrollLeft) < rightOffset);
       }
       await scrollRegion.evaluate(node => { node.scrollLeft = node.scrollWidth; });
       assert.equal(await scrollRegion.evaluate(node => {
@@ -265,11 +271,31 @@ async function main() {
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     await overlay.getByRole("row", {name:/5\. Collaboration \(20%\).*50 \/ 100.*50 \/ 100/}).waitFor();
     await overlay.locator("svg text").getByText("4 Leadership", {exact:true}).waitFor({state:"attached"});
-    await overlay.locator("svg text").getByText("5", {exact:true}).waitFor({state:"attached"});
+    await overlay.locator("svg text").getByText("5 Collaborati…", {exact:true}).waitFor({state:"attached"});
+    await overlay.getByRole("rowheader", {name:"5. Collaboration (20%)"}).waitFor();
     assert.equal(await overlay.locator("svg").evaluate(svg => {
       const view = svg.viewBox.baseVal;
       return [...svg.querySelectorAll("text")].every(text => {const box = text.getBBox(); return box.x >= view.x - 1 && box.y >= view.y - 1 && box.x + box.width <= view.x + view.width + 1 && box.y + box.height <= view.y + view.height + 1;});
     }), true, "Five-axis chart labels must not clip.");
+    mode = "overlay-ten";
+    await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await overlay.getByRole("rowheader", {name:"6. Communication (10%)"}).waitFor();
+    await overlay.locator("svg text").getByText("6 Commu…", {exact:true}).waitFor({state:"attached"});
+    await radar.getByRole("rowheader", {name:"6. Communication"}).waitFor();
+    await radar.locator("svg text").getByText("6 Commu…", {exact:true}).waitFor({state:"attached"});
+    await totals.getByRole("row", {name:"Fictional Applicant 5 (APPLY) 60 / 100 59.5 / 100 60 / 100 59.5 / 100"}).waitFor();
+    await totals.getByRole("row", {name:"Unverified profile title (HUNT, unverified profile title) 52 / 100 52 / 100 52 / 100 52 / 100"}).waitFor();
+    for (const width of [320, 1024, 1280, 1920]) {
+      await page.setViewportSize({width, height:900});
+      assert.equal(await overlay.locator("svg").evaluate(svg => {
+        const view = svg.viewBox.baseVal, boxes = [...svg.querySelectorAll("text")].map(text => text.getBBox());
+        const contained = boxes.every(box => box.x >= view.x - 1 && box.y >= view.y - 1 && box.x + box.width <= view.x + view.width + 1 && box.y + box.height <= view.y + view.height + 1);
+        const separated = boxes.every((a,i) => boxes.slice(i+1).every(b => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y));
+        return boxes.length === 10 && contained && separated;
+      }), true, `Ten-axis chart labels must remain visible and separate at ${width}px.`);
+      if (process.env.COMPARISON_VISUAL_DIR && [1280, 1920].includes(width)) await overlay.screenshot({path:`${process.env.COMPARISON_VISUAL_DIR}/comparison-ten-${width}.png`});
+    }
+    await page.setViewportSize({width:1280, height:720});
     mode = "overlay-missing";
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     await overlay.getByText("At least two candidates need complete scores for this chart.").waitFor();

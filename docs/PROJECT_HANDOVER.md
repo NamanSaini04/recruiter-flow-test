@@ -1,5 +1,9 @@
 # AI by AI Talent Platform: project handover and gap analysis
 
+## Radar label checkpoint — 28 December 2026
+
+Long and densely spaced radar axes now show numbered abbreviated competency names instead of numbers alone; full names remain in the accessible score-table row headers. Scores, chart geometry, authorization and stored records are unchanged. Fictional browser checks covered five and ten axes, full-name row headers, unchanged original/effective totals and label clipping/overlap at 320, 1024, 1280 and 1920 pixels. The test uses intercepted APIs, not real Supabase data. The existing 306 frontend unit tests and production build passed; verify exact-commit CI separately.
+
 ## Comparison presentation checkpoint — 27 December 2026
 
 The user reports authenticated manual browser verification of mixed APPLY/HUNT comparison, weighted and unweighted totals, individual and combined radars, and original versus adjusted scores; the user reports the displayed calculations were correct. The exact environment and commit for that manual check were not supplied.
