@@ -176,3 +176,34 @@ def test_override_provenance_is_complete_preserved_and_exported_without_altering
     del override["actor_id"]
     with pytest.raises(ValueError):
         Release.model_validate(enriched)
+
+
+def test_override_export_attribution_uses_only_the_selected_snapshot():
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+    from shortlist import Release, export_pdf, export_xlsx
+    from test_shortlist_api import RELEASE
+
+    data = deepcopy(RELEASE)
+    override = data["items"][0]["assessment"]["overrides"][0]
+    override.update({"reason": "Fictional review reason", "actor_id": data["released_by"], "created_at": "2026-12-24T09:00:00Z"})
+    snapshot = Release.model_validate(data)
+    before = snapshot.model_dump(mode="json")
+    override["reason"] = "Later changed reason"
+    pdf = "\n".join(page.extract_text() for page in PdfReader(BytesIO(export_pdf(snapshot))).pages)
+    sheet = load_workbook(BytesIO(export_xlsx(snapshot)), data_only=False).active
+    rows = list(sheet.values)
+    assert "Manual override reason: Fictional review reason" in pdf
+    assert f"Manual override actor: {data['released_by']}" in pdf
+    assert ("Manual override reason", "Fictional review reason") in rows
+    assert ("Manual override actor", data["released_by"]) in rows
+    assert "Later changed reason" not in pdf and all("Later changed reason" not in str(row) for row in rows)
+    assert snapshot.model_dump(mode="json") == before
+
+    legacy = Release.model_validate(deepcopy(RELEASE))
+    legacy_pdf = "\n".join(page.extract_text() for page in PdfReader(BytesIO(export_pdf(legacy))).pages)
+    legacy_rows = list(load_workbook(BytesIO(export_xlsx(legacy)), data_only=False).active.values)
+    assert "Manual override reason: Not captured" in legacy_pdf and "Manual override actor: Not captured" in legacy_pdf
+    assert ("Manual override reason", "Not captured") in legacy_rows
+    assert ("Manual override actor", "Not captured") in legacy_rows

@@ -160,6 +160,9 @@ async function main() {
     mode = "radar";
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
     await table.getByRole("rowheader", { name: /Python.*Captured definitions or weights differ/ }).waitFor();
+    const totals = compare.getByRole("table", {name:"Unweighted and weighted competency totals"});
+    await totals.getByRole("row", {name:"Fictional Applicant 5 (APPLY) 60 / 100 58.33 / 100 63 / 100 61 / 100"}).waitFor();
+    await totals.getByRole("row", {name:"Unverified profile title (HUNT, unverified profile title) Not available Not available Not available Not available"}).waitFor();
     const visualizations = compare.getByRole("region", { name: "Competency visualizations" });
     const radar = visualizations.getByRole("region", { name: "Competency visualization for Fictional Applicant 5" });
     await radar.getByText("Captured framework revision 1.", { exact: false }).waitFor();
@@ -178,6 +181,7 @@ async function main() {
     assert.equal(await overlay.locator(".overlay-polygon").count(), 0);
     mode = "overlay";
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await totals.getByRole("row", {name:"Unverified profile title (HUNT, unverified profile title) 33.33 / 100 33.33 / 100 31 / 100 31 / 100"}).waitFor();
     assert.equal(await table.getByText("Captured definitions or weights differ across candidates; review separately.").count(), 0);
     await overlay.getByRole("table", {name:"Captured original AI scores for the shared framework"}).waitFor();
     assert.equal(await overlay.locator(".overlay-polygon").count(), 2);
@@ -205,6 +209,7 @@ async function main() {
     await radar.getByRole("row", { name: "3. Delivery 25% Not available Not available (no override)" }).waitFor();
     mode = "radar-filled";
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();
+    await totals.getByRole("row", {name:"Fictional Applicant 5 (APPLY) Not available 45 / 100 Not available 51 / 100"}).waitFor();
     await radar.getByRole("row", { name: "3. Delivery 25% Not available 0 / 100 (manual override)" }).waitFor();
     assert.equal(await radar.locator(".radar-original").count(), 0);
     assert.equal(await radar.locator(".radar-adjusted").count(), 1);

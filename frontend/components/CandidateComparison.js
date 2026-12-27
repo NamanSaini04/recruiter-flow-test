@@ -10,6 +10,7 @@ import { PsychometricCandidateResults } from "./PsychometricResults";
 import { InterviewCandidateResults } from "./InterviewResults";
 import { ComparisonRadar } from "./ComparisonRadar";
 import { ComparisonOverlay } from "./ComparisonOverlay";
+import { comparisonTotals } from "./comparisonTotals";
 
 const MAX_SELECTED = 4;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -161,7 +162,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
     <p>Select two to four saved HUNT profiles or applications. This comparison is a point-in-time view; reload it after a review or assessment changes. Recruiters make all decisions.</p>
     <p>HUNT profile titles are unverified discovery metadata, not competency evidence. Linked HUNT and APPLY records remain separate; a recruiter-asserted identity link is not independent verification.</p>
     <p>Captured frameworks, weights and definitions may differ. A matching competency name does not establish identical assessment criteria.</p>
-    <p>Interview and psychometric records are loaded separately for each candidate. Their versions may have changed since the assessment comparison was loaded. No combined score or ranking is calculated; the recruiter decides.</p>
+    <p>Interview and psychometric records are loaded separately for each candidate. Their versions may have changed since the assessment comparison was loaded. No combined stage score or ranking is calculated; the recruiter decides.</p>
     <p>Queue individual candidates from a completed comparison, then add them to the shortlist draft. Queuing does not save or release a shortlist.</p>
     {(["apply", "hunt"]).map(kind => {
       const page = pages[kind], heading = kind === "apply" ? "APPLY applications" : "saved HUNT profiles";
@@ -194,6 +195,16 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
         <ul>{preview.candidates.map((item, index) => <li key={candidateKey(item)}>{selected[index].label}: CV, questionnaire, psychometric and interview stage scores unavailable.</li>)}</ul>
       </>}
     </section>}
+    {result && <section aria-label="Competency totals comparison">
+      <h4>Competency totals</h4>
+      <p>The unweighted mean gives each captured competency equal weight and is shown only when every score is available. The weighted totals use the saved assessment and recruiter review values. Effective scores use the original score unless manually overridden. Values are out of 100; the mean is rounded to two decimals for display. These are not the four-stage overall score.</p>
+      <p>Captured frameworks, evidence and models may differ. Totals do not rank candidates or make decisions.</p>
+      <div className="comparison-table-region" role="region" aria-label="Scrollable competency totals" tabIndex={0}>
+        <table className="comparison-table"><caption>Unweighted and weighted competency totals</caption><thead><tr><th scope="col">Candidate</th><th scope="col">Unweighted original</th><th scope="col">Unweighted effective</th><th scope="col">Weighted original</th><th scope="col">Weighted effective</th></tr></thead><tbody>
+          {result.map((item, index) => { const totals = comparisonTotals(item); return <tr key={candidateKey(item)}><th scope="row">{selected[index].label} ({item.kind.toUpperCase()}{item.kind === "hunt" ? ", unverified profile title" : ""})</th><td>{score(totals?.original ?? null)}</td><td>{score(totals?.effective ?? null)}</td><td>{score(totals?.weightedOriginal ?? null)}</td><td>{score(totals?.weightedEffective ?? null)}</td></tr>; })}
+        </tbody></table>
+      </div>
+    </section>}
     {result && <section aria-label="Competency visualizations" className="comparison-visualizations">
       <h4>Competency visualizations</h4>
       <p>Each chart uses that candidate’s captured framework. Frameworks and evidence can differ; these charts do not rank candidates. Recruiters make all decisions.</p>
@@ -207,8 +218,8 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
           <p>Assessment {item.assessment.assessment_id}{item.assessment.version ? `, version ${item.assessment.version}` : ""}; captured framework revision {item.assessment.competency_revision}.</p>
           {item.kind === "apply" && <p>Captured screening questionnaire revision: {item.assessment.screening_revision}.</p>}
           <p><strong>{assessmentProvenance(item.assessment.model_id)}</strong></p>
-          <p>Original AI overall: {score(item.assessment.overall_score)}; coverage: {item.assessment.coverage}%.</p>
-          <p>Recruiter-adjusted overall: {score(item.adjusted_overall_score)}; coverage: {item.adjusted_coverage}%.</p>
+          <p>Original weighted competency total: {score(item.assessment.overall_score)}; coverage: {item.assessment.coverage}%.</p>
+          <p>Effective weighted competency total: {score(item.adjusted_overall_score)}; coverage: {item.adjusted_coverage}%.</p>
         </> : <p>No saved assessment. Scores and evidence are unavailable.</p>}</td>)}</tr>
         <tr><th scope="row">Psychometric assessments (separate and indicative)</th>{result.map(item => <td key={candidateKey(item)}><PsychometricCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
         <tr><th scope="row">Human interview evaluations (separate)</th>{result.map(item => <td key={candidateKey(item)}><InterviewCandidateResults clientId={job.client_id} jobId={job.id} candidateId={item.id} kind={item.kind} token={token} disabled={Boolean(busy)||disabled||denied} onAuthError={onAuthError} onAccessDenied={onShortlistAccessDenied} /></td>)}</tr>
