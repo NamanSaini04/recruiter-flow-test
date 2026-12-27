@@ -1,5 +1,9 @@
 # AI by AI Talent Platform: project handover and gap analysis
 
+## Review candidate evidence — 27 December 2026
+
+The user reports independent CLI verification at `d0d5fbf` of migration 58, distinct APPLY/HUNT scores, persisted overrides, mixed shortlist PDF/Excel with override attribution, historical immutability and manager authorization. The detailed transcript, gate states and coverage of all races were not supplied. [Offline Actions for exact `d0d5fbf`](https://github.com/NamanSaini04/recruiter-flow-test/actions/runs/52137061527) passed. The new [review candidate](REVIEW_RELEASE_CANDIDATE.md) consolidates evidence, limitations, stakeholder decisions and the separately authorized staging/rollback prerequisites. The application and migration baseline is `d0d5fbf`; documentation-only follow-up commits are not themselves independent local integration runs. Historical entries below describe evidence available at their respective checkpoints.
+
 ## Release override attribution checkpoint — 27 December 2026
 
 The user reports independent CLI verification at `fbfe8af` of an authenticated connected APPLY/HUNT assessment and override, mixed shortlist release, actual exports, manager feedback and revocation. That run also found that a release retained override scores and event IDs without the reasons or actors visible in live audit history. The supplied summary does not establish every gate state, race or later revision. The earlier renderer-only test proved presentation **when attribution was already in the snapshot**, not that every release path captured it.
