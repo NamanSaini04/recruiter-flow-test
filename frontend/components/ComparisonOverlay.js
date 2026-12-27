@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { comparisonOverlay } from "./overlayModel";
 import { radarPoints } from "./radarModel";
+import { RadarAxes } from "./RadarAxes";
 
 const lineStyles = ["solid", "long dashes", "short dashes", "dash and dot"];
 const labelFor = (selected, index) => `${selected[index].label}${selected[index].kind === "hunt" ? " (unverified profile title)" : ""}`;
@@ -23,16 +24,14 @@ export function ComparisonOverlay({ items, selected }) {
       {data.series.some(series => !series.complete) && <p>Missing scores are not plotted. A complete set of {mode === "original" ? "original AI" : "effective"} values is required for each candidate.</p>}
       {data.series.filter(series => series.complete).length < 2 ? <p>At least two candidates need complete scores for this chart.</p> : <>
         <p>The outer ring is 100; the centre is 0. Axis numbers correspond to the table below.</p>
-        <ul>{data.series.filter(series => series.complete).map(series => <li key={series.index}><span className={`overlay-swatch overlay-series-${series.index}`} aria-hidden="true" /> {series.index + 1}. {labelFor(selected, series.index)} — {lineStyles[series.index]}</li>)}</ul>
-        <svg className="comparison-radar" viewBox="0 0 240 240" aria-hidden="true" focusable="false">
+        <div className="comparison-overlay-plot">
+        <svg className="comparison-radar" viewBox="-45 -22 330 284" aria-hidden="true" focusable="false">
           {[25, 50, 75, 100].map(level => <polygon key={level} className="radar-grid" points={radarPoints(data.axis.map(() => level))} />)}
-          {data.axis.map((entry, index) => {
-            const angle = 2 * Math.PI * index / data.axis.length - Math.PI / 2;
-            return <g key={entry.name}><line className="radar-axis" x1="120" y1="120" x2={120 + Math.cos(angle) * 90} y2={120 + Math.sin(angle) * 90} />
-              <text className="radar-index" x={120 + Math.cos(angle) * 106} y={120 + Math.sin(angle) * 106} textAnchor="middle" dominantBaseline="central">{index + 1}</text></g>;
-          })}
+          <RadarAxes axes={data.axis} />
           {data.series.filter(series => series.complete).map(series => <polygon key={series.index} className={`overlay-polygon overlay-series-${series.index}`} points={radarPoints(series.scores)} />)}
         </svg>
+        <ul className="comparison-overlay-legend">{data.series.filter(series => series.complete).map(series => <li key={series.index}><span className={`overlay-swatch overlay-series-${series.index}`} aria-hidden="true" /> {series.index + 1}. {labelFor(selected, series.index)} — {lineStyles[series.index]}</li>)}</ul>
+        </div>
       </>}
       <div className="comparison-table-region" role="region" aria-label="Scrollable combined radar values" tabIndex={0}>
         <table className="radar-values"><caption>Captured {mode === "original" ? "original AI" : "effective"} scores for the shared framework</caption>

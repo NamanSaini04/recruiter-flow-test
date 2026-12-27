@@ -24,6 +24,17 @@ function ScoreMeter({ value, label }) {
     aria-label={label} aria-valuetext={`${value} out of 100`}>{value} / 100</meter>;
 }
 
+function TableScrollControls({ regionRef, regionId, label }) {
+  function scroll(direction) {
+    const region = regionRef.current;
+    if (region) region.scrollBy({ left: direction * Math.max(160, Math.floor(region.clientWidth * 0.7)), behavior: "auto" });
+  }
+  return <div className="comparison-scroll-controls" role="group" aria-label={`${label} column controls`}>
+    <button type="button" aria-label={`Scroll ${label} left`} aria-controls={regionId} onClick={() => scroll(-1)}>← Scroll left</button>
+    <button type="button" aria-label={`Scroll ${label} right`} aria-controls={regionId} onClick={() => scroll(1)}>Scroll right →</button>
+  </div>;
+}
+
 // Each column is a separate assessed record. Linked HUNT/APPLY records are
 // not merged: their recruiter-asserted identity link is not independently verified.
 export function CandidateComparison({ job, token, disabled, onAuthError, onSelectForShortlist, shortlistSelected = [], onShortlistAccessDenied, accessEpoch }) {
@@ -34,6 +45,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [denied, setDenied] = useState(false);
+  const totalsRegion = useRef(null), detailsRegion = useRef(null);
   const sequence = useRef(0), locked = useRef(false), controller = useRef(null), mounted = useRef(false);
   const disabledRef = useRef(disabled); disabledRef.current = disabled;
   const scope = `${job.client_id}:${job.id}:${token}`;
@@ -203,8 +215,10 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       <h4>Competency totals</h4>
       <p>The unweighted mean gives each captured competency equal weight and is shown only when every score is available. The weighted totals use the saved assessment and recruiter review values. Effective scores use the original score unless manually overridden. Values are out of 100; the mean is rounded to two decimals for display. These are not the four-stage overall score.</p>
       <p>Captured frameworks, evidence and models may differ. Totals do not rank candidates or make decisions.</p>
-      <div className="comparison-table-region" role="region" aria-label="Scrollable competency totals" tabIndex={0}>
-        <table className="comparison-table"><caption>Unweighted and weighted competency totals</caption><thead><tr><th scope="col">Candidate</th><th scope="col">Unweighted original</th><th scope="col">Unweighted effective</th><th scope="col">Weighted original</th><th scope="col">Weighted effective</th></tr></thead><tbody>
+      <p>Tables can scroll horizontally. Focus a table region and use the arrow keys to reach additional columns.</p>
+      <TableScrollControls regionRef={totalsRegion} regionId={`comparison-totals-${job.id}`} label="competency totals" />
+      <div ref={totalsRegion} id={`comparison-totals-${job.id}`} className="comparison-table-region" role="region" aria-label="Scrollable competency totals" tabIndex={0}>
+        <table className="comparison-table comparison-totals"><caption>Unweighted and weighted competency totals</caption><thead><tr><th scope="col">Candidate</th><th scope="col">Unweighted original</th><th scope="col">Unweighted effective</th><th scope="col">Weighted original</th><th scope="col">Weighted effective</th></tr></thead><tbody>
           {result.map((item, index) => { const totals = comparisonTotals(item); return <tr key={candidateKey(item)}><th scope="row">{selected[index].label} ({item.kind.toUpperCase()}{item.kind === "hunt" ? ", unverified profile title" : ""})</th><td>{score(totals?.original ?? null)}</td><td>{score(totals?.effective ?? null)}</td><td>{score(totals?.weightedOriginal ?? null)}</td><td>{score(totals?.weightedEffective ?? null)}</td></tr>; })}
         </tbody></table>
       </div>
@@ -216,8 +230,9 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
       <div className="comparison-radar-grid">{result.map((item, index) => <ComparisonRadar key={candidateKey(item)} item={item} label={selected[index].label} />)}</div>
     </section>}
     {result && shortlistSelected.length >= 25 && <p role="status">The shortlist queue is full. Remove a queued candidate before adding another.</p>}
-    {result && <div className="comparison-table-region" role="region" aria-label="Scrollable candidate assessment comparison" tabIndex={0}>
-      <table className="comparison-table"><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => { const choice = selected[index], queued = shortlistSelected.some(value => candidateKey(value) === candidateKey(choice)); return <th scope="col" key={candidateKey(item)}>{choice.label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}<br /><button type="button" disabled={Boolean(busy) || disabled || denied || !onSelectForShortlist || queued || shortlistSelected.length >= 25} aria-label={`Queue ${choice.label} (${item.kind.toUpperCase()} ${item.id}) for shortlist`} onClick={() => onSelectForShortlist?.([choice])}>{queued ? "Queued for shortlist" : "Queue for shortlist"}</button></th>; })}</tr></thead>
+    {result && <><TableScrollControls regionRef={detailsRegion} regionId={`comparison-details-${job.id}`} label="candidate comparison" />
+    <div ref={detailsRegion} id={`comparison-details-${job.id}`} className="comparison-table-region" role="region" aria-label="Scrollable candidate assessment comparison" tabIndex={0}>
+      <table className="comparison-table comparison-details" style={{"--candidate-count": result.length}}><caption>Candidate assessment comparison</caption><thead><tr><th scope="col">Assessment</th>{result.map((item, index) => { const choice = selected[index], queued = shortlistSelected.some(value => candidateKey(value) === candidateKey(choice)); return <th scope="col" key={candidateKey(item)}>{choice.label}<br />{item.kind === "apply" ? "APPLY application" : "HUNT profile (title unverified)"}<br /><button type="button" disabled={Boolean(busy) || disabled || denied || !onSelectForShortlist || queued || shortlistSelected.length >= 25} aria-label={`Queue ${choice.label} (${item.kind.toUpperCase()} ${item.id}) for shortlist`} onClick={() => onSelectForShortlist?.([choice])}>{queued ? "Queued for shortlist" : "Queue for shortlist"}</button></th>; })}</tr></thead>
         <tbody><tr><th scope="row">Version and overall scores</th>{result.map(item => <td key={candidateKey(item)}>{item.assessment ? <>
           <p>Assessment {item.assessment.assessment_id}{item.assessment.version ? `, version ${item.assessment.version}` : ""}; captured framework revision {item.assessment.competency_revision}.</p>
           {item.kind === "apply" && <p>Captured screening questionnaire revision: {item.assessment.screening_revision}.</p>}
@@ -245,6 +260,6 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
           </> : <p>{item.assessment ? "Not in this captured framework." : "No saved assessment."}</p>}</td>;
         })}</tr>)}
         </tbody></table>
-    </div>}
+    </div></>}
   </section>;
 }

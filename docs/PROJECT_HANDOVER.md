@@ -1,5 +1,13 @@
 # AI by AI Talent Platform: project handover and gap analysis
 
+## Comparison presentation checkpoint — 27 December 2026
+
+The user reports authenticated manual browser verification of mixed APPLY/HUNT comparison, weighted and unweighted totals, individual and combined radars, and original versus adjusted scores; the user reports the displayed calculations were correct. The exact environment and commit for that manual check were not supplied.
+
+The recruiter workspace now gives the job area more available width. Comparison tables have readable minimum column widths, focusable horizontal regions and explicit left/right controls; row labels remain visible while scrolling at desktop and laptop widths. Individual and combined radars are larger, show short competency names where space permits, and retain numbered references to the full accessible tables for long or dense labels. No assessment values, scoring calculations, provenance, authorization or release data changed.
+
+Fictional intercepted-browser verification covered 1024, 1280, 1366, 1440 and 1920-pixel layouts plus the existing 320-pixel check, four-candidate columns, keyboard and button scrolling, five-axis label bounds and missing scores. Screenshots at 1280 and 1920 were inspected using fictional fixtures. The neighboring fictional shortlist browser workflow, 306 frontend unit tests and production build passed. These browser checks use intercepted APIs, not real Supabase integration. [Offline Actions for base `dcd75eb`](https://github.com/NamanSaini04/recruiter-flow-test/actions/runs/52145075617) passed; check exact-commit CI separately.
+
 ## Review candidate evidence — 27 December 2026
 
 The user reports independent CLI verification at `d0d5fbf` of migration 58, distinct APPLY/HUNT scores, persisted overrides, mixed shortlist PDF/Excel with override attribution, historical immutability and manager authorization. The detailed transcript, gate states and coverage of all races were not supplied. [Offline Actions for exact `d0d5fbf`](https://github.com/NamanSaini04/recruiter-flow-test/actions/runs/52137061527) passed. The new [review candidate](REVIEW_RELEASE_CANDIDATE.md) consolidates evidence, limitations, stakeholder decisions and the separately authorized staging/rollback prerequisites. The application and migration baseline is `d0d5fbf`; documentation-only follow-up commits are not themselves independent local integration runs. Historical entries below describe evidence available at their respective checkpoints.
