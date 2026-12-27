@@ -482,7 +482,7 @@ def export_xlsx(release: Release) -> bytes:
     _append_literal_excel_row(details, ("Release version", "Release ID", "Candidate source", "Candidate ID",
         "Candidate label", "Framework revision", "Competency", "Definition", "Captured weight",
         "Original AI score", "Effective score", "Override event", "Override reason", "AI rationale",
-        "Evidence sources and quotes", "Missing information"))
+        "Evidence sources and quotes", "Missing information", "Override actor", "Override recorded at"))
     for item in release.items:
         assessment = item.assessment
         if assessment is None:
@@ -504,7 +504,9 @@ def export_xlsx(release: Release) -> bytes:
                 _value(override.score if override else result.score), str(override.event_id) if override else "None",
                 override.reason if override and override.reason is not None else "Not captured" if override else "None",
                 result.rationale, "\n".join(evidence) if evidence else "None supplied",
-                "\n".join(result.missing_evidence) if result.missing_evidence else "None reported"))
+                "\n".join(result.missing_evidence) if result.missing_evidence else "None reported",
+                str(override.actor_id) if override and override.actor_id else "Not captured" if override else "None",
+                override.created_at.isoformat() if override and override.created_at else "Not captured" if override else "None"))
     _style_excel_header(details)
     _style_excel_page(details, wide=True)
     details.auto_filter.ref = details.dimensions

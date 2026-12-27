@@ -80,9 +80,22 @@ def test_competency_evidence_keeps_snapshot_provenance_and_missing_values():
     assert first[8:13] == ["60", "80", "80", "None", "None"]
     assert first[14] == "Screening answer 1: Built a fictional café report"
     assert second[6] == "SQL" and second[9:13] == ["Not available", "70", "4", "Not captured"]
-    assert second[14:] == ["None supplied", "Need a SQL example"]
+    assert second[14:] == ["None supplied", "Need a SQL example", "Not captured", "Not captured"]
     assert all(cell.data_type == "s" for row in sheet.iter_rows() for cell in row)
     assert snapshot.model_dump(mode="json") == original
+
+
+def test_competency_evidence_keeps_override_attribution_as_literal_snapshot_text():
+    data = deepcopy(RELEASE)
+    data["items"][0]["assessment"]["overrides"][0].update(
+        reason="=Fictional reason", actor_id=data["released_by"], created_at="2026-12-24T09:00:00Z")
+    sheet = load_workbook(BytesIO(export_xlsx(Release.model_validate(data))), data_only=False)["Competency evidence"]
+    header = [cell.value for cell in sheet[1]]
+    row = next(row for row in list(sheet.iter_rows())[1:] if row[header.index("Competency")].value == "SQL")
+    assert row[header.index("Override reason")].value == "=Fictional reason"
+    assert row[header.index("Override reason")].data_type == "s"
+    assert row[header.index("Override actor")].value == data["released_by"]
+    assert row[header.index("Override recorded at")].value.startswith("2026-12-24T09:00:00")
 
 
 def test_comparison_aligns_matching_frameworks_without_fabricating_missing_scores():
