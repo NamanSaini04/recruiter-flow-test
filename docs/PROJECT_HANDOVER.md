@@ -1,5 +1,22 @@
 # AI by AI Talent Platform: project handover and gap analysis
 
+## Mixed comparison refresh and independent integration report — 27 December 2026
+
+The user reports that independent CLI verification at `e812fdd` passed all 57 migrations, persistent HUNT CSV import and shortlist release, actual PDF and Excel downloads, historical snapshot immutability, manager invitation redemption, assigned-release access and attributed feedback, unauthorized-access denial and revocation. The detailed transcript, gate states and exact scenarios were not supplied. Treat this as reported evidence for that revision and those cases, not proof of assessment or override persistence, every manager race, later commits or staging readiness. Historical entries below record what was known at those earlier checkpoints.
+
+Refreshing a comparison candidate page now clears the prior point-in-time comparison and score preview, and updates labels for selected records returned on that page. Selections from other pages remain selected. The recruiter must explicitly compare again; refreshing does not change assessment records, scores, overrides or shortlist snapshots. HUNT labels remain unverified, and this display refresh does not prove identity across deletion and recreation. The existing fictional registered-fixture worker and override workflow remain separately gated and no provider or delivery was enabled.
+
+Focused verification passed 101 backend HUNT, fictional bulk, password-recovery and in-memory mock-mail tests; all 306 frontend unit tests; the production build; and an intercepted fictional mixed-comparison browser workflow covering label refresh, retained off-page selections, scores, missing evidence and access failures. These checks do not independently prove the real Supabase HUNT assessment-to-override chain or real email delivery. [Offline CI at base `fbfe8af`](https://github.com/NamanSaini04/recruiter-flow-test/actions/runs/52106952388) passed; inspect Actions for the new exact commit separately.
+
+### Stakeholder decisions before broader use
+
+- **Scoring:** approve source-specific CV and questionnaire scoring and stage completion, psychometric role-fit and seniority mapping, and interview scorecard aggregation; confirm rounding and handling missing evidence. Do not reinterpret the existing combined assessment as separate stage scores or infer unapproved rankings.
+- **Assessment content and privacy:** resolve the psychometric source item-count discrepancy and authorized bank, establish allowed job-relevant inputs and independent privacy/authorization verification before real AI generation; decide consent, retention and deletion policies.
+- **Disclosure:** decide which interviewer versions, identities, notes and evidence recruiters and hiring managers may see or export. The signed, transaction-bound release handoff remains a separate security prerequisite; prior snapshots stay immutable.
+- **Communication:** approve recipients, templates, identity and authorization, consent/opt-out, retention, retry and audit rules; confirm WhatsApp use cases and provider. Real email and WhatsApp delivery remain off. Password recovery and Auth-hook tests using a fictional in-memory mailbox are simulations, not deployed mail delivery or a real Supabase Auth integration.
+
+Independent CLI follow-up at the new exact commit: exercise a registered fictional HUNT assessment through the local-only worker, verify evidence and version persistence, same-request recovery, reasoned overrides and unchanged originals; compare it with APPLY using complete and missing competency data, reload source labels, release and inspect selected-version exports. Separately test actual local mock-mail recovery and revocation with no external provider. Record gate states and any manager/disclosure scenario separately without revealing credentials or candidate data.
+
 ## Psychometric review privacy checkpoint — 27 December 2026
 
 Recruiter psychometric results and response histories are now fenced by candidate/account scope and an availability epoch, matching the existing interview-review pattern. An in-flight result cannot populate the view after the panel is disabled or the scope changes and returns; an authorization denial clears the data and prevents another read until the scope is refreshed. This is a client-side stale-response safeguard, not a substitute for current server authorization or revocation. No scoring, result history, shortlist snapshot, source content or feature gate changed.

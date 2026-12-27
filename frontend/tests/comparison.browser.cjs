@@ -156,6 +156,17 @@ async function main() {
     await table.getByText("Override reason: Fictional review rationale.", { exact: false }).waitFor();
     await table.getByText("Design example missing").waitFor();
     await table.getByText("Recruiter-submitted evidence (unverified):", { exact: false }).waitFor();
+    // Refreshing a selected source page cannot leave an old label attached to
+    // a still-visible comparison. Keep off-page selections, then compare again.
+    hunt.source_title = "Updated fictional profile title";
+    await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+    assert.equal(await table.count(), 0);
+    assert.equal(await compare.getByLabel("Updated fictional profile title (unverified profile title)").isChecked(), true);
+    await compare.getByRole("list", { name: "Selected candidates" }).getByText("HUNT: Updated fictional profile title", { exact: false }).waitFor();
+    assert.equal(await compare.getByText("4 of 4 candidates selected.").count(), 1);
+    hunt.source_title = "Unverified profile title";
+    await compare.getByRole("button", { name: "Load saved HUNT profiles" }).click();
+    assert.equal(await compare.getByLabel("Unverified profile title (unverified profile title)").isChecked(), true);
     // A radar is drawn only from a single candidate's complete captured values.
     mode = "radar";
     await compare.getByRole("button", { name: "Compare selected candidates" }).click();

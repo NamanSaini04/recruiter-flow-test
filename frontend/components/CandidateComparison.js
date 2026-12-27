@@ -116,6 +116,9 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
 
   async function loadPage(kind, offset = 0) {
     await execute(`load-${kind}`, async current => {
+      // A refreshed candidate page may contain a changed display label. Hide
+      // the old point-in-time comparison before reconciling visible choices.
+      setResult(null); setPreview(null);
       const page = kind === "apply"
         ? await getJobApplications(job.client_id, job.id, token, offset)
         : await listHunt(job.client_id, job.id, token, offset);
@@ -124,6 +127,7 @@ export function CandidateComparison({ job, token, disabled, onAuthError, onSelec
         ? page.applications.map(item => ({ kind, id: item.id, label: item.candidate_name }))
         : page.candidates.map(item => ({ kind, id: item.id, label: item.source_title }));
       setPages(old => ({ ...old, [kind]: { items, offset, has_more: page.has_more } }));
+      setSelected(old => old.map(choice => items.find(item => candidateKey(item) === candidateKey(choice)) ?? choice));
     });
   }
 
