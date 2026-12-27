@@ -13,6 +13,8 @@ const EMPTY_FILTERS = { job_title: "", location: "", target_companies: "", keywo
 export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuthError, onSelectForShortlist, onShortlistAccessDenied, accessEpoch }) {
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [results, setResults] = useState(null);
+  const [selectedResults, setSelectedResults] = useState([]);
+  const [batchProgress, setBatchProgress] = useState(null);
   const [saved, setSaved] = useState(null);
   const [savedFilter, setSavedFilter] = useState(null);
   const [busy, setBusy] = useState("");
@@ -21,27 +23,40 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
   const [accessBlocked, setAccessBlocked] = useState(false), [visibleEpoch, setVisibleEpoch] = useState(accessEpoch);
   const latestEpoch = useRef(accessEpoch); latestEpoch.current = accessEpoch;
   const disabled = externallyDisabled || accessBlocked;
-  const sequence = useRef(0), lock = useRef(false);
+  const disabledRef = useRef(disabled); disabledRef.current = disabled;
+  const sequence = useRef(0), lock = useRef(false), batchActive = useRef(false);
   const scope = `${job.client_id}:${job.id}:${token}`;
+  const observed = useRef({scope, disabled: Boolean(disabled), epoch: 0});
+  if (observed.current.scope !== scope || (disabled && !observed.current.disabled)) {
+    observed.current = {scope, disabled: Boolean(disabled), epoch: observed.current.epoch + 1};
+  }
+  observed.current.disabled = Boolean(disabled);
+  const epoch = observed.current.epoch;
   const visibleFilter = savedFilter?.scope === scope ? savedFilter : {query:"", stage:""};
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const visibleResults = results?.scope === scope ? results.data : null;
   const visibleSaved = saved?.scope === scope ? saved : null;
   const visibleCount = visibleSaved?.candidates.filter(item => matchesCandidatePage(item, "hunt", visibleFilter.query, visibleFilter.stage)).length ?? 0;
   useEffect(() => {
-    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setSavedFilter(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS); setAccessBlocked(false);
+    sequence.current++; lock.current = false; batchActive.current = false; setBusy(""); setResults(null); setSelectedResults([]); setBatchProgress(null); setSaved(null); setSavedFilter(null); setError(""); setNotice(""); setFilters(EMPTY_FILTERS); setAccessBlocked(false);
     return () => { sequence.current++; };
   }, [scope]);
   useEffect(() => {
     if (visibleEpoch === accessEpoch) return;
-    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSaved(null); setSavedFilter(null); setNotice("");
+    sequence.current++; lock.current = false; batchActive.current = false; setBusy(""); setResults(null); setSelectedResults([]); setBatchProgress(null); setSaved(null); setSavedFilter(null); setNotice("");
     setAccessBlocked(accessEpoch?.reason !== "unavailable");
     setError(accessEpoch?.reason === "unavailable" ? "Candidate service is unavailable. Reload when available." : "Candidate access is unavailable. Reload the workspace.");
     setVisibleEpoch(accessEpoch);
   }, [accessEpoch, visibleEpoch]);
+  useEffect(() => {
+    if (!disabled) return;
+    if (batchActive.current && externallyDisabled && !accessBlocked) setError("Saving was interrupted. Reload saved HUNT candidates before deciding whether to retry.");
+    batchActive.current = false;
+    sequence.current++; lock.current = false; setBusy(""); setResults(null); setSelectedResults([]); setBatchProgress(null); setSaved(null); setSavedFilter(null);
+  }, [disabled]);
   function clearAccess() {
     if (scopeRef.current !== scope || latestEpoch.current !== accessEpoch) return;
-    sequence.current++; lock.current = false; setBusy(""); setSaved(null); setSavedFilter(null); setResults(null);
+    sequence.current++; lock.current = false; batchActive.current = false; setBusy(""); setSaved(null); setSavedFilter(null); setResults(null); setSelectedResults([]); setBatchProgress(null);
     setError("Candidate access is unavailable. Reload the workspace.");
     onShortlistAccessDenied?.();
   }
@@ -49,17 +64,19 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
     if (lock.current || disabled || !token || latestEpoch.current !== accessEpoch) return;
     lock.current = true; setBusy(label); setError(""); setNotice("");
     const version = ++sequence.current;
-    const current = () => sequence.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch;
+    const current = () => sequence.current === version && scopeRef.current === scope && latestEpoch.current === accessEpoch && observed.current.epoch === epoch && !disabledRef.current;
     try { await action(current); }
     catch (err) {
       if (!current()) return;
-      if (err.status === 401) onAuthError?.(err);
+      if (label === "save-selected") batchActive.current = false;
       if ([401, 403, 404].includes(err.status)) {
-        clearAccess(); return;
+        clearAccess();
+        if (err.status === 401) { try { onAuthError?.(err); } catch { /* Clear access even if session cleanup fails. */ } }
+        return;
       }
       if (err.status === 503) { setSaved(null); setSavedFilter(null); setResults(null); onShortlistAccessDenied?.("unavailable"); }
       else if (label !== "search") setSaved(null);
-      setError(err.status === 409 ? "This candidate changed. Reload before trying again." : err.status === 429 ? "Search limit reached. Please try again later." : "The HUNT request could not be completed. Please try again.");
+      setError(label === "save-selected" ? "Some profiles may have been saved. Reload saved HUNT candidates before deciding whether to retry; existing profile URLs are not inserted twice." : err.status === 409 ? "This candidate changed. Reload before trying again." : err.status === 429 ? "Search limit reached. Please try again later." : "The HUNT request could not be completed. Please try again.");
     } finally { if (current()) { lock.current = false; setBusy(""); } }
   }
   async function load(offset = 0) {
@@ -71,7 +88,7 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
   async function search(e) {
     e.preventDefault();
     await run("search", async current => {
-      setResults(null);
+      setResults(null); setSelectedResults([]); setBatchProgress(null);
       const page = await searchHunt(job.client_id, job.id, token, filters);
       if (current()) setResults({ data: page.results, scope });
     });
@@ -83,6 +100,28 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
       setSaved(null);
       const page = await listHunt(job.client_id, job.id, token, 0);
       if (current()) { setSaved({ ...page, offset: 0, scope }); setNotice(result.created ? "Candidate saved for recruiter review." : "This profile was already saved for this requisition."); }
+    });
+  }
+  async function saveSelected() {
+    const chosen = (visibleResults || []).filter(item => selectedResults.includes(item.source_url));
+    if (!chosen.length || chosen.length > 100) return;
+    await run("save-selected", async current => {
+      batchActive.current = true;
+      let created = 0, duplicates = 0;
+      setBatchProgress({done: 0, total: chosen.length});
+      for (const source of chosen) {
+        if (!current()) return;
+        const result = await saveHunt(job.client_id, job.id, token, source);
+        if (!current()) return;
+        if (result.created) created++; else duplicates++;
+        setBatchProgress({done: created + duplicates, total: chosen.length});
+      }
+      setSaved(null);
+      const page = await listHunt(job.client_id, job.id, token, 0);
+      if (current()) {
+        batchActive.current = false; setSaved({ ...page, offset: 0, scope }); setSelectedResults([]); setBatchProgress(null);
+        setNotice(`Selected profiles processed: ${created} saved, ${duplicates} already present. Reload comparison choices to review them.`);
+      }
     });
   }
   async function runCandidate(action, refresh = false) {
@@ -98,6 +137,7 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
     });
   }
   if (visibleEpoch !== accessEpoch) return <section aria-label="HUNT candidates"><h3>HUNT: source candidates</h3><p role="status">Refreshing candidate access…</p></section>;
+  if (disabled) return <section aria-label="HUNT candidates"><h3>HUNT: source candidates</h3><p role="alert">{error || "HUNT is temporarily unavailable. Reload saved candidates when access returns."}</p></section>;
   return <section id={`hunt-${job.id}`} aria-label="HUNT candidates" style={{ marginTop: 32 }}>
     <h3>HUNT: source candidates</h3>
     <p>Search public professional profiles using job-related terms. Search terms are sent to Serper; do not enter personal or confidential information. Filters are search terms, not verified employment or experience. Titles are unverified search results; source information is not automatically assessment evidence. Recruiters make decisions.</p>
@@ -114,7 +154,17 @@ export function HuntWorkspace({ job, token, disabled: externallyDisabled, onAuth
     {busy === "search" && <p role="status">Searching profiles… <progress aria-label="Search in progress" /></p>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {visibleResults && <section><h4>Search results</h4>{visibleResults.length === 0 && <p>No matching public profiles returned.</p>}
+      {visibleResults.length > 0 && <><p>Choose profiles individually or select the first returned results. Provider order is not a verified ranking or assessment. Saving is a separate action.</p>
+        <p>Profiles save one at a time; an interrupted group may be partially saved. This is not an import batch and does not create an import receipt.</p>
+        {[10,25,50,100].map(count => <button key={count} type="button" disabled={Boolean(busy) || disabled || visibleResults.length < count} onClick={() => setSelectedResults(visibleResults.slice(0, count).map(item => item.source_url))}>Select first {count}</button>)}{" "}
+        <button type="button" disabled={Boolean(busy) || disabled} onClick={() => setSelectedResults(visibleResults.map(item => item.source_url))}>Select all returned</button>{" "}
+        <button type="button" disabled={Boolean(busy) || disabled || !selectedResults.length} onClick={() => setSelectedResults([])}>Clear selection</button>
+        <p>{selectedResults.length} of {visibleResults.length} returned profiles selected.</p>
+        <button type="button" disabled={Boolean(busy) || disabled || !selectedResults.length} onClick={saveSelected}>Save selected profiles</button>
+        {batchProgress && <p role="status">{batchProgress.done} of {batchProgress.total} save responses confirmed.</p>}
+      </>}
       <ul>{visibleResults.map(source => <li key={source.source_url}>
+        <label><input type="checkbox" checked={selectedResults.includes(source.source_url)} disabled={Boolean(busy) || disabled} onChange={event => setSelectedResults(current => event.target.checked ? [...current, source.source_url] : current.filter(url => url !== source.source_url))} /> Select {source.source_title}</label>{" "}
         <a href={source.source_url} target="_blank" rel="noopener noreferrer">{source.source_title}</a> <small>Source: Serper search result; unverified.</small>{" "}
         <button type="button" disabled={Boolean(busy) || disabled} onClick={() => save(source)}>Select and save</button>
       </li>)}</ul></section>}

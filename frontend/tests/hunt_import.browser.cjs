@@ -62,6 +62,12 @@ async function main() {
     await panel.getByRole("button", {name:"Preview candidates"}).click();
     await panel.getByRole("heading", {name:"Review profiles"}).waitFor();
     assert.equal(await panel.locator('input[type="checkbox"]').count(), 50);
+    await panel.getByRole("button",{name:"Select first 10 rows"}).click();
+    await panel.getByText("10 of 50 rows selected.").waitFor();
+    await panel.getByRole("button",{name:"Select first 25 rows"}).click();
+    await panel.getByText("25 of 50 rows selected.").waitFor();
+    await panel.getByRole("button",{name:"Select all rows"}).click();
+    await panel.getByText("50 of 50 rows selected.").waitFor();
     await panel.getByLabel("Fictional 49", {exact:true}).uncheck();
     await panel.getByRole("button", {name:"Import selected profiles"}).click();
     await panel.getByRole("alert").getByText("Import outcome could not be confirmed.", {exact:false}).waitFor();

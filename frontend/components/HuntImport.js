@@ -143,7 +143,11 @@ export function HuntImport({job, token, disabled, onAuthError, onAccessDenied, o
     </form>
     {busy && <p role="status">Processing candidate import…</p>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-    {visiblePreview && <section><h5>Review profiles</h5><p>Select the profiles to save. Existing URLs in this job will not be inserted again.</p>
+    {visiblePreview && <section><h5>Review profiles</h5><p>Select the profiles to save. Existing URLs in this job will not be inserted again. File order is not a verified ranking or assessment.</p>
+      {[10,25,50].map(count => <button key={count} type="button" disabled={disabled || busy || Boolean(pending) || visiblePreview.length < count} onClick={() => setSelected(visiblePreview.map((_, index) => index < count))}>Select first {count} rows</button>)}{" "}
+      <button type="button" disabled={disabled || busy || Boolean(pending)} onClick={() => setSelected(visiblePreview.map(() => true))}>Select all rows</button>{" "}
+      <button type="button" disabled={disabled || busy || Boolean(pending) || !selected.some(Boolean)} onClick={() => setSelected(visiblePreview.map(() => false))}>Clear row selection</button>
+      <p>{selected.filter(Boolean).length} of {visiblePreview.length} rows selected.</p>
       <ol>{visiblePreview.map((item, index) => <li key={item.source_url}>
         <label><input type="checkbox" checked={Boolean(selected[index])} disabled={disabled || busy || Boolean(pending)} onChange={event => setSelected(current => current.map((value, i) => i === index ? event.target.checked : value))} /> {item.source_title}</label>{" "}
         <a href={item.source_url} target="_blank" rel="noopener noreferrer">View unverified profile</a>
