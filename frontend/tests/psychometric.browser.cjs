@@ -15,6 +15,7 @@ async function main(){
  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox"]});
  const page=await browser.newPage();page.setDefaultTimeout(10000);
  let assignment=null,submitAttempt=null,deny=false,unavailable=false,failAssignment=false,lostAssignmentId=null;
+ let holdHistory=false,holdTemplates=false,releaseHistory,releaseTemplates,historyStarted,templatesStarted;
  await page.route("**/*", route=>{const req=route.request();return new URL(req.url()).origin===url.origin&&!["fetch","xhr"].includes(req.resourceType())?route.continue():route.abort();});
  await page.route(/^http:\/\/(?:127\.0\.0\.1|localhost):18080\//,async route=>{
   const req=route.request(), path=new URL(req.url()).pathname,root=`/clients/${CLIENT}/jobs/${JOB}`,p=root+"/psychometric";
@@ -25,14 +26,14 @@ async function main(){
   else if(path===`/clients/${CLIENT}/jobs`)data=[{id:JOB,client_id:CLIENT,owner_id:OWNER,title:"Fictional Engineer",location:"Dubai",status:"Active",competency_framework:framework,competency_revision:1,competency_approved_at:"2026-12-23T10:00:00Z",competency_approved_by:OWNER,screening_questionnaire:questionnaire,screening_revision:1,screening_competency_revision:1,screening_approved_at:"2026-12-23T10:00:00Z",screening_approved_by:OWNER}];
   else if(path.endsWith("/application-link")){status=404;}
   else if(path===root+"/applications")data={applications:[applicant],has_more:false};
-  else if(path===p+"/templates")data={templates:[template]};
+  else if(path===p+"/templates"){if(holdTemplates){templatesStarted();await new Promise(resolve=>{releaseTemplates=resolve;});}data={templates:[template]};}
   else if(path===p+"/assignments" && req.method()==="POST"){
    const b=req.postDataJSON();assert.equal(b.candidate_id,APP);assert.equal(b.template_id,TEMPLATE);if(failAssignment){lostAssignmentId=b.assignment_id;return route.abort("failed");}assignment={id:b.assignment_id,status:"pending",candidate_kind:"apply",candidate_id:APP,template_id:TEMPLATE,template_version:1,template_kind:"integrated",layer:"foundation",response_version:0,link_revision:0,source_kind:"fictional_demo",source_version:"fictional-demo-v1"};data={assignment,capability:CAP};
   }
   else if(path===p+"/assignments" && req.method()==="GET"){
    if(deny){status=403;}else if(unavailable){status=503;}else data={assignments:assignment?[{...assignment,latest_result:assignment.status==="completed"?result:null}]:[]};
   }
-  else if(path===p+`/assignments/${assignment?.id}/history`)data={assignment,items:presentation.items,versions:[{version:1,responses:responses,result,submitted_at:"2026-12-24T10:00:00Z"}],events:[{action:"submitted",actor_id:null,created_at:"2026-12-24T10:00:00Z"}]};
+  else if(path===p+`/assignments/${assignment?.id}/history`){if(holdHistory){historyStarted();await new Promise(resolve=>{releaseHistory=resolve;});}data={assignment,items:presentation.items,versions:[{version:1,responses:responses,result,submitted_at:"2026-12-24T10:00:00Z"}],events:[{action:"submitted",actor_id:null,created_at:"2026-12-24T10:00:00Z"}]};}
   else if(path===p+`/assignments/${assignment?.id}/rotate`){assert.equal(req.postDataJSON().expected_revision,assignment.link_revision);assert.equal(req.postDataJSON().expected_response_version,assignment.response_version);assignment={...assignment,status:"pending",link_revision:assignment.link_revision+1};data={assignment,capability:CAP};}
   else if(path===p+`/assignments/${assignment?.id}/revoke`){assert.equal(req.postDataJSON().expected_revision,assignment.link_revision);assert.equal(req.postDataJSON().expected_response_version,assignment.response_version);assignment={...assignment,status:"revoked",link_revision:assignment.link_revision+1};data={assignment};}
   else if(path==="/psychometric/candidate/view")data={...presentation,assignment_id:assignment.id};
@@ -64,6 +65,20 @@ async function main(){
   await panel.getByRole("button",{name:"Load APPLY candidates"}).click();await panel.getByLabel("Candidate",{exact:true}).selectOption(APP);
   await panel.getByRole("button",{name:"Load assignment history"}).click();await panel.getByText(/completed; FICTIONAL DEMONSTRATION ONLY; NOT VALIDATED; NOT FOR HIRING; integrated, foundation; template version 1/).waitFor();
   const reports=panel.getByRole("region",{name:"Psychometric assessments"});await reports.getByRole("button",{name:"Load psychometric assessments"}).click();await reports.getByText("Core index: 66.67",{exact:false}).waitFor();await reports.getByText("Fictional demonstration only; not validated; not for hiring.").waitFor();await reports.getByText("Demonstration Judge item: 2",{exact:false}).waitFor();await reports.getByRole("button",{name:"View response and audit history"}).click();await reports.getByRole("heading",{name:"Audit history"}).waitFor();
+  // A pending history response must not return after the parent temporarily
+  // disables the candidate view and then becomes available again.
+  holdHistory=true;holdTemplates=true;
+  const historyPending=new Promise(resolve=>{historyStarted=resolve;});
+  const templatesPending=new Promise(resolve=>{templatesStarted=resolve;});
+  await reports.getByRole("button",{name:"View response and audit history"}).click();await historyPending;
+  await panel.getByRole("button",{name:"Load assessment templates"}).click();await templatesPending;
+  assert.equal(await reports.getByRole("heading",{name:"Audit history"}).count(),0);
+  holdTemplates=false;releaseTemplates();
+  await panel.getByRole("button",{name:"Load assessment templates"}).waitFor({state:"visible"});
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="Psychometric assessments"] button')?.disabled);
+  holdHistory=false;releaseHistory();
+  await reports.getByRole("button",{name:"Load psychometric assessments"}).click();await reports.getByText("Core index: 66.67",{exact:false}).waitFor();
+  assert.equal(await reports.getByRole("heading",{name:"Audit history"}).count(),0);
   unavailable=true;await reports.getByRole("button",{name:"Load psychometric assessments"}).click();await reports.getByText("Psychometric assessments are disabled or unavailable.").waitFor();assert.equal(await reports.getByText("Core index: 66.67",{exact:false}).count(),0);assert.equal(await panel.getByLabel("Candidate",{exact:true}).inputValue(),APP);unavailable=false;
   await reports.getByRole("button",{name:"Load psychometric assessments"}).click();await reports.getByText("Core index: 66.67",{exact:false}).waitFor();
   await panel.getByRole("button",{name:/Reopen for another response/}).click();await panel.getByText("Previous responses remain unchanged",{exact:false}).waitFor();
@@ -76,8 +91,8 @@ async function main(){
   assert.equal(await panel.getByRole("button",{name:"Assign selected assessment"}).isDisabled(),true);
   await panel.getByRole("button",{name:"Load APPLY candidates"}).click();await panel.getByLabel("Candidate",{exact:true}).selectOption(APP);
   await panel.getByText(`Assignment ${lostAssignmentId} is unconfirmed.`,{exact:false}).waitFor();assert.equal(await panel.getByRole("button",{name:"Assign selected assessment"}).isDisabled(),true);
-  deny=true;await panel.getByRole("button",{name:"Load assignment history"}).click();await panel.getByText("Candidate access is unavailable.",{exact:false}).waitFor();assert.equal(await panel.getByText("Fictional Candidate").count(),0);assert.equal(await panel.getByLabel("Assessment link (shown once)").count(),0);
-  console.log("PASS: fictional recruiter assignment, fragment-only capability, candidate completion and same-ID retry, history, results, reopen, revocation and access clearing");
+  deny=true;await reports.getByRole("button",{name:"Load psychometric assessments"}).click();await panel.getByText("Candidate access is unavailable.",{exact:false}).waitFor();assert.equal(await panel.getByText("Fictional Candidate").count(),0);assert.equal(await panel.getByLabel("Assessment link (shown once)").count(),0);
+  console.log("PASS: fictional assignment, same-ID retry, assessment history, delayed-response clearing, revocation and access denial");
  }finally{await browser.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
