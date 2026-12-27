@@ -4,6 +4,7 @@ from uuid import uuid4
 from unittest.mock import Mock
 
 import pytest
+import httpx
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
@@ -99,6 +100,24 @@ def test_disabled_runtime_does_not_release(prepared, monkeypatch):
     assert response.status_code == 503
     assert [name for name, _ in calls] == ["shortlist_capture_preflight"]
     assert all(call.args[0] != "release_shortlist" for call in app.shortlist_rpc.call_args_list)
+
+
+def test_explicit_guard_denial_is_not_misreported_as_502_or_released(prepared, monkeypatch):
+    app, client, root, _, preview, request, _ = prepared
+    monkeypatch.setattr(app, "assessment_service_rpc", Mock(side_effect=HTTPException(503, "Unavailable.")))
+    response = client.post(root + "/releases/reviewed", json={"expected_revision": 1, "request_id": request, "fingerprint": preview["fingerprint"]})
+    assert response.status_code == 503
+    assert app.assessment_service_rpc.call_args.args[0] == "shortlist_capture_preflight"
+    assert all(call.args[0] != "release_shortlist" for call in app.shortlist_rpc.call_args_list)
+
+
+def test_service_adapter_preserves_explicit_pt503_but_rejects_malformed_error(cloud_app, monkeypatch):
+    monkeypatch.setattr(cloud_app, "candidate_service_headers", lambda: {})
+    for payload, expected in (({"code": "PT503"}, 503), ({"code": "unexpected"}, 502)):
+        monkeypatch.setattr(cloud_app.httpx, "request", lambda *_args, payload=payload, **_kwargs: httpx.Response(503, json=payload))
+        with pytest.raises(HTTPException) as exc:
+            cloud_app.assessment_service_rpc("shortlist_capture_preflight", {})
+        assert exc.value.status_code == expected
 
 
 def test_unavailable_pinned_source_rejects_before_attestation(prepared, monkeypatch):
