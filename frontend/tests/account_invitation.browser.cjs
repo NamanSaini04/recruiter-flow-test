@@ -66,7 +66,14 @@ async function main() {
     await page.goto(new URL(`/signup#invite=${proof}`, base).href);
     await page.getByText('Your invitation is ready.', { exact: false }).waitFor();
     assert.equal(new URL(page.url()).hash, '');
-    await page.goto(new URL(`/invitation#invite=${proof}`, base).href);
+    // The invitation page immediately redirects; Chromium can abort the
+    // original navigation before its load event while the redirect succeeds.
+    try {
+      await page.goto(new URL(`/invitation#invite=${proof}`, base).href);
+    } catch (error) {
+      if (!String(error).includes('net::ERR_ABORTED')) throw error;
+    }
+    await page.waitForURL('**/signup**');
     await page.getByText('Your invitation is ready.', { exact: false }).waitFor();
     assert.equal(new URL(page.url()).hash, '', 'Invitation proof must be removed from the URL.');
     assert.equal(await page.getByLabel('Email').count(), 0);
