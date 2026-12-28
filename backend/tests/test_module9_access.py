@@ -81,6 +81,22 @@ def test_grant_validates_exact_scope_and_forwards_the_same_user_jwt(api, monkeyp
         assert client.post('/module9/access/grants', json=DATA).status_code == 502
 
 
+def test_recruiter_provisioning_requires_explicit_admin_and_exact_job_scope(api, monkeypatch):
+    app, client = api
+    data = {**DATA, 'role_name': 'recruiter', 'release_version': None}
+    row = {**ROW, 'role_name': 'recruiter', 'release_version': None}
+    cloud = Mock(return_value=row)
+    monkeypatch.setattr(app, 'cloud', cloud)
+    response = client.post('/module9/access/grants', json=data)
+    assert response.status_code == 200 and response.json()['subject_id'] == SUBJECT
+    payload = cloud.call_args.kwargs['json']
+    assert (payload['p_subject_id'], payload['p_client_id'], payload['p_job_id'], payload['p_role_name']) == (SUBJECT, CLIENT, JOB, 'recruiter')
+    monkeypatch.setitem(app.app.dependency_overrides, app.identity, lambda: (ADMIN, token(aal='aal1')))
+    cloud.reset_mock()
+    assert client.post('/module9/access/grants', json=data).status_code == 403
+    cloud.assert_not_called()
+
+
 def test_cannot_submit_admin_or_unscoped_and_malformed_grants(api, monkeypatch):
     app, client = api; cloud = Mock(); monkeypatch.setattr(app, 'cloud', cloud)
     for change in ({'role_name': 'admin'}, {'release_version': None}, {'release_version': True},

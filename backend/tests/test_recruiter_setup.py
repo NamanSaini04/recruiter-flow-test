@@ -103,3 +103,20 @@ def test_cloud_wrong_owner_and_forged_selected_client_fail_closed(cloud_app, mon
     monkeypatch.setattr(cloud_app.httpx, "request", Mock(side_effect=forged))
     with TestClient(cloud_app.app) as client:
         assert client.get("/recruiter/setup", headers={"Authorization":"Bearer fake"}).status_code == 502
+
+
+def test_cloud_denial_does_not_provision_or_disclose_access(cloud_app, monkeypatch):
+    owner = str(uuid4())
+    calls = []
+    def reply(method, url, **kwargs):
+        calls.append(url)
+        if url.endswith("/auth/v1/user"):
+            return httpx.Response(200, json={"id": owner})
+        assert url.endswith("/rest/v1/rpc/get_recruiter_setup")
+        return httpx.Response(403, json={"message": "fictional private details"})
+    monkeypatch.setattr(cloud_app.httpx, "request", Mock(side_effect=reply))
+    with TestClient(cloud_app.app) as client:
+        response = client.get("/recruiter/setup", headers={"Authorization": "Bearer fictional-token"})
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Recruiter setup is unavailable."}
+    assert len(calls) == 2 and not any("grant" in url for url in calls)

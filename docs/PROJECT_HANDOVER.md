@@ -1,5 +1,13 @@
 # AI by AI Talent Platform: project handover and gap analysis
 
+## Recruiter onboarding scoped-grant review
+
+Independent CLI reported real local Supabase registration and login at `69fd74f`, followed by a 403 from recruiter setup with the Module 9 gate enabled. The [onboarding scope guide](RECRUITER_ONBOARDING_SCOPE.md) explains the existing isolated signed-Admin assignment path and its exact owned active-job prerequisite. A new recruiter without such a job still has no independently verified bootstrap entitlement; this checkpoint does not resolve that case or authorize a remote Admin gate. The Admin MFA re-elevation limitation remains. No account is granted a role by registration, invitation, email or self-asserted metadata.
+
+The workspace now reports that a recruiter assignment may be needed or existing access may have changed; it hides the client workspace and defers the client fetch when setup is denied. Reload rechecks the signed session and existing server authorization. A 403 is not proof of pending approval. The offline regression workflow also runs on pushes to `codex/recruiter-onboarding-review`; it does not deploy or prove real Supabase behavior. Independent local Auth/PostgREST verification and an approved no-job bootstrap design remain outstanding. No security gate or historical data changed.
+
+Focused verification passed 54 backend API tests with mocked services, 306 frontend tests, a production build, and a fictional intercepted-browser workflow covering initial denial, access restored on reload, saved profile recovery, account isolation and later denial. A separate network-disabled PostgreSQL fixture passed explicit signed-Admin scoped grant, unauthorized and cross-client denial, idempotency, persistence, revocation and concurrency; it uses synthetic Auth rather than a complete Supabase stack. No real provider calls or live database changes were made. The verification required from Codex CLI is in the onboarding scope guide.
+
 ## Radar label checkpoint — 28 December 2026
 
 Long and densely spaced radar axes now show numbered abbreviated competency names instead of numbers alone; full names remain in the accessible score-table row headers. Scores, chart geometry, authorization and stored records are unchanged. Fictional browser checks covered five and ten axes, full-name row headers, unchanged original/effective totals and label clipping/overlap at 320, 1024, 1280 and 1920 pixels. The test uses intercepted APIs, not real Supabase data. The existing 306 frontend unit tests and production build passed; verify exact-commit CI separately.

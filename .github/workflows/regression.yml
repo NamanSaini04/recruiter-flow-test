@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - codex/phase1-completion
+      - codex/recruiter-onboarding-review
 
 permissions:
   contents: read

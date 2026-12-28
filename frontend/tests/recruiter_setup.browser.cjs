@@ -13,7 +13,7 @@ async function main(){
   [A]:{clients:[{id:CA,name:"Fictional Alpha"},{id:CB,name:"Fictional Beta"}],setup:null},
   [B]:{clients:[{id:CC,name:"Fictional Other"}],setup:{id:WB,owner_id:OB,display_name:"Other Recruiter",workspace_name:"Other Workspace",selected_client_id:null,selected_client_unavailable:true,revision:1}}
  };
- let firstLost=true, pendingLoss=false, failReconcile=false, nextReject=false, denied=false, held=null, heldToken=null, storedPending=null;
+ let firstLost=true, pendingLoss=false, failReconcile=false, nextReject=false, denied=false, deniedClientReads=0, held=null, heldToken=null, storedPending=null;
  await page.route("**/*",route=>{const r=route.request();return new URL(r.url()).origin===base.origin&&!['fetch','xhr'].includes(r.resourceType())?route.continue():route.abort();});
  await page.route(/^http:\/\/(?:localhost|127\.0\.0\.1):18135\//,async route=>{
   const req=route.request(),path=new URL(req.url()).pathname,method=req.method();
@@ -22,7 +22,7 @@ async function main(){
   if(path==="/session"&&method==="POST")data={access_token:A};
   else{
    const token=(req.headers().authorization||"").replace(/^Bearer /,"");assert.ok([A,B].includes(token));const account=records[token];
-   if(path==="/clients"&&method==="GET")data=account.clients;
+   if(path==="/clients"&&method==="GET"){if(denied&&token===A)deniedClientReads++;data=account.clients;}
    else if(path==="/recruiter/setup"&&method==="GET"){
     let stale;
     if(held&&heldToken===token){const waiting=held;waiting.seen();await waiting.waiting;stale=waiting.stale;}
@@ -52,8 +52,13 @@ async function main(){
  });
  const panel=()=>page.getByRole("region",{name:"Recruiter workspace setup"});
  try{
-  held=gate();heldToken=A;
+  denied=true;
   await page.goto(new URL("/login",base).href);await page.getByLabel("Email",{exact:true}).fill("fictional@example.test");await page.getByLabel("Password",{exact:true}).fill("fictional-password-only");await page.getByRole("button",{name:"Log in",exact:true}).click();
+  await panel().getByText("awaiting a recruiter assignment",{exact:false}).waitFor();
+  assert.equal(deniedClientReads,0,"unapproved setup must not trigger a client fetch");
+  assert.equal(await page.getByRole("button",{name:"Add client",exact:true}).count(),0);
+  denied=false; held=gate(); heldToken=A;
+  await panel().getByRole("button",{name:"Reload workspace"}).click();
   await held.arrived;
   assert.equal(await page.getByRole("button",{name:"Fictional Alpha"}).count(),0);
   assert.equal(await page.getByRole("button",{name:"Add client",exact:true}).isDisabled(),true);
@@ -100,7 +105,14 @@ async function main(){
   await page.evaluate(token=>{sessionStorage.setItem("session",token);window.dispatchEvent(new Event("pageshow"));},A);await held.arrived;
   assert.equal(await page.getByRole("button",{name:"Fictional Alpha"}).count(),0);held.release();held=null;
   await panel().getByText("Workspace access is unavailable.",{exact:false}).waitFor();
+  await panel().getByText("awaiting a recruiter assignment",{exact:false}).waitFor();
   assert.equal(await page.getByRole("button",{name:"Fictional Alpha"}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"Add client",exact:true}).count(),0);
+  assert.equal(deniedClientReads,0,"denied setup must not trigger a client fetch");
+  denied=false;
+  await panel().getByRole("button",{name:"Reload workspace"}).click();
+  await panel().getByLabel("Workspace name (optional)").waitFor();
+  assert.equal(await panel().getByLabel("Workspace name (optional)").inputValue(),"Fictional Workspace");
   console.log("PASS: fictional login, profile recovery, persisted selection, isolation and denial");
  }finally{await browser.close();}
 }

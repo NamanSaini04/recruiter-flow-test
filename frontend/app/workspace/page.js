@@ -29,6 +29,8 @@ import {
   sessionEndDestination,
 } from "../../components/sessionSync";
 
+const accessUnavailable = "Workspace access is unavailable. Your account may be awaiting a recruiter assignment, or existing access may have changed. Contact your administrator, then reload after access is restored.";
+
 export default function Workspace() {
   const [token, setToken] = useState("");
   const [clients, setClients] = useState(null);
@@ -152,7 +154,7 @@ function changeCompetencyRows(rows) {
     };
   }, []);
   useEffect(() => {
-    if (!token) return;
+    if (!token || !visibleSetup || !["ready", "unavailable"].includes(visibleSetup.status)) return;
     let active = true;
     request("/clients", { token })
       .then((list) => {
@@ -168,7 +170,7 @@ function changeCompetencyRows(rows) {
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, visibleSetup?.status]);
   useEffect(() => {
     if (!token) return;
     let active = true;
@@ -186,7 +188,8 @@ function changeCompetencyRows(rows) {
         if (err.status === 401) { sessionStorage.removeItem("session"); window.location.replace("/login?expired=1"); return; }
         if (err.status === 403) {
           setSetupState({scope:tokenScope, status:"denied", setup:null});
-          setSetupMessageState({scope:tokenScope, value:"Workspace access is unavailable. Reload after access is restored."});
+          setSetupMessageState({scope:tokenScope, value:accessUnavailable});
+          setClients(null); setClientsScope(null);
           select(""); setJobs(null); return;
         }
         setSetupState({scope:tokenScope, status:"unavailable", setup:null});
@@ -245,7 +248,8 @@ function changeCompetencyRows(rows) {
       if ([403, 404].includes(err.status)) {
         setupPending.current = null; setSetupPendingState(null);
         setSetupState({scope:operation.scope, status:"denied", setup:null});
-        setSetupMessageState({scope:operation.scope, value:"Workspace access is unavailable. Reload after access is restored."});
+        setSetupMessageState({scope:operation.scope, value:accessUnavailable});
+        setClients(null); setClientsScope(null);
         select(""); setJobs(null); return;
       }
       if (err.status === 409) {
@@ -274,7 +278,8 @@ function changeCompetencyRows(rows) {
         if (checkError.status === 401) { setupPending.current = null; setSetupPendingState(null); sessionStorage.removeItem("session"); window.location.replace("/login?expired=1"); return; }
         if (checkError.status === 403) {
           setupPending.current = null; setSetupPendingState(null); setSetupState({scope:operation.scope, status:"denied", setup:null});
-          setSetupMessageState({scope:operation.scope, value:"Workspace access is unavailable. Reload after access is restored."});
+          setSetupMessageState({scope:operation.scope, value:accessUnavailable});
+          setClients(null); setClientsScope(null);
           select(""); setJobs(null); return;
         }
       }
@@ -828,7 +833,9 @@ if (
           onSave={(displayName, workspaceName) => startSetup(displayName, workspaceName, selected)}
           onRetry={() => { if (setupPending.current?.scope === tokenScope) void attemptSetup(setupPending.current); }} /> :
           <section className="panel workspace-setup" aria-label="Recruiter workspace setup"><h2>Recruiter workspace setup</h2>
-            <p role="status">{setupMessage || "Loading workspace setup…"}</p></section>}
+            <p role="status">{setupMessage || "Loading workspace setup…"}</p>
+            {visibleSetup?.status === "denied" && <button type="button" className="link-button" onClick={() => window.location.reload()}>Reload workspace</button>}</section>}
+        {visibleSetup?.status !== "denied" && <>
         <WorkspaceGettingStarted clients={visibleClients} selectedClientId={selected} jobs={visibleJobs} failed={error || visibleSetup?.status === "denied"} onReviewDraft={id => {
           const details = document.getElementById(`requisition-details-${id}`);
           if (!details) return;
@@ -1385,6 +1392,7 @@ if (
           </section>
 
         </div>
+        </>}
       </main>
     </>
   );

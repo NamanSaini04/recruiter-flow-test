@@ -107,11 +107,26 @@ try:
     assert json.loads(sql(actor(owner,session,get)).stdout)['setup']['selected_client_id'] == client_b
     sql("UPDATE talent_private.m9_access_gate SET enabled=true;")
     denied(actor(owner,session,get),'Recruiter setup unavailable')
+    # Only the authorized administrator issues the exact scoped recruiter
+    # assignment; registration and profile setup do not create grants.
+    sql(f"UPDATE auth.mfa_factors SET status='verified' WHERE id='{admin_factor}';")
     grant = str(uuid4()); req = str(uuid4())
-    sql(f"INSERT INTO talent_private.m9_grants(id,subject_id,subject_ref,client_id,job_id,job_ref,role_name,created_by,create_request_id) VALUES ('{grant}','{owner}','{owner}','{client_a}','{job_a}','{job_a}','recruiter','{owner}','{req}');")
+    issue = f"SELECT public.m9_access_grant('{grant}','{req}','{owner}','{client_a}','{job_a}','recruiter',NULL);"
+    denied(actor(other,other_session,issue),'Administrator verification required')
+    granted = json.loads(sql(actor(admin,admin_session,issue,aal='aal2')).stdout)
+    assert granted['subject_id'] == owner and granted['client_id'] == client_a and granted['job_id'] == job_a
+    assert json.loads(sql(actor(admin,admin_session,issue,aal='aal2')).stdout) == granted
     stale = json.loads(sql(actor(owner,session,get)).stdout)['setup']
     assert stale['selected_client_id'] is None and stale['selected_client_unavailable'] is True
     denied(actor(owner,session,f"SELECT public.put_recruiter_setup('Fictional Recruiter','Workspace','{client_b}',2);"),'Recruiter setup unavailable')
+    scoped = f"SELECT public.put_recruiter_setup('Fictional Recruiter','Workspace','{client_a}',4);"
+    saved = json.loads(sql(actor(owner,session,scoped)).stdout)['setup']
+    assert saved['selected_client_id'] == client_a and saved['revision'] == 5
+    assert json.loads(sql(actor(owner,session,get)).stdout)['setup'] == saved
+    denied(actor(other,other_session,get),'Recruiter setup unavailable')
+    revoke = str(uuid4())
+    sql(actor(admin,admin_session,f"SELECT public.m9_access_revoke('{grant}','{client_a}','{job_a}',1,'{revoke}');",aal='aal2'))
+    denied(actor(owner,session,get),'Recruiter setup unavailable')
     sql("UPDATE talent_private.m9_access_gate SET enabled=false;")
     sql(f"UPDATE auth.users SET banned_until=now()+interval '1 hour' WHERE id='{owner}';")
     denied(actor(owner,session,get),'Recruiter session expired or invalid')
